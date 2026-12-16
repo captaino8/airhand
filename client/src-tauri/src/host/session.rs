@@ -376,6 +376,9 @@ struct Desktop {
     gamepad_tick: Interval,
     /// Fork Phase 2: last reported `(locked, can_unlock)` screen state.
     lock_sent: Option<(bool, bool)>,
+    /// Fork Phase 3: last reported laptop battery `(percent, charging)` & tick counter.
+    battery_sent: Option<(u8, bool)>,
+    battery_ticks: u8,
 }
 
 /// 控制端的麦克风（见 [`super::mic`]）
@@ -506,6 +509,8 @@ impl Desktop {
             awdl_told: false,
             presence,
             lock_sent: None,
+            battery_sent: None,
+            battery_ticks: 15,
         }
     }
 
@@ -1229,6 +1234,17 @@ impl Platform for Desktop {
                     result: Some(res),
                 })?;
             }
+            Request::FileManager(req) => {
+                let resp = tokio::task::spawn_blocking(move || {
+                    crate::custom::file_manager::handle_request(req)
+                })
+                .await
+                .unwrap_or(airhand_proto::session::FsResponse::Error {
+                    req_id: 0,
+                    message: "file manager task failed".into(),
+                });
+                self.out.send(&HostMsg::FileManager(resp))?;
+            }
             Request::Mic(enabled) => {
                 self.mic.wanted = enabled;
                 if enabled && self.mic.lease.is_none() {
@@ -1363,6 +1379,20 @@ impl Platform for Desktop {
                         can_unlock: lock_state.1,
                         result: None,
                     })?;
+                }
+                self.battery_ticks = self.battery_ticks.saturating_add(1);
+                if self.battery_ticks >= 15 {
+                    self.battery_ticks = 0;
+                    if let Ok(Some(batt)) =
+                        tokio::task::spawn_blocking(crate::custom::battery::read_battery).await
+                        && self.battery_sent != Some(batt)
+                    {
+                        self.battery_sent = Some(batt);
+                        self.out.send(&HostMsg::Battery {
+                            percent: batt.0,
+                            charging: batt.1,
+                        })?;
+                    }
                 }
             }
             // 显示器变了：鼠标坐标是按这里的列表换算的，旧列表会让点击落到别的位置

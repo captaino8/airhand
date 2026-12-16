@@ -354,6 +354,186 @@ pub enum HostMsg {
         #[n(2)]
         result: Option<UnlockResult>,
     },
+    /// Fork Phase 3 (private tag 241): dual-pane file manager & resumable transfer response.
+    #[n(241)]
+    FileManager(#[n(0)] FsResponse),
+    /// Fork Phase 3 (private tag 242): host laptop battery status for low-battery warning (<15%).
+    #[n(242)]
+    Battery {
+        #[n(0)]
+        percent: u8,
+        #[n(1)]
+        charging: bool,
+    },
+}
+
+#[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FsEntry {
+    #[n(0)]
+    pub name: String,
+    #[n(1)]
+    pub path: String,
+    #[n(2)]
+    pub is_dir: bool,
+    #[n(3)]
+    pub size: u64,
+    #[n(4)]
+    pub mtime: Option<u64>,
+}
+
+#[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(tag = "op", rename_all = "camelCase")]
+pub enum FsRequest {
+    #[n(0)]
+    Roots {
+        #[n(0)]
+        #[serde(rename = "reqId")]
+        req_id: u32,
+    },
+    #[n(1)]
+    List {
+        #[n(0)]
+        #[serde(rename = "reqId")]
+        req_id: u32,
+        #[n(1)]
+        path: String,
+    },
+    #[n(2)]
+    Stat {
+        #[n(0)]
+        #[serde(rename = "reqId")]
+        req_id: u32,
+        #[n(1)]
+        path: String,
+    },
+    #[n(3)]
+    Mkdir {
+        #[n(0)]
+        #[serde(rename = "reqId")]
+        req_id: u32,
+        #[n(1)]
+        path: String,
+    },
+    #[n(4)]
+    Remove {
+        #[n(0)]
+        #[serde(rename = "reqId")]
+        req_id: u32,
+        #[n(1)]
+        path: String,
+    },
+    #[n(5)]
+    ReadChunk {
+        #[n(0)]
+        #[serde(rename = "reqId")]
+        req_id: u32,
+        #[n(1)]
+        path: String,
+        #[n(2)]
+        offset: u64,
+        #[n(3)]
+        len: u32,
+    },
+    #[n(6)]
+    WriteChunk {
+        #[n(0)]
+        #[serde(rename = "reqId")]
+        req_id: u32,
+        #[n(1)]
+        path: String,
+        #[n(2)]
+        offset: u64,
+        #[n(3)]
+        #[serde(rename = "dataB64")]
+        data_b64: String,
+        #[n(4)]
+        finish: bool,
+    },
+}
+
+#[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(tag = "op", rename_all = "camelCase")]
+pub enum FsResponse {
+    #[n(0)]
+    Roots {
+        #[n(0)]
+        #[serde(rename = "reqId")]
+        req_id: u32,
+        #[n(1)]
+        home: String,
+        #[n(2)]
+        #[serde(rename = "dropTarget")]
+        drop_target: String,
+        #[n(3)]
+        roots: Vec<FsEntry>,
+    },
+    #[n(1)]
+    List {
+        #[n(0)]
+        #[serde(rename = "reqId")]
+        req_id: u32,
+        #[n(1)]
+        path: String,
+        #[n(2)]
+        entries: Vec<FsEntry>,
+    },
+    #[n(2)]
+    Stat {
+        #[n(0)]
+        #[serde(rename = "reqId")]
+        req_id: u32,
+        #[n(1)]
+        path: String,
+        #[n(2)]
+        exists: bool,
+        #[n(3)]
+        size: u64,
+        #[n(4)]
+        #[serde(rename = "partialSize")]
+        partial_size: u64,
+    },
+    #[n(3)]
+    ReadChunk {
+        #[n(0)]
+        #[serde(rename = "reqId")]
+        req_id: u32,
+        #[n(1)]
+        offset: u64,
+        #[n(2)]
+        #[serde(rename = "totalSize")]
+        total_size: u64,
+        #[n(3)]
+        eof: bool,
+        #[n(4)]
+        #[serde(rename = "dataB64")]
+        data_b64: String,
+    },
+    #[n(4)]
+    WriteAck {
+        #[n(0)]
+        #[serde(rename = "reqId")]
+        req_id: u32,
+        #[n(1)]
+        #[serde(rename = "writtenOffset")]
+        written_offset: u64,
+        #[n(2)]
+        finished: bool,
+    },
+    #[n(5)]
+    Ok {
+        #[n(0)]
+        #[serde(rename = "reqId")]
+        req_id: u32,
+    },
+    #[n(6)]
+    Error {
+        #[n(0)]
+        #[serde(rename = "reqId")]
+        req_id: u32,
+        #[n(1)]
+        message: String,
+    },
 }
 
 open_enum! {
@@ -615,7 +795,9 @@ impl HostMsg {
     pub fn lane(&self) -> SessionLane {
         match self {
             HostMsg::Files(Some(m)) => m.lane(),
-            HostMsg::CursorImage { .. } | HostMsg::Clipboard { .. } => SessionLane::Bulk,
+            HostMsg::CursorImage { .. }
+            | HostMsg::Clipboard { .. }
+            | HostMsg::FileManager(_) => SessionLane::Bulk,
             HostMsg::Files(None) => SessionLane::Control,
             HostMsg::Hello(_)
             | HostMsg::DeviceAction(_)
@@ -633,6 +815,7 @@ impl HostMsg {
             | HostMsg::HostMute { .. }
             | HostMsg::ViewOnly { .. }
             | HostMsg::LockState { .. }
+            | HostMsg::Battery { .. }
             | HostMsg::VirtualDisplay(_)
             | HostMsg::Extension { .. }
             | HostMsg::Gamepad { .. }
@@ -1055,6 +1238,9 @@ pub enum ControllerMsg {
         #[n(0)]
         password: String,
     },
+    /// Fork Phase 3 (private tag 241): dual-pane file manager & resumable transfer request.
+    #[n(241)]
+    FileManager(#[n(0)] FsRequest),
 }
 
 impl ControllerMsg {
@@ -1062,7 +1248,7 @@ impl ControllerMsg {
         match self {
             Self::Files(Some(m)) => m.lane(),
             Self::Files(None) => SessionLane::Control,
-            Self::Clipboard { .. } => SessionLane::Bulk,
+            Self::Clipboard { .. } | Self::FileManager(_) => SessionLane::Bulk,
             Self::Input { .. }
             | Self::Settings(_)
             | Self::RequestKeyframe { .. }

@@ -14,9 +14,31 @@ mod image;
 pub(crate) use image::decode as decode_png;
 
 use std::hash::{Hash, Hasher};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
+
+/// Fork Phase 3: global one-click pause toggle & user-visible clipboard error feedback.
+static CLIPBOARD_PAUSED: AtomicBool = AtomicBool::new(false);
+static LAST_ERROR: OnceLock<Mutex<Option<String>>> = OnceLock::new();
+
+pub fn set_paused(paused: bool) {
+    CLIPBOARD_PAUSED.store(paused, Ordering::Release);
+}
+
+pub fn is_paused() -> bool {
+    CLIPBOARD_PAUSED.load(Ordering::Acquire)
+}
+
+pub fn record_error(msg: impl Into<String>) {
+    let lock = LAST_ERROR.get_or_init(|| Mutex::new(None));
+    *lock.lock().unwrap() = Some(msg.into());
+}
+
+pub fn take_last_error() -> Option<String> {
+    let lock = LAST_ERROR.get_or_init(|| Mutex::new(None));
+    lock.lock().unwrap().take()
+}
 
 use airhand_link::controller::Clip;
 use airhand_link::files::RemoteOffer;
@@ -461,6 +483,10 @@ impl ClipSync {
 
     /// 本机剪贴板有新内容（文本、图片或复制的文件，且不是对端刚写入的）时返回它。
     pub fn poll(&mut self) -> Option<Clip> {
+        if is_paused() {
+            self.last_seq = sequence();
+            return None;
+        }
         // 写入过程中不读取中间状态，否则 A、B 连续更新时会把短暂的 A 当成本机变化回传。
         if writer().busy() {
             return None;
@@ -484,6 +510,10 @@ impl ClipSync {
 
     /// 只有带位图标记的公告才取回像素；普通文件仍由 [`crate::clipfiles`] 放置、粘贴时才传。
     pub fn apply_files(&self, offer: RemoteOffer) {
+        if is_paused() {
+            offer.ready();
+            return;
+        }
         // 之后本机再复制同样的东西也要同步过去
         self.synced.store(0, Ordering::Release);
         if let Some(file) = offer.image() {
@@ -498,7 +528,7 @@ impl ClipSync {
 
     /// 串行写入对端的最新文本。只有写入成功才更新同步哈希；写入期间 poll 不回传中间状态。
     pub fn apply(&self, text: String) {
-        if text.len() > MAX_CLIPBOARD_TEXT {
+        if is_paused() || text.len() > MAX_CLIPBOARD_TEXT {
             return;
         }
         self.withdraw_mac_files();

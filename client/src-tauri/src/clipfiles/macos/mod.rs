@@ -57,11 +57,13 @@ pub(super) fn apply(offer: RemoteOffer) {
         state.offer = Some(offer.clone());
     }
     drop(state);
+    crate::custom::mac_clipfiles::on_offer(offer.clone());
     offer.ready();
     refresh();
 }
 
 pub(super) fn withdraw(key: u64) {
+    crate::custom::mac_clipfiles::on_withdraw(key);
     let mut state = inbox().lock().unwrap();
     if state.offer.as_ref().is_some_and(|o| o.key() == key) {
         state.offer = None;

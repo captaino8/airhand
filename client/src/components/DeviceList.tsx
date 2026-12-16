@@ -8,6 +8,7 @@ import { sessionStateText } from "../lib/messages";
 import { matchPreset, presetName, presetSettings } from "../lib/presets";
 import type { DesktopMode, RemoteSession } from "../lib/session";
 import { isDesktop, selectedRelay, useSession, useStore } from "../lib/store";
+import { markFilesOnlyLaunch } from "../custom/phase3-api";
 import devicesIllustration from "./devices.svg";
 import { IconAppWindow, IconExtension, IconEye, IconHistory, IconMonitor, IconPencil, IconSearch, IconTerminal, IconTrash } from "./Icons";
 
@@ -69,6 +70,11 @@ export function DeviceList() {
             <DeviceItem key={`${d.server}/${d.code}`} device={d} session={mode === "application" ? undefined : open.get(d.code)} disabled={disabled}
               mode={mode}
               onOpen={() => void openSession(d.code, d.quality ?? presetSettings(preset, codec), { mode })}
+              onFiles={() => {
+                markFilesOnlyLaunch(d.code);
+                const q = d.quality ?? presetSettings(preset, codec);
+                void openSession(d.code, { ...q, videoPaused: true }, { mode: "desktop" });
+              }}
               onApp={() => void openSession(d.code, d.quality ?? presetSettings(preset, codec), { mode: "application" })}
               onForget={() => {
                 forgetDevice(d);
@@ -98,12 +104,13 @@ export function DeviceList() {
   );
 }
 
-function DeviceItem({ device, session, disabled, mode, onOpen, onApp, onForget }: {
+function DeviceItem({ device, session, disabled, mode, onOpen, onFiles, onApp, onForget }: {
   device: SavedDevice;
   session?: RemoteSession;
   disabled: boolean;
   mode: DesktopMode;
   onOpen: () => void;
+  onFiles: () => void;
   onApp: () => void;
   onForget: () => void;
 }) {
@@ -162,6 +169,10 @@ function DeviceItem({ device, session, disabled, mode, onOpen, onApp, onForget }
             {mode === "desktop" && /windows/i.test(device.os) && (
               <button className="icon-btn" title={t("apps.choose")} aria-label={`${t("apps.choose")} ${title}`}
                 disabled={disabled} onClick={onApp}><IconAppWindow size={17} /></button>
+            )}
+            {mode !== "viewOnly" && api.kind === "desktop" && (
+              <button className="ghost-btn small" title="纯文件传输（不拉取视频流）" aria-label={`纯文件传输 ${title}`}
+                disabled={disabled} onClick={onFiles}>文件</button>
             )}
             {mode !== "viewOnly" && <button className="icon-btn" title={t("devices.terminal")} aria-label={`${t("devices.terminal")} ${title}`}
               disabled={disabled} onClick={() => void openTerminal(device.code)}><IconTerminal size={16} /></button>}

@@ -175,6 +175,8 @@ pub enum Request {
     Terminal(TermRequest),
     /// Fork Phase 2: zero-knowledge E2E unlock password (never allowed in view-only mode).
     Unlock(String),
+    /// Fork Phase 3: dual-pane file manager request (never allowed in view-only mode).
+    FileManager(airhand_proto::session::FsRequest),
 }
 
 impl Request {

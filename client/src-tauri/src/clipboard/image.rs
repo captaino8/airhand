@@ -33,18 +33,81 @@ pub(super) fn encode(image: &ImageData<'_>) -> Option<Clip> {
     if rgba_len(w, h)? != image.bytes.len() {
         return None;
     }
-    let mut png = Vec::new();
-    let mut encoder = png::Encoder::new(&mut png, w as u32, h as u32);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    encoder.set_compression(png::Compression::Fast);
-    let mut writer = encoder.write_header().ok()?;
-    writer.write_image_data(&image.bytes).ok()?;
-    writer.finish().ok()?;
-    (png.len() <= MAX_CLIPBOARD_PNG).then(|| Clip::Image {
-        png: png.into(),
-        pixel_hash: pixel_hash(image),
-    })
+    let encode_png = |width: usize, height: usize, rgba: &[u8], comp: png::Compression| -> Option<Vec<u8>> {
+        let mut png = Vec::new();
+        let mut encoder = png::Encoder::new(&mut png, width as u32, height as u32);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.set_compression(comp);
+        let mut writer = encoder.write_header().ok()?;
+        writer.write_image_data(rgba).ok()?;
+        writer.finish().ok()?;
+        Some(png)
+    };
+
+    let png = encode_png(w, h, &image.bytes, png::Compression::Fast)?;
+    if png.len() <= MAX_CLIPBOARD_PNG {
+        return Some(Clip::Image {
+            png: png.into(),
+            pixel_hash: pixel_hash(image),
+        });
+    }
+
+    // Fork Phase 3: Large 4K/5K Retina screenshot fallback — first retry higher lossless zlib compression.
+    if let Some(tight) = encode_png(w, h, &image.bytes, png::Compression::default())
+        && tight.len() <= MAX_CLIPBOARD_PNG
+    {
+        return Some(Clip::Image {
+            png: tight.into(),
+            pixel_hash: pixel_hash(image),
+        });
+    }
+
+    // Still over 32 MiB: smoothly downscale using SIMD fast_image_resize so screenshots never drop silently.
+    if let Some(scaled_png) = encode_downscaled(w, h, &image.bytes) {
+        return Some(Clip::Image {
+            png: scaled_png.into(),
+            pixel_hash: pixel_hash(image),
+        });
+    }
+
+    super::record_error("剪贴板图片超过 32 MiB 上限且压缩失败，建议改用文件传输发送");
+    None
+}
+
+fn encode_downscaled(width: usize, height: usize, rgba: &[u8]) -> Option<Vec<u8>> {
+    use fast_image_resize as fir;
+    let src = fir::images::ImageRef::new(
+        width as u32,
+        height as u32,
+        rgba,
+        fir::PixelType::U8x4,
+    )
+    .ok()?;
+    let mut resizer = fir::Resizer::new();
+    for scale in [0.75f64, 0.5, 0.35] {
+        let dw = ((width as f64 * scale).round() as u32).max(1);
+        let dh = ((height as f64 * scale).round() as u32).max(1);
+        let mut dst = fir::images::Image::new(dw, dh, fir::PixelType::U8x4);
+        if resizer.resize(&src, &mut dst, None).is_err() {
+            continue;
+        }
+        let mut out = Vec::new();
+        let mut enc = png::Encoder::new(&mut out, dw, dh);
+        enc.set_color(png::ColorType::Rgba);
+        enc.set_depth(png::BitDepth::Eight);
+        enc.set_compression(png::Compression::default());
+        let Ok(mut writer) = enc.write_header() else {
+            continue;
+        };
+        if writer.write_image_data(dst.buffer()).is_ok()
+            && writer.finish().is_ok()
+            && out.len() <= MAX_CLIPBOARD_PNG
+        {
+            return Some(out);
+        }
+    }
+    None
 }
 
 pub(crate) fn decode(data: &[u8]) -> Option<ImageData<'static>> {

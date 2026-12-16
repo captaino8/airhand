@@ -74,6 +74,7 @@ import { Popout } from "./popout";
 import { ViewScroll } from "./scroll-style";
 import { OS } from "./platform";
 import type { LockState } from "../custom/phase2-api";
+import type { FsRequest, FsResponse, HostBattery } from "../custom/phase3-api";
 import { canSwapCtrlCommand } from "../custom/key-map";
 
 /** waiting = 对方掉线了，等它重新上线（服务器会通知，见 hostOnline） */
@@ -261,6 +262,10 @@ export class RemoteSession implements GamepadTarget {
   shortcutMode: ShortcutMode = "fullscreen";
   /** Fork Phase 2: remote host screen lock status and last unlock result. */
   lockState: LockState | null = null;
+  /** Fork Phase 3: remote laptop battery telemetry & file-manager RPC correlation map. */
+  hostBattery: HostBattery | null = null;
+  private nextFsReqId = 1;
+  private fsWaiters = new Map<number, (resp: FsResponse) => void>();
 
   /** 变化计数，供 React useSyncExternalStore 使用 */
   version = 0;
@@ -819,6 +824,17 @@ export class RemoteSession implements GamepadTarget {
           canUnlock: ev.canUnlock,
           result: ev.result,
         };
+        break;
+      case "fileManager": {
+        const waiter = this.fsWaiters.get(ev.response.reqId);
+        if (waiter) {
+          this.fsWaiters.delete(ev.response.reqId);
+          waiter(ev.response);
+        }
+        return;
+      }
+      case "battery":
+        this.hostBattery = { percent: ev.percent, charging: ev.charging };
         break;
       case "hostMute": {
         if (this.viewOnly || this.application) return;
@@ -1919,6 +1935,34 @@ export class RemoteSession implements GamepadTarget {
   sendUnlock(password: string) {
     if (!password || this.state !== "live" || this.sid === null || this.disposed || this.viewOnly) return;
     this.command({ cmd: "unlock", sid: this.sid, password });
+  }
+
+  fsRequest(
+    req:
+      | { op: "roots" }
+      | { op: "list"; path: string }
+      | { op: "stat"; path: string }
+      | { op: "mkdir"; path: string }
+      | { op: "remove"; path: string }
+      | { op: "readChunk"; path: string; offset: number; len: number }
+      | { op: "writeChunk"; path: string; offset: number; dataB64: string; finish: boolean },
+  ): Promise<FsResponse> {
+    if (this.state !== "live" || this.sid === null || this.disposed || this.viewOnly) {
+      return Promise.resolve({ op: "error", reqId: 0, message: "当前会话不可传输文件" });
+    }
+    const reqId = this.nextFsReqId++;
+    const full = { ...req, reqId } as FsRequest;
+    return new Promise<FsResponse>((resolve) => {
+      const timer = window.setTimeout(() => {
+        this.fsWaiters.delete(reqId);
+        resolve({ op: "error", reqId, message: "远端文件响应超时" });
+      }, 30_000);
+      this.fsWaiters.set(reqId, (resp) => {
+        window.clearTimeout(timer);
+        resolve(resp);
+      });
+      this.command({ cmd: "fileManager", sid: this.sid!, request: full });
+    });
   }
 
   clearLockResult() {

@@ -256,6 +256,11 @@ pub enum Command {
         sid: u32,
         password: String,
     },
+    /// Fork Phase 3: send a dual-pane file manager request over the verified Noise bulk lane.
+    FileManager {
+        sid: u32,
+        request: airhand_proto::session::FsRequest,
+    },
     /// 打开 / 关闭本机的麦克风（见模块说明的"麦克风"）：打开之后界面把声音包交给 [`ControllerService::mic`]。
     /// 被控端不支持时什么也不做
     Mic {
@@ -367,6 +372,7 @@ impl Command {
             | Command::HostMute { sid, .. }
             | Command::ViewOnly { sid, .. }
             | Command::Unlock { sid, .. }
+            | Command::FileManager { sid, .. }
             | Command::Mic { sid, .. }
             | Command::Privacy { sid, .. }
             | Command::Extend { sid, .. }
@@ -855,6 +861,7 @@ impl ControllerService {
                 return s.tx.send(ControllerMsg::ViewOnly { on });
             }
             Command::Unlock { sid, password } => (sid, ControllerMsg::Unlock { password }),
+            Command::FileManager { sid, request } => (sid, ControllerMsg::FileManager(request)),
             Command::Privacy { sid, on } => (sid, ControllerMsg::Privacy { on }),
             Command::Extend { sid, on } => (sid, ControllerMsg::Extend { on }),
             Command::OrientExtension { sid, landscape } => {

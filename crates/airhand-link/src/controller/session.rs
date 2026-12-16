@@ -19,8 +19,9 @@ use crate::transport::write_lane;
 use airhand_proto::media::{self, VideoHeader};
 use airhand_proto::session::{
     AppWindow, ApplicationState, ByeReason, Codec, ControllerDatagram, ControllerMsg, DirectOffer,
-    DisplayInfo, ExtensionState, GamepadSupport, HostMsg, MAX_GAMEPADS, MicState, Notice, Platform,
-    PrivacyState, REPORT_EVERY, SystemAction, UnlockResult, VideoReport, VirtualDisplayStatus,
+    DisplayInfo, ExtensionState, FsResponse, GamepadSupport, HostMsg, MAX_GAMEPADS, MicState,
+    Notice, Platform, PrivacyState, REPORT_EVERY, SystemAction, UnlockResult, VideoReport,
+    VirtualDisplayStatus,
 };
 use airhand_proto::terminal::{TermError, TermEvent};
 use airhand_proto::{MAX_STREAMS, datagram};
@@ -324,6 +325,14 @@ pub enum SessionEvent {
         can_unlock: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         result: Option<UnlockResult>,
+    },
+    /// Fork Phase 3: file manager response & host laptop battery status.
+    FileManager {
+        response: FsResponse,
+    },
+    Battery {
+        percent: u8,
+        charging: bool,
     },
     VirtualDisplay {
         status: Option<VirtualDisplayStatus>,
@@ -863,6 +872,12 @@ pub(super) async fn run(
                         can_unlock,
                         result,
                     });
+                }
+                HostMsg::FileManager(response) => {
+                    let _ = out.event(SessionEvent::FileManager { response });
+                }
+                HostMsg::Battery { percent, charging } => {
+                    let _ = out.event(SessionEvent::Battery { percent, charging });
                 }
                 HostMsg::Clipboard { .. } if files_in.paused() => {}
                 HostMsg::Clipboard { text } => {

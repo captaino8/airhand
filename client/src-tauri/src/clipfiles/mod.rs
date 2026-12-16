@@ -156,7 +156,9 @@ pub fn withdraw_key(key: u64) {
 pub fn is_our_path(p: &std::path::Path) -> bool {
     #[cfg(target_os = "linux")]
     return linux::is_our_path(p);
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    return crate::custom::mac_clipfiles::is_our_path(p);
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = p;
         false

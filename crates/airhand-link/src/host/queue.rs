@@ -87,6 +87,8 @@ impl Place {
             | HostMsg::HostMute { .. }
             | HostMsg::ViewOnly { .. }
             | HostMsg::LockState { .. }
+            | HostMsg::FileManager(_)
+            | HostMsg::Battery { .. }
             | HostMsg::VirtualDisplay(_)
             | HostMsg::Privacy { .. }
             | HostMsg::Extension { .. }

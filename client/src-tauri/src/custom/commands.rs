@@ -260,3 +260,76 @@ pub async fn custom_check_direct_target(addr: String) -> Result<DirectTargetChec
         .await
         .map_err(|e| e.to_string())?
 }
+
+// ──────────────── Phase 3: Clipboard, macOS Cmd+V Files & Local FS ────────────────
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipboardControlStatus {
+    pub paused: bool,
+    pub last_error: Option<String>,
+}
+
+#[tauri::command]
+pub fn custom_clipboard_status() -> ClipboardControlStatus {
+    ClipboardControlStatus {
+        paused: crate::clipboard::is_paused(),
+        last_error: crate::clipboard::take_last_error(),
+    }
+}
+
+#[tauri::command]
+pub fn custom_clipboard_set_paused(paused: bool) -> bool {
+    crate::clipboard::set_paused(paused);
+    crate::clipboard::is_paused()
+}
+
+#[tauri::command]
+pub fn custom_mac_clipfiles_status() -> serde_json::Value {
+    #[cfg(target_os = "macos")]
+    {
+        serde_json::to_value(super::mac_clipfiles::status()).unwrap_or_default()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        serde_json::json!({ "active": false, "state": "idle", "items": [] })
+    }
+}
+
+#[tauri::command]
+pub async fn custom_mac_clipfiles_stage() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        super::mac_clipfiles::stage_current_to_pasteboard()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err("macOS-only command".into())
+    }
+}
+
+#[tauri::command]
+pub fn custom_mac_clipfiles_choose(app: tauri::AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            crate::clipfiles::macos::choose(&handle);
+        });
+        Ok(())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        Err("macOS-only command".into())
+    }
+}
+
+#[tauri::command]
+pub async fn custom_local_fs(
+    request: airhand_proto::session::FsRequest,
+) -> Result<airhand_proto::session::FsResponse, String> {
+    tokio::task::spawn_blocking(move || super::file_manager::handle_request(request))
+        .await
+        .map_err(|e| e.to_string())
+}
