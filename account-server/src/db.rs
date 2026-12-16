@@ -25,6 +25,8 @@ pub struct UserRecord {
     pub id: i64,
     pub username: String,
     pub password_hash: String,
+    #[serde(default)]
+    pub is_admin: bool,
     pub created_at: i64,
 }
 
@@ -173,6 +175,7 @@ impl Db {
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 username TEXT NOT NULL UNIQUE COLLATE NOCASE,
                 password_hash TEXT NOT NULL,
+                is_admin INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL
             );
 
@@ -250,17 +253,31 @@ impl Db {
             );
             ",
         )?;
+        // Backfill `is_admin` on pre-existing SQLite databases.
+        let _ = conn.execute(
+            "ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
         Ok(Self {
             conn: Mutex::new(conn),
         })
     }
 
     pub fn create_user(&self, username: &str, password_hash: &str) -> Result<UserRecord> {
+        self.create_user_with_role(username, password_hash, false)
+    }
+
+    pub fn create_user_with_role(
+        &self,
+        username: &str,
+        password_hash: &str,
+        is_admin: bool,
+    ) -> Result<UserRecord> {
         let now = now_secs();
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT INTO users (username, password_hash, created_at) VALUES (?1, ?2, ?3)",
-            params![username, password_hash, now],
+            "INSERT INTO users (username, password_hash, is_admin, created_at) VALUES (?1, ?2, ?3, ?4)",
+            params![username, password_hash, if is_admin { 1 } else { 0 }, now],
         )
         .context("username already exists")?;
         let id = conn.last_insert_rowid();
@@ -268,22 +285,75 @@ impl Db {
             id,
             username: username.to_owned(),
             password_hash: password_hash.to_owned(),
+            is_admin,
             created_at: now,
         })
+    }
+
+    pub fn user_count(&self) -> Result<i64> {
+        let conn = self.conn.lock().unwrap();
+        let n: i64 = conn.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))?;
+        Ok(n)
+    }
+
+    pub fn bootstrap_super_admin(
+        &self,
+        username: &str,
+        password_hash: &str,
+    ) -> Result<Option<UserRecord>> {
+        if let Some(existing) = self.find_user(username)? {
+            if !existing.is_admin {
+                let conn = self.conn.lock().unwrap();
+                conn.execute("UPDATE users SET is_admin = 1 WHERE id = ?1", params![existing.id])?;
+            }
+            return Ok(None);
+        }
+        let user = self.create_user_with_role(username, password_hash, true)?;
+        Ok(Some(user))
+    }
+
+    pub fn update_password(&self, user_id: i64, password_hash: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE users SET password_hash = ?1 WHERE id = ?2",
+            params![password_hash, user_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn find_user_by_id(&self, id: i64) -> Result<Option<UserRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let row = conn
+            .query_row(
+                "SELECT id, username, password_hash, is_admin, created_at FROM users WHERE id = ?1",
+                params![id],
+                |r| {
+                    Ok(UserRecord {
+                        id: r.get(0)?,
+                        username: r.get(1)?,
+                        password_hash: r.get(2)?,
+                        is_admin: r.get::<_, i64>(3)? != 0,
+                        created_at: r.get(4)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
     }
 
     pub fn find_user(&self, username: &str) -> Result<Option<UserRecord>> {
         let conn = self.conn.lock().unwrap();
         let row = conn
             .query_row(
-                "SELECT id, username, password_hash, created_at FROM users WHERE username = ?1",
+                "SELECT id, username, password_hash, is_admin, created_at FROM users WHERE username = ?1",
                 params![username],
                 |r| {
                     Ok(UserRecord {
                         id: r.get(0)?,
                         username: r.get(1)?,
                         password_hash: r.get(2)?,
-                        created_at: r.get(3)?,
+                        is_admin: r.get::<_, i64>(3)? != 0,
+                        created_at: r.get(4)?,
                     })
                 },
             )

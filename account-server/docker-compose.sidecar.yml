@@ -32,9 +32,11 @@ services:
       # 建议设置邀请码防止陌生人注册；注册完自己的账号后可把 ACCOUNT_ALLOW_REGISTER 设为 false
       ACCOUNT_INVITE_CODE: "${ACCOUNT_INVITE_CODE:-change-me-before-deploy}"
       ACCOUNT_ALLOW_REGISTER: "${ACCOUNT_ALLOW_REGISTER:-true}"
-      # 内置极简管理后台（浏览器访问 https://<server>/admin，首注册用户或指定用户为管理员）
+      # 内置极简管理后台（浏览器访问 https://<server>/admin）
       ACCOUNT_ADMIN_ENABLED: "${ACCOUNT_ADMIN_ENABLED:-true}"
-      # ACCOUNT_ADMIN_USER: "admin"
+      # 默认超级管理员账号（首次启动自动创建；留空密码时自动生成强密码并打印到容器日志）
+      ACCOUNT_ADMIN_USER: "${ACCOUNT_ADMIN_USER:-admin@airhand.local}"
+      ACCOUNT_ADMIN_PASSWORD: "${ACCOUNT_ADMIN_PASSWORD:-}"
       # 初始下发给客户端的默认中继（后续可在 /admin 页面随时修改，登录客户端自动同步）
       ACCOUNT_DEFAULT_RELAY: "${ACCOUNT_DEFAULT_RELAY:-}"
       ACCOUNT_DEFAULT_RELAY_FP: "${ACCOUNT_DEFAULT_RELAY_FP:-}"

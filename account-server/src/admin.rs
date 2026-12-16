@@ -45,16 +45,27 @@ pub const ADMIN_HTML: &str = r##"<!doctype html>
     </div>
     <div id="topActions" class="row hidden">
       <span id="who" class="badge ok"></span>
+      <button class="ghost" onclick="togglePwdBox()">修改密码</button>
       <button class="ghost" onclick="loadOverview()">刷新</button>
       <button class="danger" onclick="logout()">退出</button>
     </div>
   </div>
   <div id="msg"></div>
 
+  <div id="pwdBox" class="card hidden" style="max-width:520px;margin-top:12px">
+    <h2>修改当前管理员密码</h2>
+    <div class="row">
+      <input id="curPwd" type="password" placeholder="当前密码" autocomplete="current-password" style="flex:1">
+      <input id="newPwd" type="password" placeholder="新密码（至少 6 位）" autocomplete="new-password" style="flex:1">
+      <button onclick="changePwd()">保存</button>
+      <button class="ghost" onclick="togglePwdBox()">取消</button>
+    </div>
+  </div>
+
   <div id="loginBox" class="card" style="max-width:420px;margin-top:20px">
-    <h2>管理员登录</h2>
+    <h2>超级管理员登录</h2>
     <div class="grid" style="margin-top:0;gap:10px">
-      <input id="u" placeholder="管理员用户名（首个注册用户或 ACCOUNT_ADMIN_USER）" autocomplete="username">
+      <input id="u" placeholder="超管邮箱或手机号（默认 admin@airhand.local）" autocomplete="username">
       <input id="p" type="password" placeholder="密码" autocomplete="current-password">
       <button onclick="login()">登录后台</button>
     </div>
@@ -146,7 +157,7 @@ async function loadOverview() {
     document.getElementById("loginBox").classList.add("hidden");
     document.getElementById("app").classList.remove("hidden");
     document.getElementById("topActions").classList.remove("hidden");
-    document.getElementById("who").textContent = "管理员 @" + d.adminUser;
+    document.getElementById("who").textContent = "超管 " + d.adminUser;
 
     document.getElementById("relaysBody").innerHTML = d.relays.map((r) => `
       <tr>
@@ -219,6 +230,20 @@ async function revokeOne(jti) {
 }
 async function revokeAll(uid) {
   try { await api("POST", "/api/v1/admin/users/" + uid + "/revoke-all"); note("已吊销该用户所有会话"); await loadOverview(); } catch (e) { note(e.message, true); }
+}
+function togglePwdBox() {
+  document.getElementById("pwdBox").classList.toggle("hidden");
+}
+async function changePwd() {
+  try {
+    const currentPassword = document.getElementById("curPwd").value;
+    const newPassword = document.getElementById("newPwd").value;
+    await api("POST", "/api/v1/auth/password", { currentPassword, newPassword });
+    document.getElementById("curPwd").value = "";
+    document.getElementById("newPwd").value = "";
+    document.getElementById("pwdBox").classList.add("hidden");
+    note("密码修改成功");
+  } catch (e) { note(e.message, true); }
 }
 
 if (token) loadOverview();

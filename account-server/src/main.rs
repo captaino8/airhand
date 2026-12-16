@@ -96,6 +96,7 @@ async fn main() -> Result<()> {
         .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no"))
         .unwrap_or(true);
     let admin_user = env_non_empty("ACCOUNT_ADMIN_USER");
+    let admin_password = env_non_empty("ACCOUNT_ADMIN_PASSWORD");
     let default_relay = std::env::var("ACCOUNT_DEFAULT_RELAY").unwrap_or_default();
     let default_relay_fp = std::env::var("ACCOUNT_DEFAULT_RELAY_FP").unwrap_or_default();
     let env_secret = std::env::var("ACCOUNT_JWT_SECRET").ok();
@@ -103,6 +104,7 @@ async fn main() -> Result<()> {
     let jwt_secret = load_or_create_secret(&db_path, env_secret.as_deref())?;
     let db = Db::open(&db_path)?;
     db.seed_default_relay(&default_relay, &default_relay_fp)?;
+    bootstrap_default_super_admin(&db, admin_user.as_deref(), admin_password.as_deref())?;
 
     let state = Arc::new(AppState {
         db,
@@ -124,6 +126,60 @@ async fn main() -> Result<()> {
     );
 
     serve(listener, state, tls).await
+}
+
+const DEFAULT_SUPER_ADMIN_EMAIL: &str = "admin@airhand.local";
+
+/// Ensure a default super-admin account exists on startup (idempotent; never overwrites an existing password).
+fn bootstrap_default_super_admin(
+    db: &Db,
+    admin_user_env: Option<&str>,
+    admin_password_env: Option<&str>,
+) -> Result<()> {
+    let raw_account = match admin_user_env {
+        Some(u) => u,
+        None if db.user_count()? == 0 => DEFAULT_SUPER_ADMIN_EMAIL,
+        None => return Ok(()),
+    };
+    let account = api::normalize_account(raw_account).unwrap_or_else(|_| raw_account.trim().to_owned());
+    let (password, generated) = match admin_password_env {
+        Some(p) if p.len() >= 6 && p.len() <= 128 => (p.to_owned(), false),
+        Some(_) => bail!("ACCOUNT_ADMIN_PASSWORD must be 6-128 characters"),
+        None if db.user_count()? == 0 => (auth::random_hex(8), true),
+        None => {
+            // Admin account may already exist; promote if present, otherwise skip without password.
+            if let Some(u) = db.find_user(&account)?
+                && !u.is_admin
+            {
+                let _ = db.bootstrap_super_admin(&account, &u.password_hash)?;
+            }
+            return Ok(());
+        }
+    };
+
+    let hash = auth::hash_password(&password);
+    if let Some(created) = db.bootstrap_super_admin(&account, &hash)? {
+        db.record_audit(
+            Some(created.id),
+            &created.username,
+            "system.bootstrap_super_admin",
+            &created.username,
+            if generated { "auto-generated password" } else { "configured via env" },
+        );
+        if generated {
+            warn!(
+                account = %created.username,
+                password = %password,
+                "bootstrapped default super-admin account (please change password in /admin or set ACCOUNT_ADMIN_PASSWORD)"
+            );
+        } else {
+            info!(
+                account = %created.username,
+                "bootstrapped default super-admin account from ACCOUNT_ADMIN_PASSWORD"
+            );
+        }
+    }
+    Ok(())
 }
 
 async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin>(
@@ -233,7 +289,7 @@ mod tests {
                 "POST",
                 "/api/v1/auth/register",
                 None,
-                Some(json!({ "username": "leo", "password": "password123", "inviteCode": "WRONG" })),
+                Some(json!({ "username": "leo@example.com", "password": "password123", "inviteCode": "WRONG" })),
             ),
         );
         assert_eq!(bad.status, 403);
@@ -245,7 +301,7 @@ mod tests {
                 "POST",
                 "/api/v1/auth/register",
                 None,
-                Some(json!({ "username": "leo", "password": "password123", "inviteCode": "SECRET-INVITE" })),
+                Some(json!({ "username": "leo@example.com", "password": "password123", "inviteCode": "SECRET-INVITE" })),
             ),
         );
         assert_eq!(reg.status, 200);
@@ -421,7 +477,7 @@ mod tests {
                 "POST",
                 "/api/v1/auth/register",
                 None,
-                Some(json!({ "username": "admin", "password": "password123" })),
+                Some(json!({ "username": "admin@example.com", "password": "password123" })),
             ),
         );
         let token = json_body(&reg)["token"].as_str().unwrap().to_owned();
@@ -487,5 +543,146 @@ mod tests {
         let text = String::from_utf8_lossy(&out);
         assert!(text.starts_with("HTTP/1.1 200 OK\r\n"));
         assert!(text.contains("\"status\":\"ok\""));
+    }
+
+    #[test]
+    fn email_and_phone_auth_normalization() {
+        let state = test_state(None);
+
+        // Reject non-email / non-phone identifiers.
+        for bad_id in ["abc", "12345", "bad@", "@example.com", "foo@bar", "a..b@example.com"] {
+            let r = api::handle(
+                &state,
+                &req(
+                    "POST",
+                    "/api/v1/auth/register",
+                    None,
+                    Some(json!({ "username": bad_id, "password": "password123" })),
+                ),
+            );
+            assert_eq!(r.status, 400, "should reject {bad_id}");
+        }
+
+        // Email normalizes to lowercase and supports case-insensitive login.
+        let r_email = api::handle(
+            &state,
+            &req(
+                "POST",
+                "/api/v1/auth/register",
+                None,
+                Some(json!({ "email": "Leo+Airhand@Example.COM", "password": "password123" })),
+            ),
+        );
+        assert_eq!(r_email.status, 200);
+        assert_eq!(json_body(&r_email)["user"]["username"], "leo+airhand@example.com");
+
+        let l_email = api::handle(
+            &state,
+            &req(
+                "POST",
+                "/api/v1/auth/login",
+                None,
+                Some(json!({ "username": "LEO+airhand@example.com", "password": "password123" })),
+            ),
+        );
+        assert_eq!(l_email.status, 200);
+
+        // Phone supports spaces/dashes and CN +86 equivalence for login & duplicate check.
+        let r_phone = api::handle(
+            &state,
+            &req(
+                "POST",
+                "/api/v1/auth/register",
+                None,
+                Some(json!({ "phone": "+86 138-0013-8000", "password": "password123" })),
+            ),
+        );
+        assert_eq!(r_phone.status, 200);
+        assert_eq!(json_body(&r_phone)["user"]["username"], "+8613800138000");
+
+        let dup_phone = api::handle(
+            &state,
+            &req(
+                "POST",
+                "/api/v1/auth/register",
+                None,
+                Some(json!({ "username": "13800138000", "password": "password123" })),
+            ),
+        );
+        assert_eq!(dup_phone.status, 409);
+
+        let l_phone_local = api::handle(
+            &state,
+            &req(
+                "POST",
+                "/api/v1/auth/login",
+                None,
+                Some(json!({ "username": "138 0013 8000", "password": "password123" })),
+            ),
+        );
+        assert_eq!(l_phone_local.status, 200);
+        assert_eq!(json_body(&l_phone_local)["user"]["username"], "+8613800138000");
+    }
+
+    #[test]
+    fn default_super_admin_bootstrap_and_password_change() {
+        let state = test_state(Some("INVITE-ONLY"));
+        bootstrap_default_super_admin(&state.db, None, Some("SuperSecret99!")).unwrap();
+        // Idempotent second call must not fail or overwrite later password changes.
+        bootstrap_default_super_admin(&state.db, None, Some("AnotherPass99!")).unwrap();
+
+        let login = api::handle(
+            &state,
+            &req(
+                "POST",
+                "/api/v1/auth/login",
+                None,
+                Some(json!({ "username": DEFAULT_SUPER_ADMIN_EMAIL, "password": "SuperSecret99!" })),
+            ),
+        );
+        assert_eq!(login.status, 200);
+        let token = json_body(&login)["token"].as_str().unwrap().to_owned();
+
+        // Super-admin has immediate access to /api/v1/admin/overview.
+        let ov = api::handle(&state, &req("GET", "/api/v1/admin/overview", Some(&token), None));
+        assert_eq!(ov.status, 200);
+
+        // Change password via /api/v1/auth/password.
+        let chg = api::handle(
+            &state,
+            &req(
+                "POST",
+                "/api/v1/auth/password",
+                Some(&token),
+                Some(json!({
+                    "currentPassword": "SuperSecret99!",
+                    "newPassword": "NewStrongPassword2026!"
+                })),
+            ),
+        );
+        assert_eq!(chg.status, 200);
+
+        // Old password fails, new password succeeds.
+        let old_login = api::handle(
+            &state,
+            &req(
+                "POST",
+                "/api/v1/auth/login",
+                None,
+                Some(json!({ "username": DEFAULT_SUPER_ADMIN_EMAIL, "password": "SuperSecret99!" })),
+            ),
+        );
+        assert_eq!(old_login.status, 401);
+
+        let new_login = api::handle(
+            &state,
+            &req(
+                "POST",
+                "/api/v1/auth/login",
+                None,
+                Some(json!({ "username": DEFAULT_SUPER_ADMIN_EMAIL, "password": "NewStrongPassword2026!" })),
+            ),
+        );
+        assert_eq!(new_login.status, 200);
     }
 }

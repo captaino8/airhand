@@ -349,7 +349,7 @@ function AccountDevicesPanelInner() {
               required
               value={username}
               onChange={(e) => setUsername(e.currentTarget.value)}
-              placeholder="用户名"
+              placeholder="邮箱或手机号"
               autoComplete="username"
             />
             <input
@@ -357,7 +357,7 @@ function AccountDevicesPanelInner() {
               required
               value={password}
               onChange={(e) => setPassword(e.currentTarget.value)}
-              placeholder="密码（至少 8 位）"
+              placeholder="密码（至少 6 位）"
               autoComplete={registerMode ? "new-password" : "current-password"}
             />
           </div>

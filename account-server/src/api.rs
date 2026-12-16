@@ -24,6 +24,7 @@ pub struct AppState {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RegisterBody {
+    #[serde(alias = "account", alias = "email", alias = "phone")]
     username: String,
     password: String,
     #[serde(default)]
@@ -35,10 +36,18 @@ struct RegisterBody {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct LoginBody {
+    #[serde(alias = "account", alias = "email", alias = "phone")]
     username: String,
     password: String,
     #[serde(default)]
     device_label: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ChangePasswordBody {
+    current_password: String,
+    new_password: String,
 }
 
 #[derive(Serialize)]
@@ -160,6 +169,34 @@ pub fn handle(state: &Arc<AppState>, req: &HttpRequest) -> HttpResponse {
         ("POST", "/api/v1/auth/logout") => with_auth(state, req, |claims| {
             let _ = state.db.revoke_session(&claims.jti, claims.sub);
             state.db.record_audit(Some(claims.sub), &claims.usr, "auth.logout", &claims.jti, "");
+            HttpResponse::ok(&json!({ "ok": true }))
+        }),
+        ("POST", "/api/v1/auth/password") => with_auth(state, req, |claims| {
+            let body: ChangePasswordBody = match req.json() {
+                Ok(b) => b,
+                Err(e) => return HttpResponse::error(400, format!("invalid request: {e}")),
+            };
+            if body.new_password.len() < 6 || body.new_password.len() > 128 {
+                return HttpResponse::error(400, "新密码长度须为 6-128 位");
+            }
+            let user = match state.db.find_user_by_id(claims.sub) {
+                Ok(Some(u)) => u,
+                _ => return HttpResponse::error(404, "account not found"),
+            };
+            if !verify_password(&body.current_password, &user.password_hash) {
+                return HttpResponse::error(401, "当前密码错误");
+            }
+            let new_hash = hash_password(&body.new_password);
+            if let Err(e) = state.db.update_password(user.id, &new_hash) {
+                return HttpResponse::error(500, e.to_string());
+            }
+            state.db.record_audit(
+                Some(user.id),
+                &user.username,
+                "auth.change_password",
+                &user.username,
+                "",
+            );
             HttpResponse::ok(&json!({ "ok": true }))
         }),
         ("GET", "/api/v1/devices") => with_auth(state, req, |claims| match state.db.list_devices(claims.sub) {
@@ -345,6 +382,94 @@ fn route_dynamic(state: &Arc<AppState>, req: &HttpRequest) -> HttpResponse {
     HttpResponse::error(404, "not found")
 }
 
+/// Validate and normalize an account identifier: must be a valid email address or phone number.
+pub fn normalize_account(raw: &str) -> Result<String, &'static str> {
+    const ERR: &str = "请输入有效的邮箱地址或手机号码（如 name@example.com 或 13800138000 / +8613800138000）";
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 {
+        return Err(ERR);
+    }
+
+    if trimmed.contains('@') {
+        let lower = trimmed.to_ascii_lowercase();
+        let mut parts = lower.split('@');
+        let local = parts.next().unwrap_or("");
+        let domain = parts.next().unwrap_or("");
+        if parts.next().is_some()
+            || local.is_empty()
+            || local.len() > 64
+            || local.starts_with('.')
+            || local.ends_with('.')
+            || local.contains("..")
+            || !local
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '+'))
+        {
+            return Err(ERR);
+        }
+        let labels: Vec<&str> = domain.split('.').collect();
+        if labels.len() < 2
+            || labels.iter().any(|l| {
+                l.is_empty()
+                    || l.starts_with('-')
+                    || l.ends_with('-')
+                    || !l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            })
+        {
+            return Err(ERR);
+        }
+        let tld = labels.last().copied().unwrap_or("");
+        if tld.len() < 2 || !tld.chars().all(|c| c.is_ascii_alphabetic()) {
+            return Err(ERR);
+        }
+        return Ok(lower);
+    }
+
+    // Phone number: strip common visual separators (` `, `-`, `(`, `)`), allow optional leading `+`,
+    // and require 7..=15 ASCII digits (E.164 & local mobile formats).
+    let compact: String = trimmed
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '\t' | '-' | '(' | ')'))
+        .collect();
+    let (has_plus, digits) = match compact.strip_prefix('+') {
+        Some(rest) => (true, rest),
+        None => (false, compact.as_str()),
+    };
+    if digits.len() < 7 || digits.len() > 15 || !digits.chars().all(|c| c.is_ascii_digit()) {
+        return Err(ERR);
+    }
+    if has_plus {
+        Ok(format!("+{digits}"))
+    } else {
+        Ok(digits.to_owned())
+    }
+}
+
+fn account_lookup_candidates(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut push_unique = |s: String| {
+        if !s.is_empty() && !out.contains(&s) {
+            out.push(s);
+        }
+    };
+    if let Ok(norm) = normalize_account(raw) {
+        if let Some(cn_local) = norm.strip_prefix("+86")
+            && cn_local.len() == 11
+            && cn_local.starts_with('1')
+        {
+            push_unique(norm.clone());
+            push_unique(cn_local.to_owned());
+        } else if norm.len() == 11 && norm.starts_with('1') && norm.chars().all(|c| c.is_ascii_digit()) {
+            push_unique(norm.clone());
+            push_unique(format!("+86{norm}"));
+        } else {
+            push_unique(norm);
+        }
+    }
+    push_unique(raw.trim().to_owned());
+    out
+}
+
 fn register(state: &Arc<AppState>, req: &HttpRequest) -> HttpResponse {
     if !state.allow_register {
         return HttpResponse::error(403, "registration is disabled on this server");
@@ -358,17 +483,22 @@ fn register(state: &Arc<AppState>, req: &HttpRequest) -> HttpResponse {
     {
         return HttpResponse::error(403, "invalid invite code");
     }
-    let username = body.username.trim();
-    if username.len() < 2 || username.len() > 48 || !username.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '@')) {
-        return HttpResponse::error(400, "username must be 2-48 ASCII letters/digits/._-@");
+    let username = match normalize_account(&body.username) {
+        Ok(u) => u,
+        Err(msg) => return HttpResponse::error(400, msg),
+    };
+    for candidate in account_lookup_candidates(&username) {
+        if let Ok(Some(_)) = state.db.find_user(&candidate) {
+            return HttpResponse::error(409, "该邮箱或手机号已注册");
+        }
     }
-    if body.password.len() < 8 || body.password.len() > 128 {
-        return HttpResponse::error(400, "password must be 8-128 characters");
+    if body.password.len() < 6 || body.password.len() > 128 {
+        return HttpResponse::error(400, "密码长度须为 6-128 位");
     }
     let hash = hash_password(&body.password);
-    let user = match state.db.create_user(username, &hash) {
+    let user = match state.db.create_user(&username, &hash) {
         Ok(u) => u,
-        Err(_) => return HttpResponse::error(409, "username already exists"),
+        Err(_) => return HttpResponse::error(409, "该邮箱或手机号已注册"),
     };
     state.db.record_audit(Some(user.id), &user.username, "auth.register", &body.device_label, "");
     issue_session(state, user.id, &user.username, &body.device_label)
@@ -379,12 +509,18 @@ fn login(state: &Arc<AppState>, req: &HttpRequest) -> HttpResponse {
         Ok(b) => b,
         Err(e) => return HttpResponse::error(400, format!("invalid request: {e}")),
     };
-    let user = match state.db.find_user(body.username.trim()) {
-        Ok(Some(u)) => u,
-        _ => return HttpResponse::error(401, "invalid username or password"),
+    let mut found = None;
+    for candidate in account_lookup_candidates(&body.username) {
+        if let Ok(Some(u)) = state.db.find_user(&candidate) {
+            found = Some(u);
+            break;
+        }
+    }
+    let Some(user) = found else {
+        return HttpResponse::error(401, "邮箱/手机号或密码错误");
     };
     if !verify_password(&body.password, &user.password_hash) {
-        return HttpResponse::error(401, "invalid username or password");
+        return HttpResponse::error(401, "邮箱/手机号或密码错误");
     }
     state.db.record_audit(Some(user.id), &user.username, "auth.login", &body.device_label, "");
     issue_session(state, user.id, &user.username, &body.device_label)
@@ -451,10 +587,18 @@ fn with_admin(
         return HttpResponse::error(404, "admin console is disabled");
     }
     with_auth(state, req, |claims| {
-        let is_admin = match &state.admin_user {
-            Some(expected) => claims.usr.eq_ignore_ascii_case(expected),
-            None => claims.sub == 1,
-        };
+        let db_admin = state
+            .db
+            .find_user_by_id(claims.sub)
+            .ok()
+            .flatten()
+            .is_some_and(|u| u.is_admin);
+        let env_admin = state.admin_user.as_ref().is_some_and(|expected| {
+            account_lookup_candidates(expected)
+                .iter()
+                .any(|c| claims.usr.eq_ignore_ascii_case(c))
+        });
+        let is_admin = db_admin || env_admin || (state.admin_user.is_none() && claims.sub == 1);
         if !is_admin {
             return HttpResponse::error(403, "admin privileges required");
         }
