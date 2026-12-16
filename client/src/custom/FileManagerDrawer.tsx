@@ -262,45 +262,21 @@ export function FileManagerDrawer({
   };
 
   return (
-    <div
-      role="dialog"
-      aria-label="双栏文件管理器"
-      style={{
-        position: "absolute",
-        inset: 20,
-        zIndex: 40,
-        background: "var(--surface, #111827)",
-        color: "var(--text, #f8fafc)",
-        border: "1px solid var(--border, rgba(255,255,255,0.14))",
-        borderRadius: 12,
-        boxShadow: "0 16px 48px rgba(0,0,0,0.48)",
-        display: "grid",
-        gridTemplateRows: "auto 1fr auto",
-        overflow: "hidden",
-      }}
-    >
-      <header
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "center",
-          padding: "10px 16px",
-          borderBottom: "1px solid var(--border, rgba(255,255,255,0.12))",
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+    <div role="dialog" aria-label="双栏文件管理器" className="custom-fm-dialog">
+      <header className="custom-fm-head">
+        <div className="custom-form-row">
           <strong>双栏文件传输 · {s.hostName || s.code}</strong>
-          <span className="badge">支持断点续传 (.airhand.part)</span>
+          <span className="custom-pill-tag">断点续传</span>
           {remoteDropTarget && (
-            <span className="field-hint">拖拽默认目录：{remoteDropTarget}</span>
+            <span className="field-hint">默认目录：{remoteDropTarget}</span>
           )}
         </div>
-        <button className="ghost-btn small" onClick={onClose}>
+        <button type="button" className="ghost-btn small" onClick={onClose}>
           关闭
         </button>
       </header>
 
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", minHeight: 0, overflow: "hidden" }}>
+      <div className="custom-fm-body">
         {/* Left: Local Pane */}
         <Pane
           title="本机文件"
@@ -329,16 +305,7 @@ export function FileManagerDrawer({
         />
       </div>
 
-      <footer
-        style={{
-          borderTop: "1px solid var(--border, rgba(255,255,255,0.12))",
-          padding: "8px 14px",
-          maxHeight: 160,
-          overflowY: "auto",
-          display: "grid",
-          gap: 6,
-        }}
-      >
+      <footer className="custom-fm-foot">
         {error && <div style={{ color: "#f87171", fontSize: 12 }}>{error}</div>}
         {jobs.length === 0 ? (
           <div className="field-hint">双击目录进入；点击文件右侧按钮即可双向传输（中断后重传自动从断点续传）。</div>
@@ -411,53 +378,28 @@ function Pane({
   onMkdir: () => void;
 }) {
   return (
-    <div
-      style={{
-        display: "grid",
-        gridTemplateRows: "auto auto 1fr",
-        borderRight: "1px solid var(--border, rgba(255,255,255,0.1))",
-        minHeight: 0,
-        overflow: "hidden",
-      }}
-    >
-      <div style={{ padding: "8px 12px", display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
-        <strong style={{ marginRight: 6 }}>{title}</strong>
+    <div className="custom-fm-pane">
+      <div className="custom-fm-roots">
+        <strong style={{ marginRight: 4, fontSize: "0.88rem" }}>{title}</strong>
         {roots.slice(0, 5).map((r) => (
-          <button key={r.path} className="ghost-btn small" onClick={() => onRoot(r.path)}>
+          <button key={r.path} type="button" className="ghost-btn small" onClick={() => onRoot(r.path)}>
             {r.name}
           </button>
         ))}
       </div>
-      <div
-        style={{
-          padding: "4px 12px 8px",
-          display: "flex",
-          gap: 6,
-          alignItems: "center",
-          borderBottom: "1px solid var(--border, rgba(255,255,255,0.08))",
-        }}
-      >
-        <button className="ghost-btn small" onClick={onUp}>上级</button>
-        <span className="ellipsis" style={{ flex: 1, fontSize: 12, opacity: 0.85 }} title={path}>
+      <div className="custom-fm-bar">
+        <button type="button" className="ghost-btn small" onClick={onUp}>上级</button>
+        <span className="ellipsis" style={{ flex: 1, fontSize: "0.8rem", color: "var(--text-2)" }} title={path}>
           {path || "…"}
         </span>
-        <button className="ghost-btn small" onClick={onMkdir}>新建目录</button>
-        <button className="ghost-btn small" onClick={onRefresh}>刷新</button>
+        <button type="button" className="ghost-btn small" onClick={onMkdir}>新建</button>
+        <button type="button" className="ghost-btn small" onClick={onRefresh}>刷新</button>
       </div>
-      <ul style={{ listStyle: "none", margin: 0, padding: "6px 10px", overflowY: "auto" }}>
+      <ul className="custom-fm-list">
         {entries.map((e) => (
-          <li
-            key={e.path}
-            style={{
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
-              gap: 8,
-              padding: "5px 6px",
-              borderRadius: 6,
-            }}
-          >
+          <li key={e.path} className="custom-fm-row">
             <button
+              type="button"
               className="text-btn"
               style={{
                 flex: 1,
@@ -473,8 +415,8 @@ function Pane({
             </button>
             {!e.isDir && (
               <>
-                <span style={{ fontSize: 11, opacity: 0.7 }}>{fmtBytes(e.size)}</span>
-                <button className="ghost-btn small" onClick={() => onOpen(e)}>
+                <span style={{ fontSize: "0.78rem", color: "var(--text-3)" }}>{fmtBytes(e.size)}</span>
+                <button type="button" className="ghost-btn small" onClick={() => onOpen(e)}>
                   {actionLabel}
                 </button>
               </>

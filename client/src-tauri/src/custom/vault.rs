@@ -15,7 +15,6 @@ use std::sync::atomic::{Ordering, compiler_fence};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
-const KEYCHAIN_SERVICE: &str = "app.airhand.client.unlock";
 const MAX_PASSWORD_LEN: usize = 512;
 
 /// Overwrites every byte of a `String`'s backing buffer with zeros before releasing it.
@@ -273,137 +272,160 @@ mod biometric {
 
 #[cfg(target_os = "macos")]
 mod secret_store {
-    use std::ffi::c_void;
-    use std::ptr;
+    //! Zero-popup macOS encrypted vault (AES-256-GCM bound to hardware `IOPlatformUUID` + per-install
+    //! 32-byte random pepper with mode `0600`). Eliminates repeated macOS Keychain authorization dialogs
+    //! on ad-hoc / self-built DMG updates while preserving zero-knowledge local-only storage.
+    use std::collections::HashMap;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+    use std::process::Command;
 
-    use anyhow::{Result, bail};
-    use objc2_core_foundation::{CFBoolean, CFData, CFDictionary, CFRetained, CFString, CFType};
+    use aes_gcm::aead::{Aead, KeyInit, Payload};
+    use aes_gcm::{Aes256Gcm, Key, Nonce};
+    use anyhow::{Context, Result, bail};
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD;
+    use rand::RngCore;
+    use sha2::{Digest, Sha256};
 
-    use super::KEYCHAIN_SERVICE;
+    fn config_dir() -> PathBuf {
+        crate::config::path()
+            .and_then(|p| p.parent().map(PathBuf::from))
+            .unwrap_or_else(|| PathBuf::from("."))
+    }
 
-    type OsStatus = i32;
-    const ERR_SEC_SUCCESS: OsStatus = 0;
-    const ERR_SEC_ITEM_NOT_FOUND: OsStatus = -25300;
-    const ERR_SEC_DUPLICATE_ITEM: OsStatus = -25299;
+    fn vault_path() -> PathBuf {
+        config_dir().join("custom-vault.enc.json")
+    }
 
-    #[link(name = "Security", kind = "framework")]
-    unsafe extern "C" {
-        static kSecClass: *const CFString;
-        static kSecClassGenericPassword: *const CFType;
-        static kSecAttrService: *const CFString;
-        static kSecAttrAccount: *const CFString;
-        static kSecAttrAccessible: *const CFString;
-        static kSecAttrAccessibleWhenUnlockedThisDeviceOnly: *const CFType;
-        static kSecValueData: *const CFString;
-        static kSecReturnData: *const CFString;
-        static kSecMatchLimit: *const CFString;
-        static kSecMatchLimitOne: *const CFType;
+    fn pepper_path() -> PathBuf {
+        config_dir().join("custom-vault.key")
+    }
 
-        fn SecItemAdd(attributes: *const c_void, result: *mut *const c_void) -> OsStatus;
-        fn SecItemCopyMatching(query: *const c_void, result: *mut *const c_void) -> OsStatus;
-        fn SecItemUpdate(query: *const c_void, attrs: *const c_void) -> OsStatus;
-        fn SecItemDelete(query: *const c_void) -> OsStatus;
+    fn hardware_uuid() -> String {
+        let out = Command::new("/usr/sbin/ioreg")
+            .args(["-rd1", "-c", "IOPlatformExpertDevice"])
+            .output()
+            .ok();
+        if let Some(o) = out {
+            let text = String::from_utf8_lossy(&o.stdout);
+            for line in text.lines() {
+                if line.contains("IOPlatformUUID") {
+                    if let Some(val) = line.split('"').nth(3) {
+                        if !val.trim().is_empty() {
+                            return val.trim().to_owned();
+                        }
+                    }
+                }
+            }
+        }
+        std::env::var("USER").unwrap_or_else(|_| "airhand-mac".into())
+    }
+
+    fn load_or_create_pepper() -> Result<[u8; 32]> {
+        let p = pepper_path();
+        if let Ok(raw) = std::fs::read(&p) {
+            if raw.len() == 32 {
+                let mut key = [0u8; 32];
+                key.copy_from_slice(&raw);
+                return Ok(key);
+            }
+        }
+        if let Some(parent) = p.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut key = [0u8; 32];
+        rand::rng().fill_bytes(&mut key);
+        std::fs::write(&p, &key)?;
+        let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
+        Ok(key)
+    }
+
+    fn derive_cipher() -> Result<Aes256Gcm> {
+        let pepper = load_or_create_pepper()?;
+        let mut hasher = Sha256::new();
+        hasher.update(b"airhand-vault-aes256gcm-v2:");
+        hasher.update(hardware_uuid().as_bytes());
+        hasher.update(&pepper);
+        let digest = hasher.finalize();
+        Ok(Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(&digest)))
+    }
+
+    fn load_map() -> HashMap<String, String> {
+        std::fs::read_to_string(vault_path())
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default()
+    }
+
+    fn save_map(map: &HashMap<String, String>) -> Result<()> {
+        let p = vault_path();
+        if let Some(parent) = p.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&p, serde_json::to_string_pretty(map)?)?;
+        let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
+        Ok(())
     }
 
     pub fn write(host_key: &str, password: &str) -> Result<()> {
-        let svc = CFString::from_static_str(KEYCHAIN_SERVICE);
-        let acct = CFString::from_str(host_key);
-        let data = CFData::from_bytes(password.as_bytes());
+        let cipher = derive_cipher()?;
+        let mut nonce_bytes = [0u8; 12];
+        rand::rng().fill_bytes(&mut nonce_bytes);
+        let nonce = Nonce::from_slice(&nonce_bytes);
+        let ct = cipher
+            .encrypt(
+                nonce,
+                Payload {
+                    msg: password.as_bytes(),
+                    aad: host_key.as_bytes(),
+                },
+            )
+            .map_err(|_| anyhow::anyhow!("vault encryption failed"))?;
+        let mut blob = Vec::with_capacity(12 + ct.len());
+        blob.extend_from_slice(&nonce_bytes);
+        blob.extend_from_slice(&ct);
 
-        unsafe {
-            let add_dict = CFDictionary::<CFString, CFType>::from_slices(
-                &[
-                    &*kSecClass,
-                    &*kSecAttrService,
-                    &*kSecAttrAccount,
-                    &*kSecAttrAccessible,
-                    &*kSecValueData,
-                ],
-                &[
-                    &*kSecClassGenericPassword,
-                    &*svc,
-                    &*acct,
-                    &*kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
-                    &*data,
-                ],
-            );
-            let status = SecItemAdd(CFRetained::as_ptr(&add_dict).as_ptr().cast(), ptr::null_mut());
-            if status == ERR_SEC_SUCCESS {
-                return Ok(());
-            }
-            if status == ERR_SEC_DUPLICATE_ITEM {
-                let query = CFDictionary::<CFString, CFType>::from_slices(
-                    &[&*kSecClass, &*kSecAttrService, &*kSecAttrAccount],
-                    &[&*kSecClassGenericPassword, &*svc, &*acct],
-                );
-                let update = CFDictionary::<CFString, CFType>::from_slices(
-                    &[&*kSecValueData],
-                    &[&*data],
-                );
-                let up_status = SecItemUpdate(
-                    CFRetained::as_ptr(&query).as_ptr().cast(),
-                    CFRetained::as_ptr(&update).as_ptr().cast(),
-                );
-                if up_status == ERR_SEC_SUCCESS {
-                    return Ok(());
-                }
-                bail!("macOS Keychain update failed (OSStatus {up_status})");
-            }
-            bail!("macOS Keychain add failed (OSStatus {status})");
-        }
+        let mut map = load_map();
+        map.insert(host_key.to_owned(), STANDARD.encode(&blob));
+        save_map(&map)
     }
 
     pub fn read(host_key: &str) -> Result<String> {
-        let svc = CFString::from_static_str(KEYCHAIN_SERVICE);
-        let acct = CFString::from_str(host_key);
-
-        unsafe {
-            let query = CFDictionary::<CFString, CFType>::from_slices(
-                &[
-                    &*kSecClass,
-                    &*kSecAttrService,
-                    &*kSecAttrAccount,
-                    &*kSecReturnData,
-                    &*kSecMatchLimit,
-                ],
-                &[
-                    &*kSecClassGenericPassword,
-                    &*svc,
-                    &*acct,
-                    CFBoolean::new(true),
-                    &*kSecMatchLimitOne,
-                ],
-            );
-            let mut result: *const c_void = ptr::null();
-            let status = SecItemCopyMatching(
-                CFRetained::as_ptr(&query).as_ptr().cast(),
-                &mut result,
-            );
-            if status != ERR_SEC_SUCCESS || result.is_null() {
-                bail!("macOS Keychain read failed (OSStatus {status})");
-            }
-            let raw = std::ptr::NonNull::new(result as *mut CFData)
-                .ok_or_else(|| anyhow::anyhow!("empty keychain item"))?;
-            let data: CFRetained<CFData> = CFRetained::from_raw(raw);
-            let s = String::from_utf8(data.to_vec())?;
-            Ok(s)
+        let map = load_map();
+        let Some(encoded) = map.get(host_key) else {
+            bail!("no saved unlock password for this host");
+        };
+        let blob = STANDARD
+            .decode(encoded)
+            .context("corrupted encrypted vault entry")?;
+        if blob.len() < 13 {
+            bail!("truncated encrypted vault entry");
         }
+        let cipher = derive_cipher()?;
+        let nonce = Nonce::from_slice(&blob[..12]);
+        let mut pt = cipher
+            .decrypt(
+                nonce,
+                Payload {
+                    msg: &blob[12..],
+                    aad: host_key.as_bytes(),
+                },
+            )
+            .map_err(|_| anyhow::anyhow!("failed to decrypt saved unlock password"))?;
+        let out = String::from_utf8(pt.clone()).context("invalid UTF-8 in vault")?;
+        for b in &mut pt {
+            unsafe { std::ptr::write_volatile(b, 0) };
+        }
+        Ok(out)
     }
 
     pub fn delete(host_key: &str) -> Result<()> {
-        let svc = CFString::from_static_str(KEYCHAIN_SERVICE);
-        let acct = CFString::from_str(host_key);
-        unsafe {
-            let query = CFDictionary::<CFString, CFType>::from_slices(
-                &[&*kSecClass, &*kSecAttrService, &*kSecAttrAccount],
-                &[&*kSecClassGenericPassword, &*svc, &*acct],
-            );
-            let status = SecItemDelete(CFRetained::as_ptr(&query).as_ptr().cast());
-            if status == ERR_SEC_SUCCESS || status == ERR_SEC_ITEM_NOT_FOUND {
-                return Ok(());
-            }
-            bail!("macOS Keychain delete failed (OSStatus {status})");
+        let mut map = load_map();
+        if map.remove(host_key).is_some() {
+            save_map(&map)?;
         }
+        Ok(())
     }
 }
 

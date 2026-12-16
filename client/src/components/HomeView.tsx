@@ -21,8 +21,8 @@ export function HomeView() {
       <div className={`home-inner ${showHost ? "with-host" : "controller-only"}`}>
         <ConnectCard />
         {showHost && <ThisDevice host={host} />}
-        <AccountDevicesPanel />
         <DeviceList />
+        <AccountDevicesPanel />
       </div>
     </div>
   );
