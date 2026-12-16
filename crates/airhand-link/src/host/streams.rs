@@ -282,6 +282,12 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
         ControllerMsg::Audio { enabled } => Request::Audio(enabled),
         ControllerMsg::HostMute { on } => Request::HostMute(on),
         ControllerMsg::ViewOnly { on } => Request::ViewOnly(on),
+        ControllerMsg::Unlock { password } => {
+            if password.is_empty() || password.len() > airhand_proto::session::MAX_UNLOCK_PASSWORD {
+                return None;
+            }
+            Request::Unlock(password)
+        }
         ControllerMsg::Mic { enabled } => Request::Mic(enabled),
         ControllerMsg::Privacy { on } => Request::Privacy(on),
         ControllerMsg::Extend { on } => Request::Extend(on),

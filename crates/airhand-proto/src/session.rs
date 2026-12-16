@@ -344,6 +344,28 @@ pub enum HostMsg {
         #[n(1)]
         locked: bool,
     },
+    /// Fork Phase 2 (private tag 240): host screen lock status and one-shot unlock outcome.
+    #[n(240)]
+    LockState {
+        #[n(0)]
+        locked: bool,
+        #[n(1)]
+        can_unlock: bool,
+        #[n(2)]
+        result: Option<UnlockResult>,
+    },
+}
+
+open_enum! {
+    /// Fork Phase 2: result of an E2E remote screen unlock attempt.
+    pub enum UnlockResult {
+        Unlocked = 0 => "unlocked",
+        NotLocked = 1 => "notLocked",
+        Failed = 2 => "failed",
+        CircuitOpen = 3 => "circuitOpen",
+        DaemonRequired = 4 => "daemonRequired",
+        Unsupported = 5 => "unsupported",
+    }
 }
 
 /// 只改 Airhand 的虚拟屏。0 × 0 跟随主屏（独立扩展屏保留握手尺寸）。
@@ -610,6 +632,7 @@ impl HostMsg {
             | HostMsg::Privacy { .. }
             | HostMsg::HostMute { .. }
             | HostMsg::ViewOnly { .. }
+            | HostMsg::LockState { .. }
             | HostMsg::VirtualDisplay(_)
             | HostMsg::Extension { .. }
             | HostMsg::Gamepad { .. }
@@ -1026,6 +1049,12 @@ pub enum ControllerMsg {
         #[n(0)]
         on: bool,
     },
+    /// Fork Phase 2 (private tag 240): zero-knowledge E2E screen unlock password.
+    #[n(240)]
+    Unlock {
+        #[n(0)]
+        password: String,
+    },
 }
 
 impl ControllerMsg {
@@ -1043,6 +1072,7 @@ impl ControllerMsg {
             | Self::Audio { .. }
             | Self::HostMute { .. }
             | Self::ViewOnly { .. }
+            | Self::Unlock { .. }
             | Self::Direct(_)
             | Self::Mic { .. }
             | Self::Privacy { .. }
@@ -1151,6 +1181,8 @@ pub enum HostDatagram {
 
 /// 剪贴板同步的文本上限
 pub const MAX_CLIPBOARD_TEXT: usize = 1 << 20;
+/// Fork Phase 2: maximum UTF-8 bytes allowed for an E2E unlock password.
+pub const MAX_UNLOCK_PASSWORD: usize = 512;
 
 /// 输入在路上（控制端的队列、网络）耗了这么久就过时了：控制端不再发，被控端收到了也不执行
 /// （见模块说明的"过时的输入"）

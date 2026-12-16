@@ -1,0 +1,158 @@
+// Phase 2 custom Tauri IPC client wrappers (isolated from upstream api.ts).
+// Gracefully degrades when running outside Tauri desktop (e.g., web build or unit tests).
+import { invoke } from "@tauri-apps/api/core";
+import { api } from "../lib/api";
+
+export interface AccountStatus {
+  signedIn: boolean;
+  serverUrl: string;
+  username: string | null;
+  deviceId: string | null;
+}
+
+export interface CloudDevice {
+  id: string;
+  hostKey: string;
+  relayServer: string;
+  controlCode: string;
+  name: string;
+  alias: string | null;
+  groupName: string | null;
+  os: string;
+  platform: string;
+  macAddrs: string[];
+  lanAddrs: string[];
+  locked: boolean;
+  online: boolean;
+  lastSeenMs: number;
+  updatedAt: number;
+}
+
+export interface GuestCodeInfo {
+  code: string;
+  relayServer: string;
+  controlCode: string;
+  hostKey: string | null;
+  pairingCode: string | null;
+  label: string | null;
+  expiresAt: number;
+}
+
+export interface VaultEntryMeta {
+  hostKey: string;
+  autoUnlock: boolean;
+  requireBiometric: boolean;
+  updatedAt: number;
+}
+
+export interface ReadinessItem {
+  id: string;
+  ok: boolean;
+  detail: string;
+}
+
+export interface ReadinessReport {
+  platform: string;
+  screenLocked: boolean;
+  canUnlock: boolean;
+  daemonStatus: string;
+  macAddrs: string[];
+  lanIps: string[];
+  items: ReadinessItem[];
+}
+
+export interface LanPeer {
+  hostKey: string;
+  name: string;
+  os: string;
+  platform: string;
+  relayServer: string;
+  controlCode: string;
+  lanIps: string[];
+  locked: boolean;
+  sourceIp: string;
+  lastSeen: number;
+}
+
+export interface DirectTargetCheck {
+  normalized: string;
+  kind: string;
+  reachableUdp: boolean;
+}
+
+export type UnlockResult =
+  | "unlocked"
+  | "notLocked"
+  | "failed"
+  | "circuitOpen"
+  | "daemonRequired"
+  | "unsupported";
+
+export interface LockState {
+  locked: boolean;
+  canUnlock: boolean;
+  result?: UnlockResult;
+}
+
+export function isDesktopCustomAvailable(): boolean {
+  return api.kind === "desktop";
+}
+
+function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  if (!isDesktopCustomAvailable()) {
+    return Promise.reject(new Error("Desktop-only feature"));
+  }
+  return invoke<T>(cmd, args);
+}
+
+export const phase2Api = {
+  accountStatus: () => call<AccountStatus>("custom_account_status"),
+  accountLogin: (serverUrl: string, username: string, password: string) =>
+    call<AccountStatus>("custom_account_login", { serverUrl, username, password }),
+  accountRegister: (serverUrl: string, username: string, password: string, inviteCode: string) =>
+    call<AccountStatus>("custom_account_register", { serverUrl, username, password, inviteCode }),
+  accountLogout: () => call<AccountStatus>("custom_account_logout"),
+  accountDevices: () => call<CloudDevice[]>("custom_account_devices"),
+  accountPatchDevice: (deviceId: string, alias: string | null, groupName: string | null) =>
+    call<void>("custom_account_patch_device", { deviceId, alias, groupName }),
+  accountDeleteDevice: (deviceId: string) =>
+    call<void>("custom_account_delete_device", { deviceId }),
+  accountKickDevice: (deviceId: string) =>
+    call<void>("custom_account_kick_device", { deviceId }),
+  accountWakeDevice: (deviceId: string, mac?: string | null) =>
+    call<{ ok: boolean; jobIds?: string[]; onlineHelpers?: number }>("custom_account_wake_device", {
+      deviceId,
+      mac: mac ?? null,
+    }),
+  guestCodeCreate: (label?: string | null, ttlSecs = 900) =>
+    call<GuestCodeInfo>("custom_guest_code_create", { label: label ?? null, ttlSecs }),
+  guestCodeRedeem: (serverUrl: string, code: string) =>
+    call<GuestCodeInfo>("custom_guest_code_redeem", { serverUrl, code }),
+
+  vaultList: () => call<VaultEntryMeta[]>("custom_vault_list"),
+  vaultSave: (hostKey: string, password: string, autoUnlock: boolean, requireBiometric: boolean) =>
+    call<VaultEntryMeta>("custom_vault_save", {
+      hostKey,
+      password,
+      autoUnlock,
+      requireBiometric,
+    }),
+  vaultUpdateFlags: (hostKey: string, autoUnlock: boolean, requireBiometric: boolean) =>
+    call<VaultEntryMeta>("custom_vault_update_flags", {
+      hostKey,
+      autoUnlock,
+      requireBiometric,
+    }),
+  vaultDelete: (hostKey: string) => call<void>("custom_vault_delete", { hostKey }),
+  vaultReadForUnlock: (hostKey: string, reason?: string) =>
+    call<string>("custom_vault_read_for_unlock", { hostKey, reason: reason ?? null }),
+
+  readinessCheck: () => call<ReadinessReport>("custom_readiness_check"),
+  setUnlockDaemon: (on: boolean) => call<string>("custom_set_unlock_daemon", { on }),
+
+  wolSendLocal: (mac: string, broadcastIp?: string | null) =>
+    call<void>("custom_wol_send_local", { mac, broadcastIp: broadcastIp ?? null }),
+  lanPeers: () => call<LanPeer[]>("custom_lan_peers"),
+  checkDirectTarget: (addr: string) =>
+    call<DirectTargetCheck>("custom_check_direct_target", { addr }),
+};

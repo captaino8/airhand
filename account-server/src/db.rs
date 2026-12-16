@@ -1,0 +1,625 @@
+//! SQLite persistence layer for users, sessions, devices, guest assist codes, and WoL jobs.
+
+use std::path::Path;
+use std::sync::Mutex;
+
+use anyhow::{Context, Result, bail};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::auth::{now_ms, now_secs, random_hex};
+
+/// A device is considered online if it sent a heartbeat within this window.
+pub const ONLINE_WINDOW_MS: i64 = 45_000;
+/// Unclaimed WoL jobs expire after 2 minutes.
+pub const WOL_JOB_TTL_MS: i64 = 120_000;
+
+pub struct Db {
+    conn: Mutex<Connection>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserRecord {
+    pub id: i64,
+    pub username: String,
+    pub password_hash: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceRecord {
+    pub id: String,
+    pub host_key: String,
+    pub relay_server: String,
+    pub control_code: String,
+    pub name: String,
+    pub alias: Option<String>,
+    pub group_name: Option<String>,
+    pub os: String,
+    pub platform: String,
+    pub mac_addrs: Vec<String>,
+    pub lan_addrs: Vec<String>,
+    pub config: Option<Value>,
+    pub locked: bool,
+    pub online: bool,
+    pub last_seen_ms: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeartbeatInput {
+    pub device_id: Option<String>,
+    pub host_key: String,
+    pub relay_server: String,
+    pub control_code: String,
+    pub name: String,
+    #[serde(default)]
+    pub os: String,
+    #[serde(default)]
+    pub platform: String,
+    #[serde(default)]
+    pub mac_addrs: Vec<String>,
+    #[serde(default)]
+    pub lan_addrs: Vec<String>,
+    #[serde(default)]
+    pub locked: bool,
+    #[serde(default)]
+    pub config: Option<Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WolJob {
+    pub id: String,
+    pub target_device_id: String,
+    pub target_mac: String,
+    pub broadcast_ip: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HeartbeatReply {
+    pub device_id: String,
+    pub kick_requested: bool,
+    pub pending_wol: Vec<WolJob>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DevicePatch {
+    pub alias: Option<String>,
+    pub group_name: Option<String>,
+    pub config: Option<Value>,
+    pub mac_addrs: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GuestCodeRecord {
+    pub code: String,
+    pub relay_server: String,
+    pub control_code: String,
+    pub host_key: Option<String>,
+    pub pairing_code: Option<String>,
+    pub label: Option<String>,
+    pub expires_at: i64,
+}
+
+impl Db {
+    pub fn open(path: &Path) -> Result<Self> {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("create {}", parent.display()))?;
+        }
+        let conn = Connection::open(path).with_context(|| format!("open {}", path.display()))?;
+        conn.execute_batch(
+            "
+            PRAGMA journal_mode = WAL;
+            PRAGMA foreign_keys = ON;
+            PRAGMA busy_timeout = 5000;
+
+            CREATE TABLE IF NOT EXISTS users (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                password_hash TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS sessions (
+                jti TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                device_label TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL,
+                revoked INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE TABLE IF NOT EXISTS devices (
+                id TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                host_key TEXT NOT NULL,
+                relay_server TEXT NOT NULL DEFAULT '',
+                control_code TEXT NOT NULL DEFAULT '',
+                name TEXT NOT NULL DEFAULT '',
+                alias TEXT,
+                group_name TEXT,
+                os TEXT NOT NULL DEFAULT '',
+                platform TEXT NOT NULL DEFAULT '',
+                mac_addrs_json TEXT NOT NULL DEFAULT '[]',
+                lan_addrs_json TEXT NOT NULL DEFAULT '[]',
+                config_json TEXT,
+                locked INTEGER NOT NULL DEFAULT 0,
+                last_seen_ms INTEGER NOT NULL DEFAULT 0,
+                kick_requested_at INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL DEFAULT 0,
+                UNIQUE(user_id, host_key)
+            );
+
+            CREATE TABLE IF NOT EXISTS guest_codes (
+                code TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                relay_server TEXT NOT NULL,
+                control_code TEXT NOT NULL,
+                host_key TEXT,
+                pairing_code TEXT,
+                label TEXT,
+                created_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL,
+                redeemed_at INTEGER
+            );
+
+            CREATE TABLE IF NOT EXISTS wol_jobs (
+                id TEXT PRIMARY KEY,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                target_device_id TEXT NOT NULL,
+                target_mac TEXT NOT NULL,
+                broadcast_ip TEXT NOT NULL DEFAULT '255.255.255.255',
+                created_at INTEGER NOT NULL,
+                claimed_by TEXT,
+                acked_at INTEGER
+            );
+            ",
+        )?;
+        Ok(Self {
+            conn: Mutex::new(conn),
+        })
+    }
+
+    pub fn create_user(&self, username: &str, password_hash: &str) -> Result<UserRecord> {
+        let now = now_secs();
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO users (username, password_hash, created_at) VALUES (?1, ?2, ?3)",
+            params![username, password_hash, now],
+        )
+        .context("username already exists")?;
+        let id = conn.last_insert_rowid();
+        Ok(UserRecord {
+            id,
+            username: username.to_owned(),
+            password_hash: password_hash.to_owned(),
+            created_at: now,
+        })
+    }
+
+    pub fn find_user(&self, username: &str) -> Result<Option<UserRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let row = conn
+            .query_row(
+                "SELECT id, username, password_hash, created_at FROM users WHERE username = ?1",
+                params![username],
+                |r| {
+                    Ok(UserRecord {
+                        id: r.get(0)?,
+                        username: r.get(1)?,
+                        password_hash: r.get(2)?,
+                        created_at: r.get(3)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    pub fn create_session(
+        &self,
+        jti: &str,
+        user_id: i64,
+        device_label: &str,
+        expires_at: i64,
+    ) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO sessions (jti, user_id, device_label, created_at, expires_at, revoked)
+             VALUES (?1, ?2, ?3, ?4, ?5, 0)",
+            params![jti, user_id, device_label, now_secs(), expires_at],
+        )?;
+        Ok(())
+    }
+
+    pub fn session_active(&self, jti: &str, user_id: i64) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let active: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM sessions WHERE jti = ?1 AND user_id = ?2 AND revoked = 0 AND expires_at >= ?3",
+                params![jti, user_id, now_secs()],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(active.is_some())
+    }
+
+    pub fn revoke_session(&self, jti: &str, user_id: i64) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE sessions SET revoked = 1 WHERE jti = ?1 AND user_id = ?2",
+            params![jti, user_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn heartbeat(&self, user_id: i64, input: HeartbeatInput) -> Result<HeartbeatReply> {
+        let now = now_ms();
+        let host_key = input.host_key.trim().to_ascii_lowercase();
+        if host_key.len() != 64 || !host_key.bytes().all(|b| b.is_ascii_hexdigit()) {
+            bail!("hostKey must be 64 hex characters");
+        }
+        let macs_json = serde_json::to_string(&input.mac_addrs)?;
+        let lans_json = serde_json::to_string(&input.lan_addrs)?;
+        let config_json = input
+            .config
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
+
+        let conn = self.conn.lock().unwrap();
+        let existing: Option<(String, i64)> = conn
+            .query_row(
+                "SELECT id, kick_requested_at FROM devices WHERE user_id = ?1 AND host_key = ?2",
+                params![user_id, host_key],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+
+        let (device_id, kick_requested) = if let Some((id, kick_at)) = existing {
+            conn.execute(
+                "UPDATE devices
+                 SET relay_server = ?1,
+                     control_code = ?2,
+                     name = ?3,
+                     os = ?4,
+                     platform = ?5,
+                     mac_addrs_json = CASE WHEN ?6 != '[]' THEN ?6 ELSE mac_addrs_json END,
+                     lan_addrs_json = ?7,
+                     config_json = COALESCE(?8, config_json),
+                     locked = ?9,
+                     last_seen_ms = ?10,
+                     kick_requested_at = 0,
+                     updated_at = ?10
+                 WHERE id = ?11 AND user_id = ?12",
+                params![
+                    input.relay_server.trim(),
+                    input.control_code.trim(),
+                    input.name.trim(),
+                    input.os.trim(),
+                    input.platform.trim(),
+                    macs_json,
+                    lans_json,
+                    config_json,
+                    i64::from(input.locked),
+                    now,
+                    id,
+                    user_id,
+                ],
+            )?;
+            (id, kick_at > 0)
+        } else {
+            let id = input
+                .device_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && s.len() <= 64)
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("dev_{}", &host_key[..16]));
+            conn.execute(
+                "INSERT INTO devices (
+                    id, user_id, host_key, relay_server, control_code, name, os, platform,
+                    mac_addrs_json, lan_addrs_json, config_json, locked, last_seen_ms,
+                    kick_requested_at, updated_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 0, ?13)",
+                params![
+                    id,
+                    user_id,
+                    host_key,
+                    input.relay_server.trim(),
+                    input.control_code.trim(),
+                    input.name.trim(),
+                    input.os.trim(),
+                    input.platform.trim(),
+                    macs_json,
+                    lans_json,
+                    config_json,
+                    i64::from(input.locked),
+                    now,
+                ],
+            )?;
+            (id, false)
+        };
+
+        // Pick up pending WoL jobs targeted at *other* devices under the same account.
+        let cutoff = now - WOL_JOB_TTL_MS;
+        let mut stmt = conn.prepare(
+            "SELECT id, target_device_id, target_mac, broadcast_ip, created_at
+             FROM wol_jobs
+             WHERE user_id = ?1
+               AND target_device_id != ?2
+               AND acked_at IS NULL
+               AND created_at >= ?3
+               AND (claimed_by IS NULL OR claimed_by = ?2)
+             ORDER BY created_at ASC
+             LIMIT 10",
+        )?;
+        let jobs: Vec<WolJob> = stmt
+            .query_map(params![user_id, device_id, cutoff], |r| {
+                Ok(WolJob {
+                    id: r.get(0)?,
+                    target_device_id: r.get(1)?,
+                    target_mac: r.get(2)?,
+                    broadcast_ip: r.get(3)?,
+                    created_at: r.get(4)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+
+        for job in &jobs {
+            let _ = conn.execute(
+                "UPDATE wol_jobs SET claimed_by = ?1 WHERE id = ?2 AND claimed_by IS NULL",
+                params![device_id, job.id],
+            );
+        }
+
+        Ok(HeartbeatReply {
+            device_id,
+            kick_requested,
+            pending_wol: jobs,
+        })
+    }
+
+    pub fn list_devices(&self, user_id: i64) -> Result<Vec<DeviceRecord>> {
+        let now = now_ms();
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, host_key, relay_server, control_code, name, alias, group_name,
+                    os, platform, mac_addrs_json, lan_addrs_json, config_json,
+                    locked, last_seen_ms, updated_at
+             FROM devices
+             WHERE user_id = ?1
+             ORDER BY last_seen_ms DESC",
+        )?;
+        let rows = stmt
+            .query_map(params![user_id], |r| {
+                let mac_json: String = r.get(9)?;
+                let lan_json: String = r.get(10)?;
+                let cfg_json: Option<String> = r.get(11)?;
+                let last_seen_ms: i64 = r.get(13)?;
+                Ok(DeviceRecord {
+                    id: r.get(0)?,
+                    host_key: r.get(1)?,
+                    relay_server: r.get(2)?,
+                    control_code: r.get(3)?,
+                    name: r.get(4)?,
+                    alias: r.get(5)?,
+                    group_name: r.get(6)?,
+                    os: r.get(7)?,
+                    platform: r.get(8)?,
+                    mac_addrs: serde_json::from_str(&mac_json).unwrap_or_default(),
+                    lan_addrs: serde_json::from_str(&lan_json).unwrap_or_default(),
+                    config: cfg_json.and_then(|s| serde_json::from_str(&s).ok()),
+                    locked: r.get::<_, i64>(12)? != 0,
+                    online: now.saturating_sub(last_seen_ms) <= ONLINE_WINDOW_MS,
+                    last_seen_ms,
+                    updated_at: r.get(14)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn patch_device(&self, user_id: i64, device_id: &str, patch: DevicePatch) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let now = now_ms();
+        let alias = patch
+            .alias
+            .map(|s| s.trim().chars().take(100).collect::<String>());
+        let group_name = patch
+            .group_name
+            .map(|s| s.trim().chars().take(60).collect::<String>());
+        let config_json = patch
+            .config
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
+        let macs_json = patch
+            .mac_addrs
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()?;
+
+        let updated = conn.execute(
+            "UPDATE devices
+             SET alias = COALESCE(?1, alias),
+                 group_name = COALESCE(?2, group_name),
+                 config_json = COALESCE(?3, config_json),
+                 mac_addrs_json = COALESCE(?4, mac_addrs_json),
+                 updated_at = ?5
+             WHERE id = ?6 AND user_id = ?7",
+            params![alias, group_name, config_json, macs_json, now, device_id, user_id],
+        )?;
+        Ok(updated > 0)
+    }
+
+    pub fn delete_device(&self, user_id: i64, device_id: &str) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute(
+            "DELETE FROM devices WHERE id = ?1 AND user_id = ?2",
+            params![device_id, user_id],
+        )?;
+        Ok(n > 0)
+    }
+
+    pub fn request_kick(&self, user_id: i64, device_id: &str) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute(
+            "UPDATE devices SET kick_requested_at = ?1 WHERE id = ?2 AND user_id = ?3",
+            params![now_ms(), device_id, user_id],
+        )?;
+        Ok(n > 0)
+    }
+
+    pub fn enqueue_wol(
+        &self,
+        user_id: i64,
+        target_device_id: &str,
+        explicit_mac: Option<&str>,
+        broadcast_ip: Option<&str>,
+    ) -> Result<(Vec<String>, usize)> {
+        let now = now_ms();
+        let conn = self.conn.lock().unwrap();
+        let mac_json: Option<String> = conn
+            .query_row(
+                "SELECT mac_addrs_json FROM devices WHERE id = ?1 AND user_id = ?2",
+                params![target_device_id, user_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(mac_json) = mac_json else {
+            bail!("device not found");
+        };
+        let macs: Vec<String> = if let Some(m) = explicit_mac.map(str::trim).filter(|s| !s.is_empty())
+        {
+            vec![m.to_owned()]
+        } else {
+            serde_json::from_str(&mac_json).unwrap_or_default()
+        };
+        if macs.is_empty() {
+            bail!("target device has no recorded MAC address");
+        }
+        let bcast = broadcast_ip
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("255.255.255.255");
+
+        let mut job_ids = Vec::with_capacity(macs.len());
+        for mac in &macs {
+            let id = format!("wol_{}", random_hex(8));
+            conn.execute(
+                "INSERT INTO wol_jobs (id, user_id, target_device_id, target_mac, broadcast_ip, created_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![id, user_id, target_device_id, mac, bcast, now],
+            )?;
+            job_ids.push(id);
+        }
+
+        let online_cutoff = now - ONLINE_WINDOW_MS;
+        let helpers: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM devices
+             WHERE user_id = ?1 AND id != ?2 AND last_seen_ms >= ?3",
+            params![user_id, target_device_id, online_cutoff],
+            |r| r.get(0),
+        )?;
+        Ok((job_ids, helpers.max(0) as usize))
+    }
+
+    pub fn ack_wol(&self, user_id: i64, job_id: &str) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute(
+            "UPDATE wol_jobs SET acked_at = ?1 WHERE id = ?2 AND user_id = ?3 AND acked_at IS NULL",
+            params![now_ms(), job_id, user_id],
+        )?;
+        Ok(n > 0)
+    }
+
+    pub fn create_guest_code(
+        &self,
+        user_id: i64,
+        relay_server: &str,
+        control_code: &str,
+        host_key: Option<&str>,
+        pairing_code: Option<&str>,
+        label: Option<&str>,
+        ttl_secs: i64,
+    ) -> Result<GuestCodeRecord> {
+        let now = now_secs();
+        let ttl = ttl_secs.clamp(60, 3600);
+        let expires_at = now + ttl;
+        let code = random_hex(4).to_ascii_uppercase(); // 8-char human-readable hex code
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO guest_codes (
+                code, user_id, relay_server, control_code, host_key, pairing_code, label, created_at, expires_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                code,
+                user_id,
+                relay_server.trim(),
+                control_code.trim(),
+                host_key.map(str::trim),
+                pairing_code.map(str::trim),
+                label.map(str::trim),
+                now,
+                expires_at,
+            ],
+        )?;
+        Ok(GuestCodeRecord {
+            code,
+            relay_server: relay_server.trim().to_owned(),
+            control_code: control_code.trim().to_owned(),
+            host_key: host_key.map(|s| s.trim().to_owned()),
+            pairing_code: pairing_code.map(|s| s.trim().to_owned()),
+            label: label.map(|s| s.trim().to_owned()),
+            expires_at,
+        })
+    }
+
+    /// Atomically redeem a one-time guest assist code. Returns `None` if invalid, expired, or already used.
+    pub fn redeem_guest_code(&self, code: &str) -> Result<Option<GuestCodeRecord>> {
+        let normalized = code.trim().to_ascii_uppercase();
+        let now = now_secs();
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let rec: Option<GuestCodeRecord> = tx
+            .query_row(
+                "SELECT code, relay_server, control_code, host_key, pairing_code, label, expires_at
+                 FROM guest_codes
+                 WHERE code = ?1 AND redeemed_at IS NULL AND expires_at >= ?2",
+                params![normalized, now],
+                |r| {
+                    Ok(GuestCodeRecord {
+                        code: r.get(0)?,
+                        relay_server: r.get(1)?,
+                        control_code: r.get(2)?,
+                        host_key: r.get(3)?,
+                        pairing_code: r.get(4)?,
+                        label: r.get(5)?,
+                        expires_at: r.get(6)?,
+                    })
+                },
+            )
+            .optional()?;
+        if rec.is_some() {
+            tx.execute(
+                "UPDATE guest_codes SET redeemed_at = ?1 WHERE code = ?2",
+                params![now, normalized],
+            )?;
+        }
+        tx.commit()?;
+        Ok(rec)
+    }
+}

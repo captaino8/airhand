@@ -1,0 +1,167 @@
+// Isolated Phase 2 iOS client for the standalone `account-server` Docker sidecar.
+// Supports login/register, cloud device list with live online/locked status, cross-subnet WoL,
+// and one-time guest assist codes. Never uploads host OS unlock passwords.
+
+import Foundation
+
+public struct CloudAccountDevice: Codable, Identifiable, Sendable {
+    public let id: String
+    public let hostKey: String
+    public let relayServer: String
+    public let controlCode: String
+    public let name: String
+    public let alias: String?
+    public let groupName: String?
+    public let os: String
+    public let platform: String
+    public let macAddrs: [String]
+    public let lanAddrs: [String]
+    public let locked: Bool
+    public let online: Bool
+    public let lastSeenMs: Int64
+    public let updatedAt: Int64
+
+    public var displayName: String {
+        if let alias, !alias.isEmpty { return alias }
+        return name
+    }
+}
+
+public struct GuestAssistInfo: Codable, Sendable {
+    public let code: String
+    public let relayServer: String
+    public let controlCode: String
+    public let hostKey: String?
+    public let pairingCode: String?
+    public let label: String?
+    public let expiresAt: Int64
+}
+
+public struct AccountAuthResponse: Codable, Sendable {
+    public struct User: Codable, Sendable {
+        public let id: Int64
+        public let username: String
+    }
+    public let token: String
+    public let user: User
+    public let expiresAt: Int64
+}
+
+public enum AccountClientError: LocalizedError {
+    case invalidURL
+    case httpError(Int, String)
+    case unauthorized
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidURL: return "Invalid account server URL"
+        case .unauthorized: return "Account session expired; please sign in again"
+        case .httpError(let code, let msg): return "HTTP \(code): \(msg)"
+        }
+    }
+}
+
+public actor AccountSidecarClient {
+    private let session: URLSession
+    private var serverURL: String
+    private var token: String?
+
+    public init(serverURL: String, token: String? = nil) {
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 10
+        self.session = URLSession(configuration: cfg)
+        self.serverURL = Self.normalize(serverURL)
+        self.token = token
+    }
+
+    public func configure(serverURL: String, token: String?) {
+        self.serverURL = Self.normalize(serverURL)
+        self.token = token
+    }
+
+    public func login(username: String, password: String, deviceLabel: String = "iOS") async throws -> AccountAuthResponse {
+        let body: [String: Any] = [
+            "username": username,
+            "password": password,
+            "deviceLabel": deviceLabel,
+        ]
+        let reply: AccountAuthResponse = try await request(method: "POST", path: "/api/v1/auth/login", body: body, auth: false)
+        self.token = reply.token
+        return reply
+    }
+
+    public func register(username: String, password: String, inviteCode: String, deviceLabel: String = "iOS") async throws -> AccountAuthResponse {
+        let body: [String: Any] = [
+            "username": username,
+            "password": password,
+            "inviteCode": inviteCode,
+            "deviceLabel": deviceLabel,
+        ]
+        let reply: AccountAuthResponse = try await request(method: "POST", path: "/api/v1/auth/register", body: body, auth: false)
+        self.token = reply.token
+        return reply
+    }
+
+    public func logout() async {
+        _ = try? await requestRaw(method: "POST", path: "/api/v1/auth/logout", body: nil, auth: true)
+        self.token = nil
+    }
+
+    public func listDevices() async throws -> [CloudAccountDevice] {
+        struct Wrapper: Codable { let devices: [CloudAccountDevice] }
+        let res: Wrapper = try await request(method: "GET", path: "/api/v1/devices", body: nil, auth: true)
+        return res.devices
+    }
+
+    public func wakeDevice(deviceId: String, mac: String? = nil) async throws {
+        var body: [String: Any] = [:]
+        if let mac, !mac.isEmpty { body["mac"] = mac }
+        _ = try await requestRaw(method: "POST", path: "/api/v1/devices/\(deviceId)/wol", body: body, auth: true)
+    }
+
+    public func kickDevice(deviceId: String) async throws {
+        _ = try await requestRaw(method: "POST", path: "/api/v1/devices/\(deviceId)/kick", body: nil, auth: true)
+    }
+
+    public func redeemGuestCode(_ code: String) async throws -> GuestAssistInfo {
+        let body: [String: Any] = ["code": code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()]
+        return try await request(method: "POST", path: "/api/v1/guest-codes/redeem", body: body, auth: false)
+    }
+
+    private func request<T: Decodable>(method: String, path: String, body: [String: Any]?, auth: Bool) async throws -> T {
+        let data = try await requestRaw(method: method, path: path, body: body, auth: auth)
+        return try JSONDecoder().decode(T.self, from: data)
+    }
+
+    private func requestRaw(method: String, path: String, body: [String: Any]?, auth: Bool) async throws -> Data {
+        guard let url = URL(string: "\(serverURL)\(path)") else {
+            throw AccountClientError.invalidURL
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = method
+        if auth {
+            guard let token else { throw AccountClientError.unauthorized }
+            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+        if let body {
+            req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            req.httpBody = try JSONSerialization.data(withJSONObject: body)
+        }
+        let (data, response) = try await session.data(for: req)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 500
+        if status == 401 { throw AccountClientError.unauthorized }
+        guard (200..<300).contains(status) else {
+            let errObj = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
+            throw AccountClientError.httpError(status, errObj ?? "Request failed")
+        }
+        return data
+    }
+
+    private static func normalize(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
+            return trimmed
+        }
+        return "http://\(trimmed)"
+    }
+}

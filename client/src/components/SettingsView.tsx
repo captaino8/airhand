@@ -36,6 +36,7 @@ import { Logo } from "./Logo";
 import { PairingCode } from "./PairingCode";
 import { ToolbarPositionPicker } from "./SessionToolbar";
 import { RoutePreference } from "./Route";
+import { HostReadinessCard } from "../custom/HostReadinessCard";
 
 const SECTIONS: { id: SettingsSection; label: MsgKey; icon: typeof IconSettings }[] = [
   { id: "general", label: "settings.general", icon: IconSettings },
@@ -469,6 +470,7 @@ function HostPage({ host }: { host: HostState }) {
           </Row>
         </Group>
       )}
+      <HostReadinessCard />
     </>
   );
 }

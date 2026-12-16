@@ -7,6 +7,7 @@ import { problemText } from "../lib/messages";
 import { store, useStore } from "../lib/store";
 import { ConnectCard } from "./ConnectCard";
 import { DeviceList } from "./DeviceList";
+import { AccountDevicesPanel } from "../custom/AccountDevicesPanel";
 import { IconCheck, IconCopy, IconInfo, IconMonitor, IconRefresh, IconShieldCheck, IconTerminal, IconWarn } from "./Icons";
 import { PairingCode } from "./PairingCode";
 
@@ -20,6 +21,7 @@ export function HomeView() {
       <div className={`home-inner ${showHost ? "with-host" : "controller-only"}`}>
         <ConnectCard />
         {showHost && <ThisDevice host={host} />}
+        <AccountDevicesPanel />
         <DeviceList />
       </div>
     </div>

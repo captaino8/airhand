@@ -86,6 +86,7 @@ impl Place {
             | HostMsg::Mic { .. }
             | HostMsg::HostMute { .. }
             | HostMsg::ViewOnly { .. }
+            | HostMsg::LockState { .. }
             | HostMsg::VirtualDisplay(_)
             | HostMsg::Privacy { .. }
             | HostMsg::Extension { .. }

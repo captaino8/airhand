@@ -49,6 +49,7 @@ import {
 import { Popover } from "./Popover";
 import { RouteIndicator } from "./Route";
 import { SessionOverlay } from "./SessionOverlay";
+import { SessionUnlockBar } from "../custom/SessionUnlockBar";
 import { ShortcutPicker, SystemShortcuts } from "./SystemShortcuts";
 import { canSwapCtrlCommand } from "../custom/key-map";
 import { OS } from "../lib/platform";
@@ -817,6 +818,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
         {dropping && <div className="drop-hint">{t("session.dropFiles")}</div>}
 
         {!live && <SessionOverlay key={s.state} s={s} />}
+        {live && <SessionUnlockBar s={s} />}
 
         {notice && (
           <button className="notice" onClick={() => { s.dismissNotice(); s.focus(); }}>

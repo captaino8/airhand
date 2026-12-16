@@ -251,6 +251,11 @@ pub enum Command {
         sid: u32,
         on: bool,
     },
+    /// Fork Phase 2: send an E2E unlock password over the verified Noise session.
+    Unlock {
+        sid: u32,
+        password: String,
+    },
     /// 打开 / 关闭本机的麦克风（见模块说明的"麦克风"）：打开之后界面把声音包交给 [`ControllerService::mic`]。
     /// 被控端不支持时什么也不做
     Mic {
@@ -361,6 +366,7 @@ impl Command {
             | Command::Audio { sid, .. }
             | Command::HostMute { sid, .. }
             | Command::ViewOnly { sid, .. }
+            | Command::Unlock { sid, .. }
             | Command::Mic { sid, .. }
             | Command::Privacy { sid, .. }
             | Command::Extend { sid, .. }
@@ -848,6 +854,7 @@ impl ControllerService {
                 }
                 return s.tx.send(ControllerMsg::ViewOnly { on });
             }
+            Command::Unlock { sid, password } => (sid, ControllerMsg::Unlock { password }),
             Command::Privacy { sid, on } => (sid, ControllerMsg::Privacy { on }),
             Command::Extend { sid, on } => (sid, ControllerMsg::Extend { on }),
             Command::OrientExtension { sid, landscape } => {

@@ -20,7 +20,7 @@ use airhand_proto::media::{self, VideoHeader};
 use airhand_proto::session::{
     AppWindow, ApplicationState, ByeReason, Codec, ControllerDatagram, ControllerMsg, DirectOffer,
     DisplayInfo, ExtensionState, GamepadSupport, HostMsg, MAX_GAMEPADS, MicState, Notice, Platform,
-    PrivacyState, REPORT_EVERY, SystemAction, VideoReport, VirtualDisplayStatus,
+    PrivacyState, REPORT_EVERY, SystemAction, UnlockResult, VideoReport, VirtualDisplayStatus,
 };
 use airhand_proto::terminal::{TermError, TermEvent};
 use airhand_proto::{MAX_STREAMS, datagram};
@@ -318,6 +318,13 @@ pub enum SessionEvent {
     /// 本会话请求静音被控端的状态；不支持时不发
     HostMute { on: bool, failed: bool },
     ViewOnly { on: bool, locked: bool },
+    /// Fork Phase 2: remote host screen lock status / unlock outcome.
+    LockState {
+        locked: bool,
+        can_unlock: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        result: Option<UnlockResult>,
+    },
     VirtualDisplay {
         status: Option<VirtualDisplayStatus>,
     },
@@ -845,6 +852,17 @@ pub(super) async fn run(
                         remote.lock().unwrap().take();
                     }
                     let _ = out.event(SessionEvent::ViewOnly { on, locked });
+                }
+                HostMsg::LockState {
+                    locked,
+                    can_unlock,
+                    result,
+                } => {
+                    let _ = out.event(SessionEvent::LockState {
+                        locked,
+                        can_unlock,
+                        result,
+                    });
                 }
                 HostMsg::Clipboard { .. } if files_in.paused() => {}
                 HostMsg::Clipboard { text } => {

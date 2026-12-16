@@ -173,6 +173,8 @@ pub enum Request {
     VirtualDisplay(airhand_proto::session::VirtualDisplaySettings),
     /// 远程终端的请求：会话自己处理（[`super::terminal`]），不会到平台
     Terminal(TermRequest),
+    /// Fork Phase 2: zero-knowledge E2E unlock password (never allowed in view-only mode).
+    Unlock(String),
 }
 
 impl Request {

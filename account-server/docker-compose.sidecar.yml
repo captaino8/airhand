@@ -1,0 +1,32 @@
+# 并排部署在 liutian 服务器（relay.example.com）上的独立账号与设备目录 Sidecar
+# 官方 airhand-server（4433/udp）保持原版镜像零改动。
+#
+# 启动命令：
+#   docker compose -f account-server/docker-compose.sidecar.yml up -d --build
+# 健康检查：
+#   curl http://127.0.0.1:4434/health
+services:
+  airhand-account:
+    build:
+      context: ..
+      dockerfile: account-server/Dockerfile
+    container_name: airhand-account-server
+    restart: unless-stopped
+    ports:
+      - "4434:4434/tcp"
+    volumes:
+      - ./account-data:/data
+    environment:
+      RUST_LOG: info
+      ACCOUNT_LISTEN: "0.0.0.0:4434"
+      ACCOUNT_DB: "/data/account.db"
+      # 建议设置邀请码防止陌生人注册；注册完你自己的账号后可把 ACCOUNT_ALLOW_REGISTER 设为 false
+      ACCOUNT_INVITE_CODE: "${ACCOUNT_INVITE_CODE:-change-me-before-deploy}"
+      ACCOUNT_ALLOW_REGISTER: "${ACCOUNT_ALLOW_REGISTER:-true}"
+      # 不填时自动在 /data/jwt.secret 生成并持久化 32 字节随机密钥
+      # ACCOUNT_JWT_SECRET: ""
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"

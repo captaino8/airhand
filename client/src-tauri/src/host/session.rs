@@ -374,6 +374,8 @@ struct Desktop {
     gamepad_sent: Option<gamepad::Status>,
     /// 接不了手柄（缺驱动、没有权限）时定时再看看
     gamepad_tick: Interval,
+    /// Fork Phase 2: last reported `(locked, can_unlock)` screen state.
+    lock_sent: Option<(bool, bool)>,
 }
 
 /// 控制端的麦克风（见 [`super::mic`]）
@@ -503,6 +505,7 @@ impl Desktop {
             }),
             awdl_told: false,
             presence,
+            lock_sent: None,
         }
     }
 
@@ -1211,6 +1214,21 @@ impl Platform for Desktop {
             }
             // 终端会话的请求由会话自己处理（见 airhand_link::host::terminal），到不了这里
             Request::Terminal(_) | Request::Application(_) => {}
+            Request::Unlock(password) => {
+                let res = tokio::task::spawn_blocking(move || {
+                    crate::custom::unlock::perform_unlock(password)
+                })
+                .await
+                .unwrap_or(airhand_proto::session::UnlockResult::Failed);
+                let locked = crate::custom::unlock::is_screen_locked();
+                let can_unlock = crate::custom::unlock::can_unlock();
+                self.lock_sent = Some((locked, can_unlock));
+                self.out.send(&HostMsg::LockState {
+                    locked,
+                    can_unlock,
+                    result: Some(res),
+                })?;
+            }
             Request::Mic(enabled) => {
                 self.mic.wanted = enabled;
                 if enabled && self.mic.lease.is_none() {
@@ -1333,6 +1351,18 @@ impl Platform for Desktop {
                     );
                     self.missing = now;
                     self.out.send(&notice(permission_notice(now)))?;
+                }
+                let lock_state = (
+                    crate::custom::unlock::is_screen_locked(),
+                    crate::custom::unlock::can_unlock(),
+                );
+                if self.lock_sent != Some(lock_state) {
+                    self.lock_sent = Some(lock_state);
+                    self.out.send(&HostMsg::LockState {
+                        locked: lock_state.0,
+                        can_unlock: lock_state.1,
+                        result: None,
+                    })?;
                 }
             }
             // 显示器变了：鼠标坐标是按这里的列表换算的，旧列表会让点击落到别的位置

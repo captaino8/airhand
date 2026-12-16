@@ -25,7 +25,7 @@ mod clipboard;
 mod clipfiles;
 mod config;
 mod console;
-mod custom;
+pub mod custom;
 mod devices;
 #[cfg(test)]
 mod e2e;
@@ -1252,6 +1252,27 @@ pub fn run() {
             clipboard_text,
             set_fullscreen,
             set_mac_shortcut_capture,
+            custom::commands::custom_account_status,
+            custom::commands::custom_account_login,
+            custom::commands::custom_account_register,
+            custom::commands::custom_account_logout,
+            custom::commands::custom_account_devices,
+            custom::commands::custom_account_patch_device,
+            custom::commands::custom_account_delete_device,
+            custom::commands::custom_account_kick_device,
+            custom::commands::custom_account_wake_device,
+            custom::commands::custom_guest_code_create,
+            custom::commands::custom_guest_code_redeem,
+            custom::commands::custom_vault_list,
+            custom::commands::custom_vault_save,
+            custom::commands::custom_vault_update_flags,
+            custom::commands::custom_vault_delete,
+            custom::commands::custom_vault_read_for_unlock,
+            custom::commands::custom_readiness_check,
+            custom::commands::custom_set_unlock_daemon,
+            custom::commands::custom_wol_send_local,
+            custom::commands::custom_lan_peers,
+            custom::commands::custom_check_direct_target,
             window_fullscreen,
             warp_pointer,
             popout_set_fullscreen,
@@ -1303,6 +1324,19 @@ pub fn run() {
                 )))
             };
             app.state::<AppState>().services.lock().unwrap().host = hosting;
+            // Fork Phase 2: start background account sync (heartbeat + cross-subnet WoL + remote kick) and LAN discovery.
+            {
+                let kick_handle = handle.clone();
+                custom::account::start_background_sync(
+                    hub.clone(),
+                    std::sync::Arc::new(move || {
+                        if let Some(h) = &kick_handle.state::<AppState>().services.lock().unwrap().host {
+                            h.send(HostCmd::KickAll);
+                        }
+                    }),
+                );
+                custom::lan_discovery::start(hub.clone());
+            }
             // 自动更新：macOS / Linux 换好了新版本之后退出（重新打开已经安排好了）；
             // Windows 由安装包停下这一份、装好后重新打开托盘
             let h = handle.clone();

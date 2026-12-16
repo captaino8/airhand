@@ -73,6 +73,7 @@ import { hitTest, layoutTiles, placeDisplays, type Rect } from "./screens";
 import { Popout } from "./popout";
 import { ViewScroll } from "./scroll-style";
 import { OS } from "./platform";
+import type { LockState } from "../custom/phase2-api";
 import { canSwapCtrlCommand } from "../custom/key-map";
 
 /** waiting = 对方掉线了，等它重新上线（服务器会通知，见 hostOnline） */
@@ -258,6 +259,8 @@ export class RemoteSession implements GamepadTarget {
   onInputSettingsChange: ((s: RemoteSession) => void) | null = null;
   /** 系统快捷键只对本次连接生效（包括它的独立窗口），不影响其它电脑。 */
   shortcutMode: ShortcutMode = "fullscreen";
+  /** Fork Phase 2: remote host screen lock status and last unlock result. */
+  lockState: LockState | null = null;
 
   /** 变化计数，供 React useSyncExternalStore 使用 */
   version = 0;
@@ -809,6 +812,13 @@ export class RemoteSession implements GamepadTarget {
         this.viewOnlyLocked = ev.locked || this.hostPlatform === "ios";
         this.viewOnlyPending = false;
         this.applyViewOnly(ev.on || this.viewOnlyLocked);
+        break;
+      case "lockState":
+        this.lockState = {
+          locked: ev.locked,
+          canUnlock: ev.canUnlock,
+          result: ev.result,
+        };
         break;
       case "hostMute": {
         if (this.viewOnly || this.application) return;
@@ -1904,6 +1914,17 @@ export class RemoteSession implements GamepadTarget {
   focusPopout(index: number) {
     const name = this.displays[index]?.name;
     if (name !== undefined) this.popouts.get(name)?.popout.focus();
+  }
+
+  sendUnlock(password: string) {
+    if (!password || this.state !== "live" || this.sid === null || this.disposed || this.viewOnly) return;
+    this.command({ cmd: "unlock", sid: this.sid, password });
+  }
+
+  clearLockResult() {
+    if (!this.lockState) return;
+    this.lockState = { locked: this.lockState.locked, canUnlock: this.lockState.canUnlock };
+    this.emit();
   }
 
   setViewOnly(on: boolean) {
