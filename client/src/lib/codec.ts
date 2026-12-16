@@ -15,7 +15,9 @@ function findNal(data: Uint8Array, want: (header: number) => boolean): Uint8Arra
 
 const hex2 = (v: number) => v.toString(16).padStart(2, "0");
 
-/** 从关键帧推导 codec 字符串（H.264 读取 SPS 的 profile/level，其余使用足够高的 level） */
+let probedH265Codec = "hvc1.1.6.L153.B0";
+
+/** 从关键帧推导 codec 字符串（H.264 读取 SPS 的 profile/level，其余使用探测通过的 level） */
 export function codecString(codec: Codec, keyframe: Uint8Array): string {
   switch (codec) {
     case "h264": {
@@ -24,7 +26,7 @@ export function codecString(codec: Codec, keyframe: Uint8Array): string {
       return "avc1.640033"; // High@5.1
     }
     case "h265":
-      return "hvc1.1.6.L153.B0"; // Main@5.1
+      return probedH265Codec;
     case "av1":
       return "av01.0.13M.08"; // Main@5.1, 8bit
   }
@@ -32,8 +34,8 @@ export function codecString(codec: Codec, keyframe: Uint8Array): string {
 
 const PROBE_CANDIDATES: Record<Codec, readonly string[]> = {
   h264: ["avc1.640033", "avc1.64002a"],
-  // macOS WKWebView 在部分系统版本下对 L153（Level 5.1）探测过严，按降序尝试多个标准 HEVC Main 字符串
-  h265: ["hvc1.1.6.L153.B0", "hvc1.1.6.L150.B0", "hvc1.1.6.L123.B0", "hvc1.1.6.L120.90"],
+  // 按降序尝试标准 HEVC Main 字符串，并记录实际通过探测的字符串供 VideoDecoder.configure 复用
+  h265: ["hvc1.1.6.L153.B0", "hvc1.1.6.L150.B0", "hvc1.1.6.L123.B0"],
   av1: ["av01.0.13M.08", "av01.0.08M.08"],
 };
 
@@ -149,6 +151,7 @@ export function supportedDecoders(): Promise<Codec[]> {
             optimizeForLatency: true,
           });
           if (r.supported) {
+            if (c === "h265") probedH265Codec = candidate;
             out.push(c);
             break;
           }

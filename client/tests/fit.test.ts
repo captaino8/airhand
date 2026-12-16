@@ -6,8 +6,8 @@ test("targetSize 与被控端 encoder::target_size 一致", () => {
   // 与 client/src-tauri/src/host/encoder/mod.rs 的 sizes 测试相同
   assert.deepEqual(targetSize(1920, 1080, 0), [1920, 1080]);
   assert.deepEqual(targetSize(1921, 1081, 0), [1920, 1080]);
-  assert.deepEqual(targetSize(5120, 2880, 0), [5120, 2880]);
-  assert.deepEqual(targetSize(6016, 3384, 0), [5120, 2880]);
+  assert.deepEqual(targetSize(5120, 2880, 0), [4096, 2304]);
+  assert.deepEqual(targetSize(6016, 3384, 0), [4096, 2304]);
   assert.deepEqual(targetSize(3456, 2234, 0), [3456, 2234]);
   assert.deepEqual(targetSize(1440, 2560, 0), [1440, 2560]);
   assert.deepEqual(targetSize(3840, 2160, 1080), [1920, 1080]);

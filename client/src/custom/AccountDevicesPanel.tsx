@@ -1,6 +1,7 @@
-// Isolated Phase 2 Home panel: Account & Cloud Device Directory, Cross-Subnet WoL,
-// Zero-Knowledge Unlock Password Vault, LAN Discovery, Tailscale/LAN IP:Port check, & Guest Codes.
+// Isolated Phase 2 Home panel (UU-Remote–inspired cards): Account & Cloud Device Directory,
+// Cross-Subnet WoL, Zero-Popup Local AES-256-GCM Unlock Vault, LAN Discovery, & Guest Codes.
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { api } from "../lib/api";
 import { fmtCode, openSession } from "../lib/actions";
 import { bestCodec } from "../lib/codec";
 import { presetSettings } from "../lib/presets";
@@ -18,6 +19,30 @@ import {
 
 type Tab = "account" | "lan" | "guest";
 
+function OsGlyph({ platform, os }: { platform?: string; os?: string }) {
+  const key = `${platform ?? ""} ${os ?? ""}`.toLowerCase();
+  if (key.includes("mac") || key.includes("darwin") || key.includes("ios")) {
+    return (
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <path d="M18.71 19.5c-.83 1.24-1.71 2.45-3.05 2.47-1.34.03-1.77-.79-3.29-.79-1.53 0-2 .77-3.27.82-1.31.05-2.3-1.32-3.14-2.53C4.25 17 2.94 12.45 4.7 9.39c.87-1.52 2.43-2.48 4.12-2.51 1.28-.02 2.5.87 3.29.87.78 0 2.26-1.07 3.81-.91.65.03 2.47.26 3.64 1.98-.09.06-2.17 1.28-2.15 3.81.03 3.02 2.65 4.03 2.68 4.04-.03.07-.42 1.44-1.38 2.83M15.97 6.33c.64-.78 1.08-1.86.96-2.94-.93.04-2.06.62-2.72 1.4-.58.68-1.1 1.79-.96 2.84 1.04.08 2.09-.52 2.72-1.3" />
+      </svg>
+    );
+  }
+  if (key.includes("win")) {
+    return (
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+        <path d="M3 5.55 10.94 4.5v7.05H3V5.55Zm8.94-1.19L21 3v8.55h-9.06V4.36ZM3 12.45h7.94v7.05L3 18.45v-6Zm8.94 0H21V21l-9.06-1.36v-7.19Z" />
+      </svg>
+    );
+  }
+  return (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="2.5" y="4" width="19" height="13" rx="2.5" />
+      <path d="M8 20h8M12 17v3" />
+    </svg>
+  );
+}
+
 export function AccountDevicesPanel() {
   if (!isDesktopCustomAvailable()) return null;
   return <AccountDevicesPanelInner />;
@@ -32,30 +57,36 @@ function AccountDevicesPanelInner() {
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ tone: "good" | "bad" | "muted"; text: string } | null>(null);
 
-  // Auth form state
   const [registerMode, setRegisterMode] = useState(false);
   const [serverUrl, setServerUrl] = useState("");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [inviteCode, setInviteCode] = useState("");
 
-  // Vault modal state
   const [vaultTarget, setVaultTarget] = useState<CloudDevice | null>(null);
   const [vaultPass, setVaultPass] = useState("");
   const [vaultAuto, setVaultAuto] = useState(true);
-  const [vaultBio, setVaultBio] = useState(true);
+  const [vaultBio, setVaultBio] = useState(false);
 
-  // Direct LAN/Tailscale check state
   const [directInput, setDirectInput] = useState("");
   const [directCheck, setDirectCheck] = useState<DirectTargetCheck | null>(null);
 
-  // Guest code state
   const [guestCreated, setGuestCreated] = useState<GuestCodeInfo | null>(null);
   const [guestRedeemCode, setGuestRedeemCode] = useState("");
   const [guestRedeemServer, setGuestRedeemServer] = useState("");
 
   const preset = useStore((s) => s.draft.preset);
   const codec = bestCodec(useStore((s) => s.decoders));
+
+  const syncStoreServers = useCallback(async () => {
+    if (!api.serverSettings) return;
+    try {
+      const [info, cfg] = await Promise.all([api.appInfo(), api.serverSettings.get()]);
+      store.configureServers(info, cfg);
+    } catch {
+      // Best-effort UI sync; ServerPage also refreshes on open.
+    }
+  }, []);
 
   const refreshAll = useCallback(async () => {
     try {
@@ -89,7 +120,7 @@ function AccountDevicesPanelInner() {
   const grouped = useMemo(() => {
     const groups = new Map<string, CloudDevice[]>();
     for (const d of devices) {
-      const key = d.groupName?.trim() || "默认分组";
+      const key = d.groupName?.trim() || "我的云设备";
       const arr = groups.get(key) ?? [];
       arr.push(d);
       groups.set(key, arr);
@@ -102,7 +133,6 @@ function AccountDevicesPanelInner() {
       setMsg({ tone: "bad", text: "该设备暂无有效 6 位控制码（可能离线）" });
       return;
     }
-    // Seed known hostKey in local store if missing so Noise IK verifies the exact host.
     if (hostKey && hostKey.length === 64) {
       const relay = store.get().selectedServer || store.get().servers[0]?.server || "";
       const existing = store.get().devices.find((d) => d.code === code && d.server === relay);
@@ -123,6 +153,7 @@ function AccountDevicesPanelInner() {
         : await phase2Api.accountLogin(serverUrl, username, password);
       setStatus(next);
       setPassword("");
+      await syncStoreServers();
       setMsg({ tone: "good", text: `已登录账号 ${next.username}` });
       await refreshAll();
     } catch (err) {
@@ -163,7 +194,7 @@ function AccountDevicesPanelInner() {
   const handleKick = async (d: CloudDevice) => {
     try {
       await phase2Api.accountKickDevice(d.id);
-      setMsg({ tone: "good", text: `已向 ${d.alias || d.name} 下发踢下线指令` });
+      setMsg({ tone: "good", text: `已向 ${d.alias || d.name} 下发断开指令` });
     } catch (err) {
       setMsg({ tone: "bad", text: String(err) });
     }
@@ -174,26 +205,23 @@ function AccountDevicesPanelInner() {
     setVaultTarget(d);
     setVaultPass("");
     setVaultAuto(existing?.autoUnlock ?? true);
-    setVaultBio(existing?.requireBiometric ?? true);
+    setVaultBio(existing?.requireBiometric ?? false);
   };
 
   const handleVaultSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!vaultTarget) return;
     setBusy(true);
+    setMsg(null);
     try {
-      if (vaultPass.trim()) {
+      if (vaultPass.length > 0) {
         await phase2Api.vaultSave(vaultTarget.hostKey, vaultPass, vaultAuto, vaultBio);
-      } else if (vaultMap.has(vaultTarget.hostKey)) {
-        await phase2Api.vaultUpdateFlags(vaultTarget.hostKey, vaultAuto, vaultBio);
       } else {
-        setMsg({ tone: "bad", text: "请输入被控端系统解锁密码" });
-        setBusy(false);
-        return;
+        await phase2Api.vaultUpdateFlags(vaultTarget.hostKey, vaultAuto, vaultBio);
       }
       setVaultPass("");
       setVaultTarget(null);
-      setMsg({ tone: "good", text: "已加密保存到本机安全库（绝不上传服务器）" });
+      setMsg({ tone: "good", text: "已加密保存到本机安全库（零弹窗自动解锁，绝不上传服务器）" });
       await refreshAll();
     } catch (err) {
       setMsg({ tone: "bad", text: String(err) });
@@ -206,7 +234,7 @@ function AccountDevicesPanelInner() {
     if (!vaultTarget) return;
     await phase2Api.vaultDelete(vaultTarget.hostKey);
     setVaultTarget(null);
-    setMsg({ tone: "muted", text: "已从本机钥匙串移除解锁密码" });
+    setMsg({ tone: "muted", text: "已清除该设备的本地解锁密码" });
     await refreshAll();
   };
 
@@ -229,7 +257,7 @@ function AccountDevicesPanelInner() {
       setGuestCreated(info);
       try {
         await navigator.clipboard.writeText(info.code);
-        setMsg({ tone: "good", text: `一次性协助码 ${info.code} 已复制（15 分钟有效，用完即焚）` });
+        setMsg({ tone: "good", text: `一次性协助码 ${info.code} 已复制（15 分钟有效）` });
       } catch {
         setMsg({ tone: "good", text: `一次性协助码：${info.code}` });
       }
@@ -264,199 +292,246 @@ function AccountDevicesPanelInner() {
     }
   };
 
+  const userInitial = status?.username ? status.username.slice(0, 1).toUpperCase() : "U";
+
   return (
-    <section className="card devices" style={{ gridColumn: "1 / -1" }} aria-label="云账号与局域网设备">
-      <header className="card-head" style={{ flexWrap: "wrap", gap: 8 }}>
-        <h2 className="card-title">
-          云设备与免密解锁
-          {status?.signedIn && <span className="badge">@{status.username}</span>}
-        </h2>
-        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
-          <button
-            className={tab === "account" ? "primary-btn small" : "ghost-btn small"}
-            onClick={() => setTab("account")}
-          >
-            账号设备 ({devices.length})
-          </button>
-          <button
-            className={tab === "lan" ? "primary-btn small" : "ghost-btn small"}
-            onClick={() => setTab("lan")}
-          >
-            局域网 / Tailscale ({lanPeers.length})
-          </button>
-          <button
-            className={tab === "guest" ? "primary-btn small" : "ghost-btn small"}
-            onClick={() => setTab("guest")}
-          >
-            一次性访客码
-          </button>
-          <button className="ghost-btn small" onClick={() => void refreshAll()}>
+    <section className="card devices custom-cloud-card" aria-label="云账号与局域网设备">
+      <header className="custom-cloud-head">
+        <div className="custom-cloud-title">
+          <h2 className="card-title">云设备与发现</h2>
+          {status?.signedIn && (
+            <span className="custom-user-chip">
+              <span className="custom-user-avatar">{userInitial}</span>
+              <span>{status.username}</span>
+            </span>
+          )}
+        </div>
+        <div className="custom-cloud-controls">
+          <div className="custom-seg" role="tablist" aria-label="云设备视图">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "account"}
+              className={`custom-seg-btn ${tab === "account" ? "active" : ""}`}
+              onClick={() => setTab("account")}
+            >
+              云设备{devices.length > 0 ? ` (${devices.length})` : ""}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "lan"}
+              className={`custom-seg-btn ${tab === "lan" ? "active" : ""}`}
+              onClick={() => setTab("lan")}
+            >
+              局域网{lanPeers.length > 0 ? ` (${lanPeers.length})` : ""}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === "guest"}
+              className={`custom-seg-btn ${tab === "guest" ? "active" : ""}`}
+              onClick={() => setTab("guest")}
+            >
+              访客协助
+            </button>
+          </div>
+          <button type="button" className="ghost-btn small" onClick={() => void refreshAll()}>
             刷新
           </button>
           {status?.signedIn && (
             <button
+              type="button"
               className="ghost-btn small"
               disabled={busy}
-              onClick={async () => {
+              onClick={() => {
                 setBusy(true);
-                try {
-                  const relays = await phase2Api.accountSyncRelays();
-                  setMsg({
-                    tone: "good",
-                    text: relays.length
-                      ? `已从后台同步 ${relays.length} 个中继配置（主中继：${relays[0].server}）`
-                      : "后台尚未配置自定义中继，继续使用默认中继",
-                  });
-                } catch (e) {
-                  setMsg({ tone: "bad", text: `同步中继失败：${String(e)}` });
-                } finally {
-                  setBusy(false);
-                }
+                setMsg(null);
+                void phase2Api
+                  .accountSyncRelays()
+                  .then(async (list) => {
+                    await syncStoreServers();
+                    const primary = list.find((r) => r.isPrimary) ?? list[0];
+                    setMsg({
+                      tone: "good",
+                      text: primary
+                        ? `已同步中继配置（主中继：${primary.server}，共 ${list.length} 个）`
+                        : "服务端暂未配置动态中继，继续使用当前中继",
+                    });
+                  })
+                  .catch((err) => setMsg({ tone: "bad", text: `同步中继失败：${String(err)}` }))
+                  .finally(() => setBusy(false));
               }}
             >
               同步中继
             </button>
           )}
           {status?.signedIn && (
-            <button className="danger-ghost small" disabled={busy} onClick={() => void handleLogout()}>
-              退出账号
+            <button
+              type="button"
+              className="danger-ghost small"
+              disabled={busy}
+              onClick={() => void handleLogout()}
+            >
+              退出
             </button>
           )}
         </div>
       </header>
 
       {msg && (
-        <div className={`alert ${msg.tone === "bad" ? "bad" : msg.tone === "good" ? "" : ""}`} role="status">
+        <div className={`alert ${msg.tone === "bad" ? "bad" : ""}`} role="status">
           <span className="alert-text">{msg.text}</span>
         </div>
       )}
 
       {tab === "account" && !status?.signedIn && (
-        <form onSubmit={(e) => void handleAuth(e)} style={{ display: "grid", gap: 10, maxWidth: 480 }}>
-          <div className="field">
-            <label className="field-label">账号 Sidecar 地址（HTTPS 443）</label>
-            <input
-              type="text"
-              required
-              value={serverUrl}
-              onChange={(e) => setServerUrl(e.currentTarget.value)}
-              placeholder="https://your-server-ip"
-            />
+        <form className="custom-well" onSubmit={(e) => void handleAuth(e)}>
+          <div className="custom-form-grid one">
+            <label className="field">
+              <span className="field-label">账号服务地址</span>
+              <input
+                className="custom-input"
+                type="text"
+                required
+                value={serverUrl}
+                onChange={(e) => setServerUrl(e.currentTarget.value)}
+                placeholder="https://your-server-ip"
+              />
+            </label>
           </div>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
-            <input
-              type="text"
-              required
-              value={username}
-              onChange={(e) => setUsername(e.currentTarget.value)}
-              placeholder="邮箱或手机号"
-              autoComplete="username"
-            />
-            <input
-              type="password"
-              required
-              value={password}
-              onChange={(e) => setPassword(e.currentTarget.value)}
-              placeholder="密码（至少 6 位）"
-              autoComplete={registerMode ? "new-password" : "current-password"}
-            />
+          <div className="custom-form-grid">
+            <label className="field">
+              <span className="field-label">邮箱或手机号</span>
+              <input
+                className="custom-input"
+                type="text"
+                required
+                value={username}
+                onChange={(e) => setUsername(e.currentTarget.value)}
+                placeholder="如 13800138000 / name@example.com"
+                autoComplete="username"
+              />
+            </label>
+            <label className="field">
+              <span className="field-label">密码</span>
+              <input
+                className="custom-input"
+                type="password"
+                required
+                value={password}
+                onChange={(e) => setPassword(e.currentTarget.value)}
+                placeholder="至少 6 位"
+                autoComplete={registerMode ? "new-password" : "current-password"}
+              />
+            </label>
           </div>
           {registerMode && (
-            <input
-              type="text"
-              value={inviteCode}
-              onChange={(e) => setInviteCode(e.currentTarget.value)}
-              placeholder="邀请码（若服务端配置了 ACCOUNT_INVITE_CODE）"
-            />
+            <label className="field">
+              <span className="field-label">邀请码</span>
+              <input
+                className="custom-input"
+                type="text"
+                value={inviteCode}
+                onChange={(e) => setInviteCode(e.currentTarget.value)}
+                placeholder="服务端开启邀请注册时填写"
+              />
+            </label>
           )}
-          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <div className="custom-form-row">
             <button type="submit" className="primary-btn small" disabled={busy}>
               {registerMode ? "注册并登录" : "登录账号"}
             </button>
-            <button
-              type="button"
-              className="text-btn"
-              onClick={() => setRegisterMode((v) => !v)}
-            >
-              {registerMode ? "已有账号？去登录" : "首次使用？注册账号"}
+            <button type="button" className="text-btn" onClick={() => setRegisterMode((v) => !v)}>
+              {registerMode ? "已有账号？去登录" : "首次使用？注册新账号"}
             </button>
           </div>
         </form>
       )}
 
       {tab === "account" && status?.signedIn && (
-        <div style={{ display: "grid", gap: 12 }}>
+        <div style={{ display: "grid", gap: 16 }}>
           {grouped.length === 0 ? (
             <p className="field-hint">
-              当前账号暂无已上报设备。本机每 15 秒自动上报一次在线状态与 WoL MAC 地址。
+              当前账号暂无绑定设备；每台登录同一账号的电脑会自动每 15 秒同步在线、锁屏状态与控制码。
             </p>
           ) : (
             grouped.map(([group, list]) => (
-              <div key={group} style={{ display: "grid", gap: 8 }}>
-                <div className="field-hint" style={{ fontWeight: 600 }}>{group}</div>
-                <ul className="device-grid" role="list">
+              <div key={group}>
+                <div className="custom-group-title">
+                  <span>{group}</span>
+                  <span className="custom-group-count">{list.length}</span>
+                </div>
+                <ul className="uu-device-grid" role="list">
                   {list.map((d) => {
                     const savedVault = vaultMap.get(d.hostKey);
                     return (
-                      <li key={d.id} className="device-item">
-                        <button
-                          className="device-open"
-                          disabled={!d.online || !d.controlCode}
-                          onClick={() => connectDevice(d.controlCode, d.hostKey)}
-                          title={`${d.os} · ${d.lanAddrs.join(", ")}`}
-                        >
-                          <span className="device-meta">
-                            <span className="device-name ellipsis">
-                              <span
-                                className={`dot ${d.online ? "live" : ""}`}
-                                style={{
-                                  display: "inline-block",
-                                  marginRight: 6,
-                                  background: d.online ? "#22c55e" : "#94a3b8",
-                                }}
-                              />
-                              {d.alias || d.name}
-                              {d.locked && <span className="badge" style={{ marginLeft: 6 }}>已锁屏</span>}
-                              {savedVault && (
-                                <span className="badge" style={{ marginLeft: 6 }}>
-                                  {savedVault.autoUnlock ? "自动解锁" : "已存密码"}
-                                </span>
-                              )}
+                      <li key={d.id} className={`uu-device-card ${d.online ? "" : "offline"}`}>
+                        <div className="uu-device-top">
+                          <div className="uu-os-icon">
+                            <OsGlyph platform={d.platform} os={d.os} />
+                            <span className={`uu-os-dot ${d.online ? "live" : ""}`} />
+                          </div>
+                          <div className="uu-device-info">
+                            <div className="uu-device-name-row">
+                              <span className="uu-device-name" title={d.alias || d.name}>
+                                {d.alias || d.name}
+                              </span>
+                            </div>
+                            <span className="uu-device-sub">
+                              {d.online ? fmtCode(d.controlCode) : "已离线"} · {d.os || d.platform}
                             </span>
-                            <span className="device-sub">
-                              <span>{d.controlCode ? fmtCode(d.controlCode) : "离线"}</span>
-                              <span>· {d.os || d.platform}</span>
-                              {d.macAddrs[0] && <span>· WoL {d.macAddrs[0]}</span>}
-                            </span>
-                          </span>
-                        </button>
-                        <div className="device-actions">
-                          {!d.online && d.macAddrs.length > 0 && (
+                            {(d.locked || savedVault) && (
+                              <div className="uu-badges">
+                                {d.locked && <span className="custom-pill-tag warn">🔒 锁屏</span>}
+                                {savedVault && (
+                                  <span className="custom-pill-tag good">
+                                    ⚡ {savedVault.autoUnlock ? "自动解锁" : "已存密码"}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                        <div className="uu-device-foot">
+                          {d.online ? (
                             <button
-                              className="ghost-btn small"
+                              type="button"
+                              className="uu-connect-btn"
+                              onClick={() => connectDevice(d.controlCode, d.hostKey)}
+                            >
+                              远程桌面
+                            </button>
+                          ) : d.macAddrs.length > 0 ? (
+                            <button
+                              type="button"
+                              className="uu-mini-btn"
                               disabled={busy}
                               onClick={() => void handleWake(d)}
-                              title="通过同账号在线设备代发 WoL 魔术包"
                             >
-                              唤醒
+                              远程唤醒
                             </button>
+                          ) : (
+                            <span className="uu-device-sub">离线</span>
                           )}
-                          <button
-                            className="ghost-btn small"
-                            onClick={() => openVaultModal(d)}
-                            title="在本机钥匙串/DPAPI 管理解锁密码"
-                          >
-                            解锁密码
-                          </button>
-                          {d.online && (
+                          <div className="uu-icon-actions">
                             <button
-                              className="ghost-btn small"
-                              onClick={() => void handleKick(d)}
-                              title="断开该设备当前所有远程连接"
+                              type="button"
+                              className="uu-mini-btn"
+                              onClick={() => openVaultModal(d)}
                             >
-                              踢下线
+                              {savedVault ? "解锁已设" : "解锁密码"}
                             </button>
-                          )}
+                            {d.online && (
+                              <button
+                                type="button"
+                                className="uu-mini-btn danger"
+                                onClick={() => void handleKick(d)}
+                              >
+                                断开
+                              </button>
+                            )}
+                          </div>
                         </div>
                       </li>
                     );
@@ -469,49 +544,62 @@ function AccountDevicesPanelInner() {
       )}
 
       {tab === "lan" && (
-        <div style={{ display: "grid", gap: 12 }}>
-          <form onSubmit={(e) => void handleDirectProbe(e)} style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <div style={{ display: "grid", gap: 14 }}>
+          <form className="custom-form-row" onSubmit={(e) => void handleDirectProbe(e)}>
             <input
+              className="custom-input"
+              style={{ flex: 1, minWidth: 220 }}
               type="text"
               value={directInput}
               onChange={(e) => setDirectInput(e.currentTarget.value)}
-              placeholder="局域网 / Tailscale 地址，例如 100.x.x.x:4433 或 192.168.1.50:4433"
-              style={{ flex: "1 1 280px" }}
+              placeholder="局域网或 Tailscale 地址（如 192.168.1.50:4433 / 100.64.x.x:4433）"
             />
-            <button type="submit" className="primary-btn small">探测直连可达性</button>
+            <button type="submit" className="primary-btn small">探测直连</button>
           </form>
           {directCheck && (
             <div className="alert">
               <span className="alert-text">
-                目标 <strong>{directCheck.normalized}</strong>（类型：{directCheck.kind}）—
-                {directCheck.reachableUdp ? " 路由可达（可在设置→服务器添加为直连中继或优先直连）" : " 本地路由不可达"}
+                {directCheck.normalized}（{directCheck.kind}）· UDP 路由{directCheck.reachableUdp ? "可达" : "不可达"}
               </span>
             </div>
           )}
           {lanPeers.length === 0 ? (
             <p className="field-hint">
-              正在监听局域网 UDP 4435 广播，同一网段在线的 Airhand 设备会自动出现在这里。
+              正在监听同网段 UDP 4435 广播；同一局域网内运行 Airhand 的设备会自动出现在此处。
             </p>
           ) : (
-            <ul className="device-grid" role="list">
+            <ul className="uu-device-grid" role="list">
               {lanPeers.map((p) => (
-                <li key={p.hostKey} className="device-item">
-                  <button
-                    className="device-open"
-                    onClick={() => connectDevice(p.controlCode, p.hostKey)}
-                  >
-                    <span className="device-meta">
-                      <span className="device-name ellipsis">
-                        {p.name}
-                        {p.locked && <span className="badge" style={{ marginLeft: 6 }}>已锁屏</span>}
+                <li key={p.hostKey} className="uu-device-card">
+                  <div className="uu-device-top">
+                    <div className="uu-os-icon">
+                      <OsGlyph platform={p.platform} os={p.os} />
+                      <span className="uu-os-dot live" />
+                    </div>
+                    <div className="uu-device-info">
+                      <div className="uu-device-name-row">
+                        <span className="uu-device-name">{p.name}</span>
+                      </div>
+                      <span className="uu-device-sub">
+                        {fmtCode(p.controlCode)} · {p.sourceIp}
                       </span>
-                      <span className="device-sub">
-                        <span>{fmtCode(p.controlCode)}</span>
-                        <span>· LAN {p.sourceIp}</span>
-                        <span>· {p.os}</span>
-                      </span>
-                    </span>
-                  </button>
+                      {p.locked && (
+                        <div className="uu-badges">
+                          <span className="custom-pill-tag warn">🔒 锁屏</span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  <div className="uu-device-foot">
+                    <button
+                      type="button"
+                      className="uu-connect-btn"
+                      onClick={() => connectDevice(p.controlCode, p.hostKey)}
+                    >
+                      直连桌面
+                    </button>
+                    <span className="uu-device-sub">{p.os || p.platform}</span>
+                  </div>
                 </li>
               ))}
             </ul>
@@ -520,34 +608,43 @@ function AccountDevicesPanelInner() {
       )}
 
       {tab === "guest" && (
-        <div style={{ display: "grid", gap: 12, maxWidth: 520 }}>
+        <div className="custom-well">
           {status?.signedIn && (
-            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-              <button className="primary-btn small" disabled={busy} onClick={() => void handleCreateGuest()}>
-                为本机生成一次性访客协助码（15分钟）
+            <div className="custom-form-row">
+              <button
+                type="button"
+                className="primary-btn small"
+                disabled={busy}
+                onClick={() => void handleCreateGuest()}
+              >
+                生成一次性协助码（15 分钟）
               </button>
               {guestCreated && (
-                <span className="badge" style={{ fontSize: 14, padding: "4px 10px" }}>
-                  {guestCreated.code}
+                <span className="status-pill good">
+                  <span className="dot" />
+                  协助码：{guestCreated.code}
                 </span>
               )}
             </div>
           )}
-          <form onSubmit={(e) => void handleRedeemGuest(e)} style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <form className="custom-form-row" onSubmit={(e) => void handleRedeemGuest(e)}>
             <input
+              className="custom-input"
+              style={{ flex: 1, minWidth: 200 }}
               type="text"
+              required
               value={guestRedeemServer}
               onChange={(e) => setGuestRedeemServer(e.currentTarget.value)}
-              placeholder="Sidecar 地址"
-              style={{ flex: "1 1 180px" }}
+              placeholder="对方账号服务地址"
             />
             <input
+              className="custom-input"
+              style={{ width: 170 }}
               type="text"
               required
               value={guestRedeemCode}
               onChange={(e) => setGuestRedeemCode(e.currentTarget.value.toUpperCase())}
-              placeholder="输入 8 位访客协助码"
-              style={{ width: 170 }}
+              placeholder="输入 8 位协助码"
             />
             <button type="submit" className="primary-btn small" disabled={busy}>
               核销并连接
@@ -557,60 +654,55 @@ function AccountDevicesPanelInner() {
       )}
 
       {vaultTarget && (
-        <div
-          className="card"
-          style={{
-            marginTop: 12,
-            border: "1px solid var(--border)",
-            background: "var(--surface-2, var(--surface))",
-          }}
-        >
-          <div className="card-head">
-            <strong>{vaultTarget.alias || vaultTarget.name} · 零知识锁屏解锁密码</strong>
-            <button className="text-btn" onClick={() => setVaultTarget(null)}>关闭</button>
-          </div>
-          <p className="field-hint" style={{ marginBottom: 8 }}>
-            密码仅加密保存在本机系统安全库（macOS 钥匙串 / Windows DPAPI），绝不上传到服务器；仅在校验对方 Noise 公钥后经 E2E 加密下发。
-          </p>
-          <form onSubmit={(e) => void handleVaultSave(e)} style={{ display: "grid", gap: 8, maxWidth: 420 }}>
+        <div className="custom-modal-backdrop" onClick={() => setVaultTarget(null)}>
+          <form
+            className="custom-modal"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={(e) => void handleVaultSave(e)}
+          >
+            <h3>锁屏自动解锁密码 · {vaultTarget.alias || vaultTarget.name}</h3>
+            <p className="field-hint" style={{ margin: 0 }}>
+              密码使用本机硬件密钥 AES-256-GCM 加密保存在本地（绑定设备 Noise 公钥，绝不上传服务器，不弹系统钥匙串弹窗）。
+            </p>
             <input
+              className="custom-input"
               type="password"
+              autoFocus
               value={vaultPass}
               onChange={(e) => setVaultPass(e.currentTarget.value)}
               placeholder={
                 vaultMap.has(vaultTarget.hostKey)
-                  ? "留空保留现有密码，或输入新密码更新"
-                  : "输入该被控端的系统登录密码 / PIN"
+                  ? "留空保留现有密码，仅更新下方开关"
+                  : "输入该被控端的系统登录密码"
               }
               autoComplete="off"
             />
-            <label style={{ display: "flex", gap: 8, alignItems: "center" }}>
-              <input
-                type="checkbox"
-                checked={vaultAuto}
-                onChange={(e) => setVaultAuto(e.currentTarget.checked)}
-              />
-              <span>连上检测到锁屏时自动解锁</span>
-            </label>
-            <label style={{ display: "flex", gap: 8, alignItems: "center" }}>
-              <input
-                type="checkbox"
-                checked={vaultBio}
-                onChange={(e) => setVaultBio(e.currentTarget.checked)}
-              />
-              <span>读取密码前需要本机 Touch ID / 系统身份验证（推荐）</span>
-            </label>
-            <div style={{ display: "flex", gap: 8 }}>
-              <button type="submit" className="primary-btn small" disabled={busy}>保存</button>
+            <div style={{ display: "grid", gap: 8 }}>
+              <label className="custom-form-row" style={{ fontSize: "0.9rem" }}>
+                <input type="checkbox" checked={vaultAuto} onChange={(e) => setVaultAuto(e.currentTarget.checked)} />
+                <span>连上检测到锁屏时静默自动解锁（UU 远程同款）</span>
+              </label>
+              <label className="custom-form-row" style={{ fontSize: "0.86rem", color: "var(--text-2)" }}>
+                <input type="checkbox" checked={vaultBio} onChange={(e) => setVaultBio(e.currentTarget.checked)} />
+                <span>额外安全：解锁前要求本机 Touch ID / 机主验证（默认关闭）</span>
+              </label>
+            </div>
+            <div className="custom-form-row" style={{ justifyContent: "flex-end" }}>
               {vaultMap.has(vaultTarget.hostKey) && (
-                <button
-                  type="button"
-                  className="danger-ghost small"
-                  onClick={() => void handleVaultDelete()}
-                >
+                <button type="button" className="danger-ghost small" onClick={() => void handleVaultDelete()}>
                   清除已存密码
                 </button>
               )}
+              <button type="button" className="ghost-btn small" onClick={() => setVaultTarget(null)}>
+                取消
+              </button>
+              <button
+                type="submit"
+                className="primary-btn small"
+                disabled={busy || (!vaultPass && !vaultMap.has(vaultTarget.hostKey))}
+              >
+                保存
+              </button>
             </div>
           </form>
         </div>

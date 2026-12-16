@@ -1,4 +1,4 @@
-// Isolated Phase 2 remote session lock-screen banner & zero-knowledge auto-unlock controller.
+// UU-Remote–inspired frosted-glass lock-screen unlock overlay & zero-popup auto-unlock.
 import { useEffect, useRef, useState } from "react";
 import type { RemoteSession } from "../lib/session";
 import { store } from "../lib/store";
@@ -7,20 +7,23 @@ import { isDesktopCustomAvailable, phase2Api, type UnlockResult, type VaultEntry
 const RESULT_TEXT: Record<UnlockResult, string> = {
   unlocked: "远端屏幕已解锁",
   notLocked: "远端屏幕当前未锁定",
-  failed: "解锁失败：密码可能已变更或锁屏框未就绪",
-  circuitOpen: "连续解锁失败，已触发 5 分钟防锁号熔断保护",
-  daemonRequired: "macOS 被控端需在「设置 → 本机」启用锁屏解锁守护进程后才可远程解锁",
-  unsupported: "当前被控端平台暂不支持远程自动解锁",
+  failed: "解锁未生效：请确认密码正确；若被控端为 macOS，请在被控端「设置 → 本机」一键启用「锁屏自动解锁服务」",
+  circuitOpen: "连续解锁失败，已触发 5 分钟防锁号保护",
+  daemonRequired: "请在被控端「设置 → 本机」点击「一键启用锁屏解锁服务」后重试",
+  unsupported: "当前被控端暂不支持远程自动解锁",
 };
 
 export function SessionUnlockBar({ s }: { s: RemoteSession }) {
   const lockState = s.lockState;
   const [vault, setVault] = useState<VaultEntryMeta | null>(null);
-  const [manualOpen, setManualOpen] = useState(false);
+  const [showManual, setShowManual] = useState(false);
+  const [showPass, setShowPass] = useState(false);
+  const [minimized, setMinimized] = useState(false);
   const [manualPass, setManualPass] = useState("");
   const [remember, setRemember] = useState(true);
   const [busy, setBusy] = useState(false);
   const [localError, setLocalError] = useState<string | null>(null);
+  const [shakeTick, setShakeTick] = useState(0);
   const autoTriedRef = useRef(false);
 
   const hostKey =
@@ -40,14 +43,31 @@ export function SessionUnlockBar({ s }: { s: RemoteSession }) {
       .catch(() => setVault(null));
   }, [hostKey, lockState?.locked]);
 
-  // Reset one-shot guard once remote unlocks so a subsequent lock cycle can auto-unlock again.
+  // Reset per-lock-cycle state once unlocked; auto-dismiss green unlocked toast smoothly.
   useEffect(() => {
     if (!lockState?.locked) {
       autoTriedRef.current = false;
+      setBusy(false);
+      setMinimized(false);
+      setShowManual(false);
+      setShowPass(false);
+      if (lockState?.result === "unlocked" || lockState?.result === "notLocked") {
+        const t = window.setTimeout(() => s.clearLockResult(), 1800);
+        return () => window.clearTimeout(t);
+      }
     }
-  }, [lockState?.locked]);
+  }, [lockState?.locked, lockState?.result, s]);
 
-  // Trigger zero-knowledge auto-unlock once per lock cycle when enabled and hostKey is verified.
+  // Trigger shake feedback & switch to manual input when an unlock attempt fails.
+  useEffect(() => {
+    if (lockState?.locked && lockState.result && lockState.result !== "unlocked") {
+      setBusy(false);
+      setShowManual(true);
+      setShakeTick((n) => n + 1);
+    }
+  }, [lockState?.locked, lockState?.result]);
+
+  // UU-style zero-popup automatic unlock once per lock cycle when enabled and hostKey matches.
   useEffect(() => {
     if (
       !isDesktopCustomAvailable() ||
@@ -69,14 +89,13 @@ export function SessionUnlockBar({ s }: { s: RemoteSession }) {
       })
       .catch((err) => {
         setLocalError(String(err));
-      })
-      .finally(() => {
         setBusy(false);
+        setShowManual(true);
       });
   }, [lockState?.locked, lockState?.canUnlock, hostKey, vault?.autoUnlock, s]);
 
   const unlockWithSaved = async () => {
-    if (!hostKey) return;
+    if (!hostKey || busy) return;
     setBusy(true);
     setLocalError(null);
     try {
@@ -84,118 +103,193 @@ export function SessionUnlockBar({ s }: { s: RemoteSession }) {
       s.sendUnlock(pw);
     } catch (err) {
       setLocalError(String(err));
-    } finally {
       setBusy(false);
+      setShowManual(true);
     }
   };
 
   const submitManual = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!manualPass) return;
+    if (!manualPass || busy) return;
     setBusy(true);
     setLocalError(null);
     const pw = manualPass;
     setManualPass("");
     try {
+      // Save with requireBiometric = false by default for UU-Remote–like silent auto-unlock.
       if (remember && hostKey && isDesktopCustomAvailable()) {
-        const saved = await phase2Api.vaultSave(hostKey, pw, true, true);
+        const saved = await phase2Api.vaultSave(hostKey, pw, true, false);
         setVault(saved);
       }
       s.sendUnlock(pw);
-      setManualOpen(false);
     } catch (err) {
       setLocalError(String(err));
-    } finally {
       setBusy(false);
     }
   };
 
   if (!lockState) return null;
-  if (!lockState.locked && !lockState.result && !localError) return null;
+
+  if (!lockState.locked) {
+    if (!lockState.result && !localError) return null;
+    return (
+      <div
+        role="status"
+        className="custom-stage-pill custom-unlock-mini ok"
+        onClick={() => s.clearLockResult()}
+      >
+        <span>✓ {lockState.result ? RESULT_TEXT[lockState.result] : localError}</span>
+      </div>
+    );
+  }
+
+  if (minimized) {
+    return (
+      <button
+        type="button"
+        className="custom-stage-pill custom-unlock-mini"
+        onClick={() => setMinimized(false)}
+      >
+        <span>🔒 被控端已锁屏 · 点击快捷解锁</span>
+      </button>
+    );
+  }
+
+  const errText =
+    localError || (lockState.result && lockState.result !== "unlocked" ? RESULT_TEXT[lockState.result] : null);
+  const useSavedView = !!vault && !showManual;
 
   return (
-    <div
-      role="status"
-      style={{
-        position: "absolute",
-        top: 12,
-        left: "50%",
-        transform: "translateX(-50%)",
-        zIndex: 25,
-        background: "rgba(18, 22, 30, 0.92)",
-        color: "#f8fafc",
-        padding: "8px 14px",
-        borderRadius: 10,
-        boxShadow: "0 6px 24px rgba(0,0,0,0.35)",
-        display: "flex",
-        flexDirection: "column",
-        gap: 8,
-        maxWidth: 520,
-      }}
-    >
-      <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-        <span>
-          {lockState.locked
-            ? "被控端处于锁屏状态"
-            : lockState.result
-              ? RESULT_TEXT[lockState.result]
-              : ""}
-        </span>
-        {lockState.locked && vault && (
-          <button
-            className="primary-btn small"
-            disabled={busy}
-            onClick={() => void unlockWithSaved()}
-          >
-            {busy ? "解锁中…" : "用已保存密码解锁"}
-          </button>
-        )}
-        {lockState.locked && (
-          <button
-            className="ghost-btn small"
-            disabled={busy}
-            onClick={() => setManualOpen((v) => !v)}
-          >
-            输入密码解锁
-          </button>
-        )}
-        {!lockState.locked && lockState.result && (
-          <button className="text-btn" onClick={() => s.clearLockResult()}>
-            关闭
-          </button>
-        )}
-      </div>
+    <div className="custom-unlock-backdrop" onClick={() => setMinimized(true)}>
+      <div
+        key={shakeTick > 0 ? `shake-${shakeTick}` : "card"}
+        role="dialog"
+        aria-label="快捷解锁远端屏幕"
+        className={`custom-unlock-card ${shakeTick > 0 ? "shake" : ""}`}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <button
+          type="button"
+          className="custom-unlock-close"
+          title="收起面板（可直接操作远端画面）"
+          onClick={() => setMinimized(true)}
+        >
+          ✕
+        </button>
 
-      {lockState.locked && lockState.result && (
-        <div style={{ fontSize: 12, color: "#fbbf24" }}>{RESULT_TEXT[lockState.result]}</div>
-      )}
-      {localError && <div style={{ fontSize: 12, color: "#f87171" }}>{localError}</div>}
+        <div className={`custom-unlock-avatar ${busy ? "busy" : ""}`} aria-hidden="true">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <rect x="4" y="11" width="16" height="10" rx="2.5" />
+            <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+          </svg>
+        </div>
 
-      {manualOpen && lockState.locked && (
-        <form onSubmit={(e) => void submitManual(e)} style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-          <input
-            type="password"
-            autoFocus
-            value={manualPass}
-            onChange={(e) => setManualPass(e.currentTarget.value)}
-            placeholder="输入被控端锁屏密码"
-            style={{ minWidth: 180 }}
-          />
-          {hostKey && isDesktopCustomAvailable() && (
-            <label style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 12 }}>
+        <div className="custom-unlock-host">{s.hostName || s.code}</div>
+        <div className="custom-unlock-sub">
+          {busy ? "正在自动解锁远端屏幕…" : "远端已锁屏，输入系统密码即可快速进入桌面"}
+        </div>
+
+        {useSavedView ? (
+          <>
+            <button
+              type="button"
+              className="custom-unlock-primary"
+              disabled={busy}
+              onClick={() => void unlockWithSaved()}
+            >
+              {busy ? (
+                <>
+                  <span className="custom-unlock-spinner" />
+                  <span>正在解锁…</span>
+                </>
+              ) : (
+                <span>一键解锁</span>
+              )}
+            </button>
+            <button
+              type="button"
+              className="custom-unlock-link"
+              disabled={busy}
+              onClick={() => setShowManual(true)}
+            >
+              输入其他密码
+            </button>
+          </>
+        ) : (
+          <form onSubmit={(e) => void submitManual(e)} style={{ width: "100%", display: "grid", gap: 10 }}>
+            <div className="custom-unlock-input-wrap">
               <input
-                type="checkbox"
-                checked={remember}
-                onChange={(e) => setRemember(e.currentTarget.checked)}
+                type={showPass ? "text" : "password"}
+                autoFocus
+                disabled={busy}
+                value={manualPass}
+                onChange={(e) => setManualPass(e.currentTarget.value)}
+                placeholder="输入被控端锁屏密码"
               />
-              <span>记住并自动解锁</span>
-            </label>
-          )}
-          <button type="submit" className="primary-btn small" disabled={busy}>
-            立即解锁
-          </button>
-        </form>
-      )}
+              {manualPass && (
+                <button
+                  type="button"
+                  className="custom-unlock-eye"
+                  tabIndex={-1}
+                  title={showPass ? "隐藏密码" : "显示密码"}
+                  onClick={() => setShowPass((v) => !v)}
+                >
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    {showPass ? (
+                      <>
+                        <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94" />
+                        <path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19" />
+                        <line x1="1" y1="1" x2="23" y2="23" />
+                      </>
+                    ) : (
+                      <>
+                        <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                        <circle cx="12" cy="12" r="3" />
+                      </>
+                    )}
+                  </svg>
+                </button>
+              )}
+              <button
+                type="submit"
+                className="custom-unlock-go"
+                disabled={busy || !manualPass}
+                title="立即解锁"
+              >
+                {busy ? (
+                  <span className="custom-unlock-spinner" />
+                ) : (
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M5 12h14" />
+                    <path d="m13 6 6 6-6 6" />
+                  </svg>
+                )}
+              </button>
+            </div>
+            {hostKey && isDesktopCustomAvailable() && (
+              <label className="custom-unlock-check" style={{ justifyContent: "center" }}>
+                <input
+                  type="checkbox"
+                  checked={remember}
+                  onChange={(e) => setRemember(e.currentTarget.checked)}
+                />
+                <span>记住密码，下次连上自动解锁</span>
+              </label>
+            )}
+            {vault && (
+              <button
+                type="button"
+                className="custom-unlock-link"
+                onClick={() => setShowManual(false)}
+              >
+                返回一键解锁
+              </button>
+            )}
+          </form>
+        )}
+
+        {errText && <div className="custom-unlock-err">{errText}</div>}
+      </div>
     </div>
   );
 }

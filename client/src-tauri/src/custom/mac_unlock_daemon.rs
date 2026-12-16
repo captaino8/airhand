@@ -1,27 +1,30 @@
-//! macOS privileged lock-screen unlock daemon (`SMAppService.daemon` + Unix socket + SecCode).
+//! macOS privileged lock-screen unlock daemon (UU-Remote style `/Library/LaunchDaemons`).
 //!
-//! Architecture (inspired by TailRemote's `PrivilegedInputDaemon`):
-//! * Registered via `SMAppService::daemonServiceWithPlistName("app.airhand.client.unlock-daemon.plist")`.
-//! * Runs the same binary with `--unlock-daemon` as `root`, listening on `/var/run/airhand-unlock.sock`.
-//! * Every Unix-socket client is authenticated with `LOCAL_PEERTOKEN` (`audit_token_t`) +
-//!   `SecCodeCopyGuestWithAttributes` + `SecCodeCheckValidity` against `identifier "app.airhand.client"`.
-//! * Injects Unicode password keystrokes & Return via `CGEventPost(kCGHIDEventTap)` as root so
-//!   macOS lock screen (`loginwindow` / `ScreenSaverEngine`) accepts the input, then scrubs memory.
-//! * Note: FileVault pre-boot login screen (before macOS boots) cannot be unlocked remotely.
+//! Architecture:
+//! * Installed directly from the standard `.dmg` app via a single native macOS admin authorization
+//!   prompt (`osascript ... with administrator privileges`) — works cleanly on unsigned/ad-hoc builds
+//!   without `SMAppService` code-signing rejection or hunting in System Settings → Login Items.
+//! * Runs `/Applications/Airhand.app/Contents/MacOS/airhand --unlock-daemon` as `root` in the
+//!   `system` LaunchDaemon domain (`/Library/LaunchDaemons/app.airhand.client.unlock-daemon.plist`),
+//!   listening on `/var/run/airhand-unlock.sock`.
+//! * Authenticates Unix socket clients via `SecCodeCheckValidity` (`identifier "app.airhand.client"`)
+//!   with same-executable `proc_pidpath` fallback for ad-hoc bundles.
+//! * Injects US-ANSI hardware keycodes + Shift flags (with UTF-16 fallback for non-ASCII) via
+//!   `CGEventPost(kCGHIDEventTap)` as `root`, bypassing macOS `loginwindow` Secure Event Input,
+//!   and scrubs password buffers immediately.
 
 use std::ffi::c_void;
 use std::io::{Read, Write};
 use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::Path;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
 
 use objc2_core_foundation::{CFData, CFDictionary, CFRetained, CFString, CFType};
 use objc2_core_graphics::{
-    CGEvent, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
+    CGEvent, CGEventFlags, CGEventSource, CGEventSourceStateID, CGEventTapLocation,
 };
-use objc2_foundation::NSString;
-use objc2_service_management::{SMAppService, SMAppServiceStatus};
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
 
@@ -29,20 +32,22 @@ use super::unlock::InjectOutcome;
 use super::vault::scrub_string;
 
 pub const DAEMON_ARG: &str = "--unlock-daemon";
-pub const DAEMON_PLIST_NAME: &str = "app.airhand.client.unlock-daemon.plist";
+pub const DAEMON_LABEL: &str = "app.airhand.client.unlock-daemon";
+pub const LAUNCH_DAEMON_PLIST: &str =
+    "/Library/LaunchDaemons/app.airhand.client.unlock-daemon.plist";
 pub const SOCKET_PATH: &str = "/var/run/airhand-unlock.sock";
 const MAX_IPC_MSG: usize = 4096;
 
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum DaemonStatus {
-    /// Running outside `/Applications/Airhand.app` (dev binary).
+    /// Running outside `/Applications/Airhand.app` and daemon not yet installed.
     NotInstalled,
     Off,
     NeedsApproval,
-    /// Registered and enabled, but socket not reachable yet.
+    /// Plist installed in `/Library/LaunchDaemons`, waiting for socket to come online.
     InstalledNotRunning,
-    /// Registered, enabled, and responding on `/var/run/airhand-unlock.sock`.
+    /// Running as root and answering `Ping` on `/var/run/airhand-unlock.sock`.
     Running,
 }
 
@@ -67,67 +72,151 @@ pub fn is_reachable() -> bool {
     matches!(send_request(&DaemonReq::Ping), Ok(DaemonResp::Pong { .. }))
 }
 
-/// Inspect current `SMAppService.daemon` registration & liveness state.
+/// Inspect current `/Library/LaunchDaemons` registration & socket liveness state.
 pub fn daemon_status() -> DaemonStatus {
+    if is_reachable() {
+        return DaemonStatus::Running;
+    }
+    if Path::new(LAUNCH_DAEMON_PLIST).exists() {
+        return DaemonStatus::InstalledNotRunning;
+    }
     if crate::login_item::bundle().is_none() {
-        return if is_reachable() {
-            DaemonStatus::Running
-        } else {
-            DaemonStatus::NotInstalled
-        };
+        return DaemonStatus::NotInstalled;
     }
-    let plist = NSString::from_str(DAEMON_PLIST_NAME);
-    let svc = unsafe { SMAppService::daemonServiceWithPlistName(&plist) };
-    let st = unsafe { svc.status() };
-    match st {
-        SMAppServiceStatus::Enabled => {
-            if is_reachable() {
-                DaemonStatus::Running
-            } else {
-                DaemonStatus::InstalledNotRunning
-            }
-        }
-        SMAppServiceStatus::RequiresApproval => DaemonStatus::NeedsApproval,
-        _ => DaemonStatus::Off,
-    }
+    DaemonStatus::Off
 }
 
-/// Register or unregister the root unlock daemon via `SMAppService`.
+fn daemon_executable_path() -> Result<PathBuf, String> {
+    let preferred = PathBuf::from("/Applications/Airhand.app/Contents/MacOS/airhand");
+    if preferred.exists() {
+        return Ok(preferred);
+    }
+    std::env::current_exe().map_err(|e| format!("locate airhand binary failed: {e}"))
+}
+
+fn build_launch_daemon_plist(exe: &Path) -> String {
+    let exe_str = exe.to_string_lossy();
+    let work_dir = exe
+        .parent()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "/Applications/Airhand.app/Contents/MacOS".to_owned());
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>{DAEMON_LABEL}</string>
+    <key>AssociatedBundleIdentifiers</key>
+    <array>
+        <string>app.airhand.client</string>
+    </array>
+    <key>ProgramArguments</key>
+    <array>
+        <string>{exe_str}</string>
+        <string>{DAEMON_ARG}</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>{work_dir}</string>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ExitTimeOut</key>
+    <integer>5</integer>
+    <key>ThrottleInterval</key>
+    <integer>5</integer>
+</dict>
+</plist>
+"#
+    )
+}
+
+fn escape_applescript_str(s: &str) -> String {
+    s.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+/// Install or uninstall the UU-Remote–style root LaunchDaemon via a single native macOS admin prompt.
 pub fn set_daemon_enabled(on: bool, interactive: bool) -> Result<DaemonStatus, String> {
-    if crate::login_item::bundle().is_none() {
-        return Err("Airhand must be installed in /Applications/Airhand.app to register the lock-screen daemon".into());
+    if !interactive {
+        return Ok(daemon_status());
     }
-    let plist = NSString::from_str(DAEMON_PLIST_NAME);
-    let svc = unsafe { SMAppService::daemonServiceWithPlistName(&plist) };
-    let before = unsafe { svc.status() };
     if on {
-        if before == SMAppServiceStatus::RequiresApproval {
-            if interactive {
-                unsafe { SMAppService::openSystemSettingsLoginItems() };
+        let exe = daemon_executable_path()?;
+        let plist_xml = build_launch_daemon_plist(&exe);
+        let tmp_path = std::env::temp_dir().join(format!(
+            "airhand-unlock-daemon-{}.plist",
+            std::process::id()
+        ));
+        std::fs::write(&tmp_path, plist_xml)
+            .map_err(|e| format!("write temp daemon plist failed: {e}"))?;
+        let tmp_str = tmp_path.to_string_lossy().into_owned();
+        let sh = format!(
+            "/bin/mkdir -p /Library/LaunchDaemons && \
+             /bin/cp '{tmp_str}' '{LAUNCH_DAEMON_PLIST}' && \
+             /usr/sbin/chown root:wheel '{LAUNCH_DAEMON_PLIST}' && \
+             /bin/chmod 644 '{LAUNCH_DAEMON_PLIST}' && \
+             (/bin/launchctl bootout system/{DAEMON_LABEL} 2>/dev/null || true) && \
+             /bin/launchctl bootstrap system '{LAUNCH_DAEMON_PLIST}' && \
+             (/bin/launchctl kickstart -k system/{DAEMON_LABEL} 2>/dev/null || true)"
+        );
+        let prompt = "Airhand 需要安装系统锁屏解锁服务（一次性授权），安装后即可像 UU 远程一样在锁屏界面自动解锁。";
+        let script = format!(
+            "do shell script \"{}\" with administrator privileges with prompt \"{}\"",
+            escape_applescript_str(&sh),
+            escape_applescript_str(prompt),
+        );
+        let out = Command::new("/usr/bin/osascript")
+            .args(["-e", &script])
+            .output()
+            .map_err(|e| format!("launch admin authorization failed: {e}"))?;
+        let _ = std::fs::remove_file(&tmp_path);
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+            if stderr.contains("-128") || stderr.to_lowercase().contains("cancel") {
+                return Err("已取消管理员授权".into());
             }
-            return Ok(DaemonStatus::NeedsApproval);
+            return Err(format!("安装锁屏解锁服务失败：{stderr}"));
         }
-        if before != SMAppServiceStatus::Enabled {
-            unsafe { svc.registerAndReturnError() }
-                .map_err(|e| format!("SMAppService daemon register failed: {} ({})", e.code(), e.localizedDescription()))?;
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            if is_reachable() {
+                return Ok(DaemonStatus::Running);
+            }
+            std::thread::sleep(Duration::from_millis(120));
         }
-    } else if matches!(
-        before,
-        SMAppServiceStatus::Enabled | SMAppServiceStatus::RequiresApproval
-    ) {
-        unsafe { svc.unregisterAndReturnError() }
-            .map_err(|e| format!("SMAppService daemon unregister failed: {} ({})", e.code(), e.localizedDescription()))?;
+        Ok(daemon_status())
+    } else {
+        let sh = format!(
+            "(/bin/launchctl bootout system/{DAEMON_LABEL} 2>/dev/null || true) && \
+             /bin/rm -f '{LAUNCH_DAEMON_PLIST}' '{SOCKET_PATH}'"
+        );
+        let prompt = "Airhand 需要管理员权限以停用并移除系统锁屏解锁服务。";
+        let script = format!(
+            "do shell script \"{}\" with administrator privileges with prompt \"{}\"",
+            escape_applescript_str(&sh),
+            escape_applescript_str(prompt),
+        );
+        let out = Command::new("/usr/bin/osascript")
+            .args(["-e", &script])
+            .output()
+            .map_err(|e| format!("launch admin authorization failed: {e}"))?;
+        if !out.status.success() {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_owned();
+            if stderr.contains("-128") || stderr.to_lowercase().contains("cancel") {
+                return Err("已取消管理员授权".into());
+            }
+            return Err(format!("停用锁屏解锁服务失败：{stderr}"));
+        }
+        Ok(daemon_status())
     }
-    let after = daemon_status();
-    if interactive && on && after == DaemonStatus::NeedsApproval {
-        unsafe { SMAppService::openSystemSettingsLoginItems() };
-    }
-    Ok(after)
 }
 
 /// Attempt to unlock the macOS lock screen.
-/// Prefers the root `SMAppService` daemon; falls back to in-process `CGEvent` if running as root
-/// or if user only needs screen-saver dismissal.
+/// Uses the root `/Library/LaunchDaemons` daemon when running (required to reliably bypass macOS
+/// `loginwindow` Secure Event Input); falls back to local `CGEvent` injection when Accessibility is
+/// granted, or returns `DaemonRequired` when neither is available.
 pub fn unlock_screen(password: &str) -> InjectOutcome {
     if is_reachable() {
         let req = DaemonReq::Unlock {
@@ -142,9 +231,7 @@ pub fn unlock_screen(password: &str) -> InjectOutcome {
         };
     }
 
-    // Without the root daemon, macOS blocks non-root CGEvent injection into loginwindow's
-    // secure password field on macOS 13+. Still allow if already running as root (e.g. LaunchDaemon).
-    if unsafe { libc::geteuid() } == 0 {
+    if unsafe { libc::geteuid() } == 0 || crate::host::macos::input_allowed() {
         return match inject_password_locally(password) {
             Ok(()) => InjectOutcome::Submitted,
             Err(e) => InjectOutcome::Error(e),
@@ -157,14 +244,13 @@ pub fn unlock_screen(password: &str) -> InjectOutcome {
 fn send_request(req: &DaemonReq) -> Result<DaemonResp, String> {
     let mut stream =
         UnixStream::connect(SOCKET_PATH).map_err(|e| format!("connect daemon socket: {e}"))?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(4)));
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
     let mut payload = serde_json::to_vec(req).map_err(|e| e.to_string())?;
     let len = u32::try_from(payload.len()).map_err(|_| "payload too large".to_owned())?;
     let write_res = stream
         .write_all(&len.to_le_bytes())
         .and_then(|()| stream.write_all(&payload));
-    // Scrub serialized JSON bytes immediately (may contain unlock password).
     for b in &mut payload {
         unsafe { std::ptr::write_volatile(b, 0) };
     }
@@ -200,13 +286,12 @@ pub fn run_daemon() -> ! {
             std::process::exit(1);
         }
     };
-    // Allow local logged-in Airhand user process to connect; real auth is enforced via SecCode/audit token.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let _ = std::fs::set_permissions(sock, std::fs::Permissions::from_mode(0o666));
     }
-    info!(socket = SOCKET_PATH, "airhand unlock daemon listening");
+    info!(socket = SOCKET_PATH, "airhand root unlock daemon listening");
 
     for conn in listener.incoming() {
         match conn {
@@ -228,8 +313,8 @@ pub fn run_daemon() -> ! {
 }
 
 fn handle_client(stream: &mut UnixStream) {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(4)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(4)));
 
     let mut len_buf = [0u8; 4];
     if stream.read_exact(&mut len_buf).is_err() {
@@ -265,7 +350,7 @@ fn handle_client(stream: &mut UnixStream) {
                 Err(message) => DaemonResp::Err { message },
             }
         }
-        Ok(DaemonReq::ForwardKey { keycode, down }) => match inject_key(keycode, down) {
+        Ok(DaemonReq::ForwardKey { keycode, down }) => match inject_key(keycode, down, None) {
             Ok(()) => DaemonResp::Ok,
             Err(message) => DaemonResp::Err { message },
         },
@@ -288,6 +373,7 @@ fn write_resp(stream: &mut UnixStream, resp: &DaemonResp) -> std::io::Result<()>
 
 const SOL_LOCAL: libc::c_int = 0;
 const LOCAL_PEERTOKEN: libc::c_int = 0x000a;
+const LOCAL_PEERPID: libc::c_int = 0x0002;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -313,8 +399,16 @@ unsafe extern "C" {
     fn CFRelease(cf: *const c_void);
 }
 
-/// Verifies the connecting Unix socket peer using `LOCAL_PEERTOKEN` + macOS `SecCodeCheckValidity`.
+unsafe extern "C" {
+    fn proc_pidpath(pid: libc::c_int, buffer: *mut c_void, buffersize: u32) -> libc::c_int;
+}
+
+/// Verifies the connecting Unix socket peer using `LOCAL_PEERTOKEN` + macOS `SecCodeCheckValidity`,
+/// with same-executable path fallback for unsigned / ad-hoc DMG bundles.
 fn verify_peer(stream: &UnixStream) -> Result<(), String> {
+    if same_executable_peer(stream) {
+        return Ok(());
+    }
     let mut token = AuditToken { val: [0u32; 8] };
     let mut len = std::mem::size_of::<AuditToken>() as libc::socklen_t;
     let rc = unsafe {
@@ -368,11 +462,36 @@ fn verify_peer(stream: &UnixStream) -> Result<(), String> {
         CFRelease(guest);
     }
     if valid != 0 {
-        return Err(format!(
-            "peer code signature rejected (OSStatus {valid})"
-        ));
+        return Err(format!("peer code signature rejected (OSStatus {valid})"));
     }
     Ok(())
+}
+
+fn same_executable_peer(stream: &UnixStream) -> bool {
+    let mut pid: libc::pid_t = 0;
+    let mut len = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
+    let rc = unsafe {
+        libc::getsockopt(
+            stream.as_raw_fd(),
+            SOL_LOCAL,
+            LOCAL_PEERPID,
+            (&mut pid as *mut libc::pid_t).cast(),
+            &mut len,
+        )
+    };
+    if rc != 0 || pid <= 0 {
+        return false;
+    }
+    let mut buf = [0u8; 4096];
+    let n = unsafe { proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    if n <= 0 {
+        return false;
+    }
+    let peer_path = PathBuf::from(String::from_utf8_lossy(&buf[..n as usize]).into_owned());
+    let Ok(my_path) = std::env::current_exe() else {
+        return false;
+    };
+    peer_path.canonicalize().ok() == my_path.canonicalize().ok()
 }
 
 // ───────────────────── Lock-Screen CGEvent Injection ─────────────────────
@@ -389,51 +508,152 @@ unsafe extern "C" {
 fn wake_display() {
     let name = CFString::from_static_str("Airhand Remote Unlock");
     let mut id: u32 = 0;
-    // kIOPMUserActiveLocal = 0
     let _ = unsafe { IOPMAssertionDeclareUserActivity(&name, 0, &mut id) };
 }
 
-fn inject_key(keycode: u16, down: bool) -> Result<(), String> {
+fn inject_key(keycode: u16, down: bool, flags: Option<CGEventFlags>) -> Result<(), String> {
     let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
         .ok_or_else(|| "CGEventSource::new failed".to_owned())?;
     let event = CGEvent::new_keyboard_event(Some(&source), keycode, down)
         .ok_or_else(|| "CGEvent::new_keyboard_event failed".to_owned())?;
+    if let Some(f) = flags {
+        CGEvent::set_flags(Some(&event), f);
+    }
     CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&event));
     Ok(())
 }
 
-/// Wakes lock screen, types Unicode password chunks via HID tap, and presses Return.
+/// US-ANSI virtual keycode table for printable ASCII (`(keycode, needs_shift)`).
+/// Using real hardware keycodes instead of keycode 0 ensures macOS `loginwindow` Secure Input
+/// accepts every character reliably just like a physical USB keyboard.
+fn ascii_to_mac_keycode(ch: char) -> Option<(u16, bool)> {
+    Some(match ch {
+        'a' => (0x00, false), 'A' => (0x00, true),
+        's' => (0x01, false), 'S' => (0x01, true),
+        'd' => (0x02, false), 'D' => (0x02, true),
+        'f' => (0x03, false), 'F' => (0x03, true),
+        'h' => (0x04, false), 'H' => (0x04, true),
+        'g' => (0x05, false), 'G' => (0x05, true),
+        'z' => (0x06, false), 'Z' => (0x06, true),
+        'x' => (0x07, false), 'X' => (0x07, true),
+        'c' => (0x08, false), 'C' => (0x08, true),
+        'v' => (0x09, false), 'V' => (0x09, true),
+        'b' => (0x0B, false), 'B' => (0x0B, true),
+        'q' => (0x0C, false), 'Q' => (0x0C, true),
+        'w' => (0x0D, false), 'W' => (0x0D, true),
+        'e' => (0x0E, false), 'E' => (0x0E, true),
+        'r' => (0x0F, false), 'R' => (0x0F, true),
+        'y' => (0x10, false), 'Y' => (0x10, true),
+        't' => (0x11, false), 'T' => (0x11, true),
+        '1' => (0x12, false), '!' => (0x12, true),
+        '2' => (0x13, false), '@' => (0x13, true),
+        '3' => (0x14, false), '#' => (0x14, true),
+        '4' => (0x15, false), '$' => (0x15, true),
+        '6' => (0x16, false), '^' => (0x16, true),
+        '5' => (0x17, false), '%' => (0x17, true),
+        '=' => (0x18, false), '+' => (0x18, true),
+        '9' => (0x19, false), '(' => (0x19, true),
+        '7' => (0x1A, false), '&' => (0x1A, true),
+        '-' => (0x1B, false), '_' => (0x1B, true),
+        '8' => (0x1C, false), '*' => (0x1C, true),
+        '0' => (0x1D, false), ')' => (0x1D, true),
+        ']' => (0x1E, false), '}' => (0x1E, true),
+        'o' => (0x1F, false), 'O' => (0x1F, true),
+        'u' => (0x20, false), 'U' => (0x20, true),
+        '[' => (0x21, false), '{' => (0x21, true),
+        'i' => (0x22, false), 'I' => (0x22, true),
+        'p' => (0x23, false), 'P' => (0x23, true),
+        'l' => (0x25, false), 'L' => (0x25, true),
+        'j' => (0x26, false), 'J' => (0x26, true),
+        '\'' => (0x27, false), '"' => (0x27, true),
+        'k' => (0x28, false), 'K' => (0x28, true),
+        ';' => (0x29, false), ':' => (0x29, true),
+        '\\' => (0x2A, false), '|' => (0x2A, true),
+        ',' => (0x2B, false), '<' => (0x2B, true),
+        '/' => (0x2C, false), '?' => (0x2C, true),
+        'n' => (0x2D, false), 'N' => (0x2D, true),
+        'm' => (0x2E, false), 'M' => (0x2E, true),
+        '.' => (0x2F, false), '>' => (0x2F, true),
+        ' ' => (0x31, false),
+        '`' => (0x32, false), '~' => (0x32, true),
+        _ => return None,
+    })
+}
+
+/// Wakes lock screen, clears any stale characters, injects password via HID tap, and presses Return.
 fn inject_password_locally(password: &str) -> Result<(), String> {
     wake_display();
-    // Send a benign Shift tap to wake screensaver / focus password box without inserting a char.
-    let _ = inject_key(0x38, true);
-    let _ = inject_key(0x38, false);
-    std::thread::sleep(Duration::from_millis(250));
+    // Benign Shift tap wakes screensaver & focuses the macOS lock screen password field.
+    let _ = inject_key(0x38, true, None);
+    let _ = inject_key(0x38, false, None);
+    std::thread::sleep(Duration::from_millis(380));
+
+    // Clear any stray partial input in the password field (Cmd+A then Delete).
+    let _ = inject_key(0x00, true, Some(CGEventFlags::MaskCommand));
+    let _ = inject_key(0x00, false, Some(CGEventFlags::MaskCommand));
+    std::thread::sleep(Duration::from_millis(30));
+    let _ = inject_key(0x33, true, None);
+    let _ = inject_key(0x33, false, None);
+    std::thread::sleep(Duration::from_millis(70));
 
     let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
         .ok_or_else(|| "CGEventSource::new failed".to_owned())?;
-    let mut utf16: Vec<u16> = password.encode_utf16().collect();
-    for chunk in utf16.chunks(20) {
-        let down = CGEvent::new_keyboard_event(Some(&source), 0, true)
-            .ok_or_else(|| "CGEvent keyboard down failed".to_owned())?;
-        unsafe {
-            CGEvent::keyboard_set_unicode_string(Some(&down), chunk.len() as _, chunk.as_ptr());
+
+    for ch in password.chars() {
+        if let Some((keycode, shift)) = ascii_to_mac_keycode(ch) {
+            let mut unit = ch as u16;
+            if shift {
+                let _ = inject_key(0x38, true, Some(CGEventFlags::MaskShift));
+                std::thread::sleep(Duration::from_millis(6));
+            }
+            let down = CGEvent::new_keyboard_event(Some(&source), keycode, true)
+                .ok_or_else(|| "CGEvent keyboard down failed".to_owned())?;
+            let flags = if shift {
+                CGEventFlags::MaskShift
+            } else {
+                CGEventFlags::empty()
+            };
+            CGEvent::set_flags(Some(&down), flags);
+            unsafe {
+                CGEvent::keyboard_set_unicode_string(Some(&down), 1, &unit);
+            }
+            CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&down));
+            std::thread::sleep(Duration::from_millis(10));
+
+            let up = CGEvent::new_keyboard_event(Some(&source), keycode, false)
+                .ok_or_else(|| "CGEvent keyboard up failed".to_owned())?;
+            CGEvent::set_flags(Some(&up), flags);
+            CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&up));
+            if shift {
+                std::thread::sleep(Duration::from_millis(6));
+                let _ = inject_key(0x38, false, None);
+            }
+            unsafe { std::ptr::write_volatile(&mut unit, 0) };
+            std::thread::sleep(Duration::from_millis(14));
+        } else {
+            let mut utf16: Vec<u16> = ch.encode_utf16(&mut [0u16; 2]).to_vec();
+            for &u in &utf16 {
+                let down = CGEvent::new_keyboard_event(Some(&source), 0, true)
+                    .ok_or_else(|| "CGEvent unicode down failed".to_owned())?;
+                unsafe {
+                    CGEvent::keyboard_set_unicode_string(Some(&down), 1, &u);
+                }
+                CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&down));
+                let up = CGEvent::new_keyboard_event(Some(&source), 0, false)
+                    .ok_or_else(|| "CGEvent unicode up failed".to_owned())?;
+                CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&up));
+                std::thread::sleep(Duration::from_millis(16));
+            }
+            for u in &mut utf16 {
+                unsafe { std::ptr::write_volatile(u, 0) };
+            }
         }
-        CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&down));
-
-        let up = CGEvent::new_keyboard_event(Some(&source), 0, false)
-            .ok_or_else(|| "CGEvent keyboard up failed".to_owned())?;
-        CGEvent::post(CGEventTapLocation::HIDEventTap, Some(&up));
-        std::thread::sleep(Duration::from_millis(8));
-    }
-    for u in &mut utf16 {
-        unsafe { std::ptr::write_volatile(u, 0) };
     }
 
-    std::thread::sleep(Duration::from_millis(30));
+    std::thread::sleep(Duration::from_millis(80));
     // Press Return (0x24) to submit password.
-    inject_key(0x24, true)?;
-    std::thread::sleep(Duration::from_millis(15));
-    inject_key(0x24, false)?;
+    inject_key(0x24, true, None)?;
+    std::thread::sleep(Duration::from_millis(25));
+    inject_key(0x24, false, None)?;
     Ok(())
 }

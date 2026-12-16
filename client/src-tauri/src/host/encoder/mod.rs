@@ -37,9 +37,9 @@ use tracing::warn;
 
 use super::capture::{Frame, GpuFrame};
 
-/// 硬件编码器支持的分辨率上限（覆盖 5K Studio Display 与 MacBook Pro 16" Retina）
-const MAX_LONG: u32 = 5120;
-const MAX_SHORT: u32 = 2880;
+/// 硬件编码器安全分辨率上限（覆盖 4K 3840×2160 与 MacBook Pro 16" Retina 3456×2234，同时不超出 WebCodecs H.264 硬解上限）
+const MAX_LONG: u32 = 4096;
+const MAX_SHORT: u32 = 2304;
 /// OpenH264 Level 5.2 软件编码兜底上限
 const SOFT_MAX_LONG: u32 = 3840;
 const SOFT_MAX_SHORT: u32 = 2160;
@@ -480,8 +480,8 @@ mod tests {
     fn sizes() {
         assert_eq!(target_size(1920, 1080, 0), (1920, 1080));
         assert_eq!(target_size(1921, 1081, 0), (1920, 1080));
-        assert_eq!(target_size(5120, 2880, 0), (5120, 2880));
-        assert_eq!(target_size(6016, 3384, 0), (5120, 2880));
+        assert_eq!(target_size(5120, 2880, 0), (4096, 2304));
+        assert_eq!(target_size(6016, 3384, 0), (4096, 2304));
         assert_eq!(target_size(3456, 2234, 0), (3456, 2234));
         assert_eq!(target_size(1440, 2560, 0), (1440, 2560));
         assert_eq!(target_size(3840, 2160, 1080), (1920, 1080));

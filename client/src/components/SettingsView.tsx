@@ -745,6 +745,18 @@ function ServerPage() {
   const app = useStore((s) => s.app);
   // null：列表；""：添加；其他：编辑该地址。
   const [editing, setEditing] = useState<string | null>(null);
+  // Sync latest backend server config on mount so background updates (e.g. cloud relay sync) never desync editing.
+  useEffect(() => {
+    const serverSettings = api.serverSettings;
+    if (!serverSettings) return;
+    let live = true;
+    void Promise.all([api.appInfo(), serverSettings.get()]).then(([info, cfg]) => {
+      if (live) store.configureServers(info, cfg);
+    }).catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, []);
   return (
     <>
       <h1 className="page-title">{t("settings.server")}</h1>

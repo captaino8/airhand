@@ -25,6 +25,7 @@ const DROP_CHUNK = 192 * 1024;
 
 export function SessionToolsBar({ s }: { s: RemoteSession }) {
   const [fmOpen, setFmOpen] = useState(false);
+  const [dockOpen, setDockOpen] = useState(false);
   const [clipPaused, setClipPaused] = useState(false);
   const [clipToast, setClipToast] = useState<string | null>(null);
   const [macOffer, setMacOffer] = useState<MacClipFilesStatus | null>(null);
@@ -211,179 +212,146 @@ export function SessionToolsBar({ s }: { s: RemoteSession }) {
 
   return (
     <>
-      {/* Low-battery warning banner (<15% and discharging) */}
       {lowBattery && (
-        <div
-          role="alert"
-          style={{
-            position: "absolute",
-            top: 54,
-            left: "50%",
-            transform: "translateX(-50%)",
-            zIndex: 24,
-            background: "rgba(180, 83, 9, 0.94)",
-            color: "#fffbeb",
-            padding: "6px 14px",
-            borderRadius: 999,
-            fontSize: 12,
-            boxShadow: "0 4px 18px rgba(0,0,0,0.3)",
-          }}
-        >
-          被控笔记本电量低（{battery.percent}% · 未充电），请及时插电避免意外休眠断连
+        <div role="alert" className="custom-stage-pill custom-stage-warn">
+          被控笔记本电量低（{battery.percent}% · 未充电），请及时插电避免意外休眠
         </div>
       )}
 
-      {/* Floating drag-and-drop transfer progress pill */}
       {dropProgress && (
         <div
           role="status"
-          style={{
-            position: "absolute",
-            bottom: 58,
-            right: 14,
-            zIndex: 28,
-            background: "rgba(15, 23, 42, 0.94)",
-            color: "#f8fafc",
-            padding: "8px 12px",
-            borderRadius: 10,
-            fontSize: 12,
-            boxShadow: "0 6px 20px rgba(0,0,0,0.35)",
-          }}
+          className="custom-stage-pill"
+          style={{ bottom: 56, right: 14, padding: "8px 12px", fontSize: "0.82rem" }}
         >
           <div>正在传送到 {dropProgress.targetDir}</div>
-          <div>
+          <div style={{ opacity: 0.8 }}>
             {dropProgress.name} · {fmtBytes(dropProgress.done)} / {fmtBytes(dropProgress.total)}
           </div>
         </div>
       )}
 
-      {/* macOS Quick-Receive File Pill */}
       {macOffer && (
         <div
           role="status"
+          className="custom-stage-pill"
           style={{
-            position: "absolute",
-            bottom: 58,
+            bottom: 56,
             left: 14,
-            zIndex: 28,
-            background: "rgba(15, 23, 42, 0.94)",
-            color: "#f8fafc",
             padding: "8px 12px",
-            borderRadius: 10,
-            fontSize: 12,
+            fontSize: "0.82rem",
             display: "flex",
             alignItems: "center",
             gap: 8,
-            boxShadow: "0 6px 20px rgba(0,0,0,0.35)",
           }}
         >
           <span>
             远端复制了 {macOffer.items.length} 项（{fmtBytes(macOffer.totalBytes)}）
             {macOffer.state === "ready"
-              ? " · 已就绪，可直接 ⌘+V 粘贴"
+              ? " · 可直接 ⌘+V 粘贴"
               : macOffer.state === "staging"
                 ? ` · 准备中 ${fmtBytes(macOffer.transferredBytes)}`
                 : ""}
           </span>
           {macOffer.state === "pending" && (
-            <button
-              className="primary-btn small"
-              onClick={() => void phase3Api.macClipfilesStage()}
-            >
+            <button className="primary-btn small" onClick={() => void phase3Api.macClipfilesStage()}>
               准备 ⌘+V
             </button>
           )}
-          <button
-            className="ghost-btn small"
-            onClick={() => void phase3Api.macClipfilesChoose()}
-          >
+          <button className="ghost-btn small" onClick={() => void phase3Api.macClipfilesChoose()}>
             另存到…
           </button>
         </div>
       )}
 
-      {/* Toast message */}
       {clipToast && (
-        <div
-          role="status"
-          onClick={() => setClipToast(null)}
-          style={{
-            position: "absolute",
-            bottom: 58,
-            left: "50%",
-            transform: "translateX(-50%)",
-            zIndex: 29,
-            background: "rgba(17, 24, 39, 0.92)",
-            color: "#f8fafc",
-            padding: "6px 14px",
-            borderRadius: 999,
-            fontSize: 12,
-            cursor: "pointer",
-          }}
-        >
+        <div role="status" className="custom-stage-pill custom-stage-toast" onClick={() => setClipToast(null)}>
           {clipToast}
         </div>
       )}
 
-      {/* Compact bottom-right Phase 3 utility dock */}
-      <div
-        style={{
-          position: "absolute",
-          bottom: 14,
-          right: 14,
-          zIndex: 24,
-          display: "flex",
-          gap: 6,
-          padding: "5px 8px",
-          borderRadius: 10,
-          background: "rgba(15, 23, 42, 0.78)",
-          backdropFilter: "blur(8px)",
-          boxShadow: "0 4px 16px rgba(0,0,0,0.28)",
-        }}
-      >
-        {isDesktopCustomAvailable() && !s.viewOnly && (
-          <button className="ghost-btn small" onClick={() => setFmOpen((v) => !v)}>
-            {fmOpen ? "收起文件" : "文件管理"}
-          </button>
+      <div className="custom-tools-wrap">
+        {dockOpen && (
+          <div className="custom-tools-menu" role="menu" aria-label="扩展工具">
+            {isDesktopCustomAvailable() && !s.viewOnly && (
+              <button
+                type="button"
+                className={`custom-tools-item ${fmOpen ? "active" : ""}`}
+                onClick={() => {
+                  setFmOpen((v) => !v);
+                  setDockOpen(false);
+                }}
+              >
+                <span>文件管理</span>
+                <span style={{ opacity: 0.65, fontSize: "0.75rem" }}>双栏续传</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="custom-tools-item"
+              onClick={() => {
+                handleScreenshot();
+                setDockOpen(false);
+              }}
+            >
+              <span>高清截屏</span>
+              <span style={{ opacity: 0.65, fontSize: "0.75rem" }}>PNG</span>
+            </button>
+            <button
+              type="button"
+              className={`custom-tools-item ${recording ? "danger" : ""}`}
+              onClick={() => {
+                handleToggleRecord();
+                setDockOpen(false);
+              }}
+            >
+              <span>{recording ? "● 停止录屏" : "开始录屏"}</span>
+              <span style={{ opacity: 0.65, fontSize: "0.75rem" }}>本地保存</span>
+            </button>
+            {isDesktopCustomAvailable() && (
+              <>
+                <div className="custom-tools-sep" />
+                <button
+                  type="button"
+                  className={`custom-tools-item ${clipPaused ? "active" : ""}`}
+                  onClick={() => void toggleClipboardPause()}
+                >
+                  <span>剪贴板同步</span>
+                  <span style={{ opacity: 0.7, fontSize: "0.75rem" }}>{clipPaused ? "已暂停" : "开启"}</span>
+                </button>
+              </>
+            )}
+            {s.hdrState?.supported && (
+              <button
+                type="button"
+                className={`custom-tools-item ${s.hdrState.active ? "active" : ""}`}
+                onClick={handleToggleHdr}
+              >
+                <span>10-bit HDR10</span>
+                <span style={{ opacity: 0.7, fontSize: "0.75rem" }}>{s.hdrState.active ? "开" : "关"}</span>
+              </button>
+            )}
+            {isDesktopCustomAvailable() && nativeStatus?.supported && (
+              <button
+                type="button"
+                className={`custom-tools-item ${nativeStatus.active && nativeStatus.channel === s.mediaChannel ? "active" : ""}`}
+                onClick={() => void handleToggleNativeRenderer()}
+              >
+                <span>原生 GPU 渲染</span>
+                <span style={{ opacity: 0.7, fontSize: "0.75rem" }}>
+                  {nativeStatus.active && nativeStatus.channel === s.mediaChannel ? "已开启" : "实验"}
+                </span>
+              </button>
+            )}
+          </div>
         )}
-        {isDesktopCustomAvailable() && (
-          <button
-            className={clipPaused ? "primary-btn small" : "ghost-btn small"}
-            onClick={() => void toggleClipboardPause()}
-            title="一键暂停或恢复剪贴板双向同步"
-          >
-            {clipPaused ? "剪贴板已暂停" : "暂停剪贴板"}
-          </button>
-        )}
-        {isDesktopCustomAvailable() && nativeStatus?.supported && (
-          <button
-            className={nativeStatus.active && nativeStatus.channel === s.mediaChannel ? "primary-btn small" : "ghost-btn small"}
-            onClick={() => void handleToggleNativeRenderer()}
-            title={`绕开 WebView 2D Canvas，使用 ${nativeStatus.backend} 直出`}
-          >
-            {nativeStatus.active && nativeStatus.channel === s.mediaChannel
-              ? `原生渲染 (${nativeStatus.framesPresented}f)`
-              : "原生渲染"}
-          </button>
-        )}
-        {s.hdrState?.supported && (
-          <button
-            className={s.hdrState.active ? "primary-btn small" : "ghost-btn small"}
-            onClick={handleToggleHdr}
-            title={s.hdrState.detail || "端到端 10-bit HDR10 (HEVC Main10 BT.2020 PQ)"}
-          >
-            {s.hdrState.active ? "HDR10 开" : "10-bit HDR"}
-          </button>
-        )}
-        <button className="ghost-btn small" onClick={handleScreenshot} title="截取当前远端画面保存为 PNG">
-          截屏
-        </button>
         <button
-          className={recording ? "danger-ghost small" : "ghost-btn small"}
-          onClick={handleToggleRecord}
-          title="录制当前远端画面保存到本地"
+          type="button"
+          className={`custom-tools-trigger ${dockOpen ? "open" : ""} ${recording ? "recording" : ""}`}
+          onClick={() => setDockOpen((v) => !v)}
+          title="文件管理、截屏、录屏、剪贴板与 HDR 工具"
         >
-          {recording ? "● 停止录屏" : "录屏"}
+          <span>{recording ? "● 录屏中" : dockOpen ? "收起" : "工具"}</span>
         </button>
       </div>
 
