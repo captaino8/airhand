@@ -1,12 +1,11 @@
-//! Minimal, strict async HTTP/1.1 JSON server on tokio TcpListener.
+//! Minimal, strict async HTTP/1.1 JSON/HTML server over plain TCP or TLS streams.
 
 use std::collections::HashMap;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
 use serde::Serialize;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_BODY_BYTES: usize = 256 * 1024;
@@ -99,7 +98,7 @@ fn status_reason(code: u16) -> &'static str {
     }
 }
 
-pub async fn read_request(stream: &mut TcpStream) -> Result<HttpRequest> {
+pub async fn read_request<S: AsyncRead + Unpin>(stream: &mut S) -> Result<HttpRequest> {
     let mut buf = Vec::with_capacity(2048);
     let mut tmp = [0u8; 2048];
     let header_end = loop {
@@ -171,7 +170,7 @@ pub async fn read_request(stream: &mut TcpStream) -> Result<HttpRequest> {
     })
 }
 
-pub async fn write_response(stream: &mut TcpStream, resp: &HttpResponse) -> Result<()> {
+pub async fn write_response<S: AsyncWrite + Unpin>(stream: &mut S, resp: &HttpResponse) -> Result<()> {
     let head = format!(
         "HTTP/1.1 {} {}\r\n\
          Content-Type: {}\r\n\

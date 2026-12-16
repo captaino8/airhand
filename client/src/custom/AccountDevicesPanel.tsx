@@ -334,13 +334,13 @@ function AccountDevicesPanelInner() {
       {tab === "account" && !status?.signedIn && (
         <form onSubmit={(e) => void handleAuth(e)} style={{ display: "grid", gap: 10, maxWidth: 480 }}>
           <div className="field">
-            <label className="field-label">账号 Sidecar 地址（默认 `liutian` 4434 端口）</label>
+            <label className="field-label">账号 Sidecar 地址（HTTPS 443）</label>
             <input
               type="text"
               required
               value={serverUrl}
               onChange={(e) => setServerUrl(e.currentTarget.value)}
-              placeholder="http://relay.example.com:4434"
+              placeholder="https://your-server-ip"
             />
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>

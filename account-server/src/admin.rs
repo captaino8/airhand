@@ -65,7 +65,7 @@ pub const ADMIN_HTML: &str = r##"<!doctype html>
       <h2>中继服务器配置（登录账号的客户端自动拉取同步）</h2>
       <div class="row" style="margin-bottom:12px">
         <input id="rName" placeholder="名称（如 liutian 主中继）" style="width:180px">
-        <input id="rServer" placeholder="地址 host:port（如 relay.example.com:4433）" style="flex:1;min-width:220px">
+        <input id="rServer" placeholder="地址 host:port（如 relay.example.com:443）" style="flex:1;min-width:220px">
         <input id="rFp" placeholder="SHA-256 指纹（64 位十六进制，可留空）" style="flex:1;min-width:260px">
         <label class="muted"><input id="rPrimary" type="checkbox" checked> 主中继</label>
         <button onclick="saveRelay()">保存中继</button>

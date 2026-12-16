@@ -14,5 +14,5 @@ ENV ACCOUNT_LISTEN=0.0.0.0:4434 \
     ACCOUNT_DB=/data/account.db \
     RUST_LOG=info
 VOLUME ["/data"]
-EXPOSE 4434/tcp
+EXPOSE 443/tcp 4434/tcp
 ENTRYPOINT ["/usr/local/bin/airhand-account-server"]

@@ -1,34 +1,43 @@
-# 并排部署在 liutian 服务器（relay.example.com）上的独立账号与设备目录 Sidecar
-# 官方 airhand-server（4433/udp）保持原版镜像零改动。
+# 并排部署在自建服务器上的独立账号、设备目录与 /admin 管理后台 Sidecar
+# 与官方 airhand-server（UDP 443 / 4433）完全独立且互不冲突：
+#   • airhand-server  -> UDP 443（或 4433）做 QUIC 远程桌面中转
+#   • account-server  -> TCP 443 做 HTTPS 接口与 /admin 管理后台（复用 Let's Encrypt 证书）
 #
-# 启动命令：
-#   docker compose -f account-server/docker-compose.sidecar.yml up -d --build
+# 启动命令（推荐直接拉取 GitHub Actions 构建的镜像，或在源码目录 --build）：
+#   docker compose -f account-server/docker-compose.sidecar.yml up -d
 # 健康检查：
-#   curl http://127.0.0.1:4434/health
+#   curl https://127.0.0.1/health   （或指定 --resolve / 公网 IP）
 services:
   airhand-account:
+    image: ${ACCOUNT_IMAGE:-ghcr.io/captaino8/airhand-account-server:latest}
     build:
       context: ..
       dockerfile: account-server/Dockerfile
     container_name: airhand-account-server
     restart: unless-stopped
     ports:
-      - "4434:4434/tcp"
+      - "${ACCOUNT_PORT:-443}:443/tcp"
     volumes:
       - ./account-data:/data
+      # 复用宿主机 Let's Encrypt 证书（保留 live/<name> 与 archive/<name> 两级结构以兼容 certbot 相对符号链接）
+      - ${ACME_LIVE_DIR:-/var/lib/airhand-acme/config/live/airhand-web}:/tls/live/airhand-web:ro
+      - ${ACME_ARCHIVE_DIR:-/var/lib/airhand-acme/config/archive/airhand-web}:/tls/archive/airhand-web:ro
     environment:
       RUST_LOG: info
-      ACCOUNT_LISTEN: "0.0.0.0:4434"
+      ACCOUNT_LISTEN: "${ACCOUNT_LISTEN:-0.0.0.0:443}"
       ACCOUNT_DB: "/data/account.db"
-      # 建议设置邀请码防止陌生人注册；注册完你自己的账号后可把 ACCOUNT_ALLOW_REGISTER 设为 false
+      # 原生 HTTPS（留空两个变量即可回退到纯 HTTP 模式）
+      ACCOUNT_TLS_CERT: "${ACCOUNT_TLS_CERT:-/tls/live/airhand-web/fullchain.pem}"
+      ACCOUNT_TLS_KEY: "${ACCOUNT_TLS_KEY:-/tls/live/airhand-web/privkey.pem}"
+      # 建议设置邀请码防止陌生人注册；注册完自己的账号后可把 ACCOUNT_ALLOW_REGISTER 设为 false
       ACCOUNT_INVITE_CODE: "${ACCOUNT_INVITE_CODE:-change-me-before-deploy}"
       ACCOUNT_ALLOW_REGISTER: "${ACCOUNT_ALLOW_REGISTER:-true}"
-      # 内置极简管理后台（浏览器访问 http://<server>:4434/admin，首注册用户或指定用户为管理员）
+      # 内置极简管理后台（浏览器访问 https://<server>/admin，首注册用户或指定用户为管理员）
       ACCOUNT_ADMIN_ENABLED: "${ACCOUNT_ADMIN_ENABLED:-true}"
-      # ACCOUNT_ADMIN_USER: "leo"
+      # ACCOUNT_ADMIN_USER: "admin"
       # 初始下发给客户端的默认中继（后续可在 /admin 页面随时修改，登录客户端自动同步）
-      ACCOUNT_DEFAULT_RELAY: "${ACCOUNT_DEFAULT_RELAY:-relay.example.com:4433}"
-      ACCOUNT_DEFAULT_RELAY_FP: "${ACCOUNT_DEFAULT_RELAY_FP:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}"
+      ACCOUNT_DEFAULT_RELAY: "${ACCOUNT_DEFAULT_RELAY:-}"
+      ACCOUNT_DEFAULT_RELAY_FP: "${ACCOUNT_DEFAULT_RELAY_FP:-}"
       # 不填时自动在 /data/jwt.secret 生成并持久化 32 字节随机密钥
       # ACCOUNT_JWT_SECRET: ""
     logging:

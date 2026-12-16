@@ -9,16 +9,62 @@ mod auth;
 mod db;
 mod http;
 
-use std::path::PathBuf;
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result, bail};
+use rustls::ServerConfig;
+use rustls_pki_types::pem::PemObject;
+use rustls_pki_types::{CertificateDer, PrivateKeyDer};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
+use tokio_rustls::TlsAcceptor;
 use tracing::{info, warn};
 
 use api::AppState;
 use auth::load_or_create_secret;
 use db::Db;
+
+const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn env_non_empty(name: &str) -> Option<String> {
+    std::env::var(name)
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+}
+
+fn load_tls_acceptor(cert_path: Option<&Path>, key_path: Option<&Path>) -> Result<Option<TlsAcceptor>> {
+    let (cert_path, key_path) = match (cert_path, key_path) {
+        (Some(c), Some(k)) => (c, k),
+        (None, None) => return Ok(None),
+        _ => bail!("set both ACCOUNT_TLS_CERT and ACCOUNT_TLS_KEY, or neither"),
+    };
+
+    let certs: Vec<CertificateDer<'static>> = CertificateDer::pem_file_iter(cert_path)
+        .with_context(|| format!("failed to open TLS certificate {}", cert_path.display()))?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .with_context(|| format!("failed to parse TLS certificate {}", cert_path.display()))?;
+    if certs.is_empty() {
+        bail!("no PEM certificates found in {}", cert_path.display());
+    }
+    let key = PrivateKeyDer::from_pem_file(key_path)
+        .with_context(|| format!("failed to load TLS private key {}", key_path.display()))?;
+
+    #[allow(deprecated)]
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut cfg = ServerConfig::builder_with_provider(provider)
+    .with_safe_default_protocol_versions()
+    .context("failed to configure TLS protocol versions")?
+    .with_no_client_auth()
+    .with_single_cert(certs, key)
+    .context("TLS certificate and private key do not match")?;
+    cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+
+    Ok(Some(TlsAcceptor::from(Arc::new(cfg))))
+}
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -29,24 +75,27 @@ async fn main() -> Result<()> {
         )
         .init();
 
-    let listen = std::env::var("ACCOUNT_LISTEN").unwrap_or_else(|_| "0.0.0.0:4434".into());
+    let tls_cert = env_non_empty("ACCOUNT_TLS_CERT").map(PathBuf::from);
+    let tls_key = env_non_empty("ACCOUNT_TLS_KEY").map(PathBuf::from);
+    let tls = load_tls_acceptor(tls_cert.as_deref(), tls_key.as_deref())?;
+
+    let default_listen = if tls.is_some() {
+        "0.0.0.0:443"
+    } else {
+        "0.0.0.0:4434"
+    };
+    let listen = env_non_empty("ACCOUNT_LISTEN").unwrap_or_else(|| default_listen.into());
     let db_path = PathBuf::from(
-        std::env::var("ACCOUNT_DB").unwrap_or_else(|_| "/data/account.db".into()),
+        env_non_empty("ACCOUNT_DB").unwrap_or_else(|| "/data/account.db".into()),
     );
-    let invite_code = std::env::var("ACCOUNT_INVITE_CODE")
-        .ok()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty());
+    let invite_code = env_non_empty("ACCOUNT_INVITE_CODE");
     let allow_register = std::env::var("ACCOUNT_ALLOW_REGISTER")
         .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no"))
         .unwrap_or(true);
     let admin_enabled = std::env::var("ACCOUNT_ADMIN_ENABLED")
         .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no"))
         .unwrap_or(true);
-    let admin_user = std::env::var("ACCOUNT_ADMIN_USER")
-        .ok()
-        .map(|s| s.trim().to_owned())
-        .filter(|s| !s.is_empty());
+    let admin_user = env_non_empty("ACCOUNT_ADMIN_USER");
     let default_relay = std::env::var("ACCOUNT_DEFAULT_RELAY").unwrap_or_default();
     let default_relay_fp = std::env::var("ACCOUNT_DEFAULT_RELAY_FP").unwrap_or_default();
     let env_secret = std::env::var("ACCOUNT_JWT_SECRET").ok();
@@ -67,20 +116,44 @@ async fn main() -> Result<()> {
     let listener = TcpListener::bind(&listen).await?;
     info!(
         listen = %listener.local_addr()?,
+        tls = tls.is_some(),
         db = %db_path.display(),
         invite_required = state.invite_code.is_some(),
         allow_register = state.allow_register,
         "airhand-account-server listening"
     );
 
-    serve(listener, state).await
+    serve(listener, state, tls).await
 }
 
-async fn serve(listener: TcpListener, state: Arc<AppState>) -> Result<()> {
+async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin>(
+    mut stream: S,
+    peer: SocketAddr,
+    state: Arc<AppState>,
+) {
+    match http::read_request(&mut stream).await {
+        Ok(req) => {
+            let resp = api::handle(&state, &req);
+            if let Err(e) = http::write_response(&mut stream, &resp).await {
+                warn!(%peer, "write response failed: {e}");
+            }
+        }
+        Err(e) => {
+            let _ = http::write_response(
+                &mut stream,
+                &http::HttpResponse::error(400, e.to_string()),
+            )
+            .await;
+        }
+    }
+    let _ = stream.shutdown().await;
+}
+
+async fn serve(listener: TcpListener, state: Arc<AppState>, tls: Option<TlsAcceptor>) -> Result<()> {
     loop {
         tokio::select! {
             res = listener.accept() => {
-                let (mut stream, peer) = match res {
+                let (stream, peer) = match res {
                     Ok(v) => v,
                     Err(e) => {
                         warn!("accept error: {e}");
@@ -88,18 +161,18 @@ async fn serve(listener: TcpListener, state: Arc<AppState>) -> Result<()> {
                     }
                 };
                 let state = state.clone();
+                let tls = tls.clone();
                 tokio::spawn(async move {
                     let _ = stream.set_nodelay(true);
-                    match http::read_request(&mut stream).await {
-                        Ok(req) => {
-                            let resp = api::handle(&state, &req);
-                            if let Err(e) = http::write_response(&mut stream, &resp).await {
-                                warn!(%peer, "write response failed: {e}");
+                    match tls {
+                        Some(acceptor) => {
+                            match tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
+                                Ok(Ok(tls_stream)) => handle_connection(tls_stream, peer, state).await,
+                                Ok(Err(e)) => warn!(%peer, "TLS handshake failed: {e}"),
+                                Err(_) => warn!(%peer, "TLS handshake timed out"),
                             }
                         }
-                        Err(e) => {
-                            let _ = http::write_response(&mut stream, &http::HttpResponse::error(400, e.to_string())).await;
-                        }
+                        None => handle_connection(stream, peer, state).await,
                     }
                 });
             }
@@ -188,7 +261,7 @@ mod tests {
                 Some(&token),
                 Some(json!({
                     "hostKey": key_a,
-                    "relayServer": "relay.example.com:4433",
+                    "relayServer": "relay.example.com:443",
                     "controlCode": "106925",
                     "name": "leo's Mac Mini",
                     "os": "macOS 27.2.1",
@@ -212,7 +285,7 @@ mod tests {
                 Some(&token),
                 Some(json!({
                     "hostKey": key_b,
-                    "relayServer": "relay.example.com:4433",
+                    "relayServer": "relay.example.com:443",
                     "controlCode": "204888",
                     "name": "Office-PC",
                     "os": "Windows 11",
@@ -262,7 +335,7 @@ mod tests {
                 Some(&token),
                 Some(json!({
                     "hostKey": key_a,
-                    "relayServer": "relay.example.com:4433",
+                    "relayServer": "relay.example.com:443",
                     "controlCode": "106925",
                     "name": "leo's Mac Mini",
                     "locked": false
@@ -286,7 +359,7 @@ mod tests {
                 Some(&token),
                 Some(json!({
                     "hostKey": key_b,
-                    "relayServer": "relay.example.com:4433",
+                    "relayServer": "relay.example.com:443",
                     "controlCode": "204888",
                     "name": "Office-PC"
                 })),
@@ -310,7 +383,7 @@ mod tests {
                 "/api/v1/guest-codes",
                 Some(&token),
                 Some(json!({
-                    "relayServer": "relay.example.com:4433",
+                    "relayServer": "relay.example.com:443",
                     "controlCode": "106925",
                     "hostKey": key_a,
                     "pairingCode": "987654",
@@ -366,8 +439,8 @@ mod tests {
                 "/api/v1/admin/relays",
                 Some(&token),
                 Some(json!({
-                    "name": "liutian 主中继",
-                    "server": "relay.example.com:4433",
+                    "name": "主中继",
+                    "server": "relay.example.com:443",
                     "fingerprint": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
                     "isPrimary": true
                 })),
@@ -379,7 +452,7 @@ mod tests {
         assert_eq!(cfg.status, 200);
         let relays = json_body(&cfg)["relays"].as_array().unwrap().clone();
         assert_eq!(relays.len(), 1);
-        assert_eq!(relays[0]["server"], "relay.example.com:4433");
+        assert_eq!(relays[0]["server"], "relay.example.com:443");
         assert_eq!(relays[0]["isPrimary"], true);
 
         // Overview returns audit trail and active sessions.
@@ -387,5 +460,32 @@ mod tests {
         assert_eq!(ov.status, 200);
         assert!(!json_body(&ov)["audit"].as_array().unwrap().is_empty());
         assert_eq!(json_body(&ov)["sessions"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn tls_config_requires_both_cert_and_key() {
+        assert!(load_tls_acceptor(None, None).unwrap().is_none());
+        assert!(load_tls_acceptor(Some(Path::new("/nonexistent/fullchain.pem")), None).is_err());
+        assert!(load_tls_acceptor(None, Some(Path::new("/nonexistent/privkey.pem"))).is_err());
+    }
+
+    #[tokio::test]
+    async fn generic_http_roundtrip_over_duplex_stream() {
+        let (mut client, mut server) = tokio::io::duplex(4096);
+        let req_bytes = b"GET /health HTTP/1.1\r\nHost: localhost\r\n\r\n";
+        let state = test_state(None);
+        let srv = tokio::spawn(async move {
+            let req = http::read_request(&mut server).await.unwrap();
+            let resp = api::handle(&state, &req);
+            http::write_response(&mut server, &resp).await.unwrap();
+            server.shutdown().await.unwrap();
+        });
+        client.write_all(req_bytes).await.unwrap();
+        let mut out = Vec::new();
+        tokio::io::AsyncReadExt::read_to_end(&mut client, &mut out).await.unwrap();
+        srv.await.unwrap();
+        let text = String::from_utf8_lossy(&out);
+        assert!(text.starts_with("HTTP/1.1 200 OK\r\n"));
+        assert!(text.contains("\"status\":\"ok\""));
     }
 }
