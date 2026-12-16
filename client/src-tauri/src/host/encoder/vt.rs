@@ -168,9 +168,10 @@ impl VtEncoder {
                 &[&nv12, &width, &height, &iosurface],
             ))
         };
-        // 低延迟码率控制（为视频会议设计：没有缓冲、码率更平稳）。不支持的格式退回普通的实时模式
+        // 低延迟码率控制（为视频会议设计）：仅在低中码率 H.264 时启用；
+        // 高码率桌面（≥ 20 Mbps）关闭激进会议码控以保留文字细节，仍保持 RealTime + 无 B 帧低延迟。
         let mut session = None;
-        let mut low_latency = codec == Codec::H264;
+        let mut low_latency = codec == Codec::H264 && kbps < 20_000;
         for attempt in [low_latency, false] {
             let spec = hardware_spec(attempt);
             let mut ptr: *mut VTCompressionSession = std::ptr::null_mut();
@@ -374,8 +375,8 @@ impl VideoEncoder for VtEncoder {
         }
         self.kbps = kbps;
         let bps = kbps.saturating_mul(1000).min(i32::MAX as u32) as i32;
-        // 平均码率 + 上限：每秒最多比平均高 50%，场景切换时也不会一下子塞满网络
-        let bytes = CFNumber::new_i64(bps as i64 * 3 / 2 / 8);
+        // 平均码率 + 上限：允许 2× 瞬时突发，4K/5K 切窗与文字残差补帧更快达到锐利
+        let bytes = CFNumber::new_i64(bps as i64 * 2 / 8);
         let secs = CFNumber::new_f64(1.0);
         let limits =
             objc2_core_foundation::CFArray::<CFNumber>::from_retained_objects(&[bytes, secs]);

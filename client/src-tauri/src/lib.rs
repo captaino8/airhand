@@ -25,6 +25,7 @@ mod clipboard;
 mod clipfiles;
 mod config;
 mod console;
+mod custom;
 mod devices;
 #[cfg(test)]
 mod e2e;
@@ -1029,6 +1030,12 @@ fn clipboard_text() -> Result<String, Problem> {
     clipboard::get_text().map_err(|_| Problem::NoClipboardText)
 }
 
+/// macOS 原生系统快捷键捕获（CGEventTap，见 `custom::mac_shortcuts`）
+#[tauri::command]
+fn set_mac_shortcut_capture(app: AppHandle, enabled: bool) -> Result<bool, Problem> {
+    custom::mac_shortcuts::set_capture(&app, enabled).map_err(Problem::failed)
+}
+
 /// 控制台窗口进入 / 退出全屏（各系统要额外处理的地方见 [`fullscreen`]）
 #[tauri::command]
 fn set_fullscreen(window: tauri::WebviewWindow, on: bool) -> Result<(), Problem> {
@@ -1244,6 +1251,7 @@ pub fn run() {
             app_action,
             clipboard_text,
             set_fullscreen,
+            set_mac_shortcut_capture,
             window_fullscreen,
             warp_pointer,
             popout_set_fullscreen,
@@ -1397,6 +1405,7 @@ pub fn run() {
         RunEvent::Reopen { .. } => open_console(app),
         RunEvent::Exit => {
             EXITING.store(true, Ordering::Release);
+            custom::mac_shortcuts::stop();
             let state = app.state::<AppState>();
             {
                 let mut sv = state.services.lock().unwrap();

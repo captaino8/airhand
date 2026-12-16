@@ -1,7 +1,7 @@
 import type { Codec, QualitySettings } from "./api";
 import { t } from "./i18n";
 
-export type PresetId = "saver" | "balanced" | "smooth" | "hd" | "native";
+export type PresetId = "saver" | "text" | "balanced" | "smooth" | "hd" | "native";
 
 export interface Preset {
   id: PresetId;
@@ -11,6 +11,7 @@ export interface Preset {
 /** 预设：从省流到原画。码率是上限，画面静止时几乎不占带宽。名称与说明见 i18n.ts 的 preset.* */
 export const PRESETS: Preset[] = [
   { id: "saver", settings: { fps: 24, bitrateKbps: 1200, maxShort: 720, adaptive: true } },
+  { id: "text", settings: { fps: 15, bitrateKbps: 2000, maxShort: 0, adaptive: true } },
   { id: "balanced", settings: { fps: 30, bitrateKbps: 4000, maxShort: 1080, adaptive: true } },
   { id: "smooth", settings: { fps: 60, bitrateKbps: 8000, maxShort: 1080, adaptive: true } },
   { id: "hd", settings: { fps: 60, bitrateKbps: 16000, maxShort: 1440, adaptive: true } },

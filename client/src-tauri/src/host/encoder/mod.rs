@@ -37,9 +37,12 @@ use tracing::warn;
 
 use super::capture::{Frame, GpuFrame};
 
-/// 硬件编码器普遍支持的最大分辨率（同时也是 OpenH264 Level 5.2 的上限）
-const MAX_LONG: u32 = 3840;
-const MAX_SHORT: u32 = 2160;
+/// 硬件编码器支持的分辨率上限（覆盖 5K Studio Display 与 MacBook Pro 16" Retina）
+const MAX_LONG: u32 = 5120;
+const MAX_SHORT: u32 = 2880;
+/// OpenH264 Level 5.2 软件编码兜底上限
+const SOFT_MAX_LONG: u32 = 3840;
+const SOFT_MAX_SHORT: u32 = 2160;
 
 /// 缩放时每条至少这么多行：太小的画面分条不划算
 const MIN_STRIPE_ROWS: u32 = 128;
@@ -159,8 +162,14 @@ fn crop_only((src_w, src_h): (u32, u32), (w, h): (u32, u32)) -> bool {
     src_w >= w && src_h >= h && src_w - w <= 1 && src_h - h <= 1
 }
 
-/// 根据短边上限计算输出分辨率（偶数、不超过编码器上限）。`max_short = 0` 表示不限制。
-pub fn target_size(src_w: u32, src_h: u32, max_short: u16) -> (u32, u32) {
+/// 根据短边上限与最大宽高计算输出分辨率（偶数）。`max_short = 0` 表示不限制。
+fn target_size_capped(
+    src_w: u32,
+    src_h: u32,
+    max_short: u16,
+    cap_long: u32,
+    cap_short: u32,
+) -> (u32, u32) {
     let (mut w, mut h) = (src_w as f64, src_h as f64);
     let short = w.min(h);
     if max_short > 0 && short > max_short as f64 {
@@ -169,15 +178,20 @@ pub fn target_size(src_w: u32, src_h: u32, max_short: u16) -> (u32, u32) {
         h *= f;
     }
     let (max_w, max_h) = if w >= h {
-        (MAX_LONG, MAX_SHORT)
+        (cap_long, cap_short)
     } else {
-        (MAX_SHORT, MAX_LONG)
+        (cap_short, cap_long)
     };
     let f = (max_w as f64 / w).min(max_h as f64 / h).min(1.0);
     w *= f;
     h *= f;
     let even = |v: f64| ((v.round() as u32) & !1).max(64);
     (even(w), even(h))
+}
+
+/// 根据短边上限计算输出分辨率（偶数、不超过编码器上限）。`max_short = 0` 表示不限制。
+pub fn target_size(src_w: u32, src_h: u32, max_short: u16) -> (u32, u32) {
+    target_size_capped(src_w, src_h, max_short, MAX_LONG, MAX_SHORT)
 }
 
 /// 被控端支持的编码格式（H.264 永远可用，其余取决于是否有硬件编码器）。
@@ -343,7 +357,9 @@ impl Encoder {
         let inner = match inner {
             Some(e) => e,
             None => {
-                Box::new(software::OpenH264Encoder::new(w, h, s.fps, kbps).context("OpenH264")?)
+                let (sw, sh) =
+                    target_size_capped(src_w, src_h, s.max_short, SOFT_MAX_LONG, SOFT_MAX_SHORT);
+                Box::new(software::OpenH264Encoder::new(sw, sh, s.fps, kbps).context("OpenH264")?)
             }
         };
         let gpu = gpu.is_some() && inner.takes_gpu();
@@ -464,7 +480,9 @@ mod tests {
     fn sizes() {
         assert_eq!(target_size(1920, 1080, 0), (1920, 1080));
         assert_eq!(target_size(1921, 1081, 0), (1920, 1080));
-        assert_eq!(target_size(5120, 2880, 0), (3840, 2160));
+        assert_eq!(target_size(5120, 2880, 0), (5120, 2880));
+        assert_eq!(target_size(6016, 3384, 0), (5120, 2880));
+        assert_eq!(target_size(3456, 2234, 0), (3456, 2234));
         assert_eq!(target_size(1440, 2560, 0), (1440, 2560));
         assert_eq!(target_size(3840, 2160, 1080), (1920, 1080));
         assert_eq!(target_size(2560, 1600, 1080), (1728, 1080));

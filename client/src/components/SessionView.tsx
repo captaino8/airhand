@@ -50,6 +50,8 @@ import { Popover } from "./Popover";
 import { RouteIndicator } from "./Route";
 import { SessionOverlay } from "./SessionOverlay";
 import { ShortcutPicker, SystemShortcuts } from "./SystemShortcuts";
+import { canSwapCtrlCommand } from "../custom/key-map";
+import { OS } from "../lib/platform";
 import { FullscreenControls, SessionToolbar } from "./SessionToolbar";
 import { QualityPanel, fmtKbps } from "./QualityPanel";
 import { VirtualDisplayPanel, useVirtualDisplayFollow } from "./VirtualDisplayPanel";
@@ -493,7 +495,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
                       </button>
                     ))}
                 <ShortcutPicker s={s} />
-                {s.hostPlatform === "mac" && (
+                {canSwapCtrlCommand(OS, s.hostPlatform) && (
                   <>
                     <div className="dd-sep" />
                     <label className="dd-item toggle">

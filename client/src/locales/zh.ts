@@ -350,6 +350,8 @@ export default {
   // 画质预设
   "preset.saver": "省流",
   "preset.saver.desc": "720p · 24fps · 1.2 Mbps，适合移动网络",
+  "preset.text": "弱网文字",
+  "preset.text.desc": "原始分辨率 · 15fps · 2 Mbps，弱网优先保文字清晰",
   "preset.balanced": "均衡",
   "preset.balanced.desc": "1080p · 30fps · 4 Mbps，办公首选",
   "preset.smooth": "流畅",
@@ -448,7 +450,9 @@ export default {
   "shortcuts.fullscreen": "仅全屏时",
   "shortcuts.focus": "画面有焦点时（含窗口模式）",
   "shortcuts.hint": "窗口模式下，点击画面接管 Win、Alt+Tab 等快捷键，长按 Esc 放开。仅对本次连接生效。",
+  "shortcuts.hintMac": "点击画面即可原生接管 ⌘+Tab、⌘+Space、⌘+Q、Ctrl+←/→ 等系统快捷键（需辅助功能权限），按 Ctrl+Option+Esc 立即释放。",
   "shortcuts.locked": "长按 Esc 放开",
+  "shortcuts.lockedMac": "Ctrl+Option+Esc 释放",
   "shortcuts.failed": "无法接管系统快捷键",
   "session.swapCtrlCommand": "互换 Ctrl 和 ⌘ Command",
   "session.clipboard": "剪贴板",

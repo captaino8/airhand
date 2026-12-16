@@ -33,6 +33,7 @@ import {
   type MouseMode,
   type Problem,
   type QualitySettings,
+  type MacForwardedKey,
   type ResumeToken,
   type RouteStats,
   type SavedDevice,
@@ -71,6 +72,8 @@ import { renderPlan, type Area, type EnhanceLevel } from "./enhance";
 import { hitTest, layoutTiles, placeDisplays, type Rect } from "./screens";
 import { Popout } from "./popout";
 import { ViewScroll } from "./scroll-style";
+import { OS } from "./platform";
+import { canSwapCtrlCommand } from "../custom/key-map";
 
 /** waiting = 对方掉线了，等它重新上线（服务器会通知，见 hostOnline） */
 export type SessionState = "connecting" | "live" | "reconnecting" | "waiting" | "closed";
@@ -447,7 +450,7 @@ export class RemoteSession implements GamepadTarget {
       this.applyCursor();
       this.emit();
     };
-    input.shouldSwapCtrlCommand = () => this.hostPlatform === "mac" && this.swapCtrlCommand;
+    input.shouldSwapCtrlCommand = () => canSwapCtrlCommand(OS, this.hostPlatform) && this.swapCtrlCommand;
     // 让对方"释放所有按键"时它也把手柄放回了原位：之后重新发一遍手柄现在的样子（按着不动的也得告诉它）
     input.onReleaseAll = () => {
       if (this.gamepadClaimed) gamepads.resync(this);
@@ -2042,10 +2045,19 @@ export class RemoteSession implements GamepadTarget {
   }
 
   setSwapCtrlCommand(enabled: boolean) {
-    if (this.hostPlatform !== "mac" || this.swapCtrlCommand === enabled) return;
+    if (!canSwapCtrlCommand(OS, this.hostPlatform) || this.swapCtrlCommand === enabled) return;
     this.swapCtrlCommand = enabled;
     this.onInputSettingsChange?.(this);
     this.emit();
+  }
+
+  /** 将 macOS 原生 CGEventTap 拦截到的系统快捷键直接注入当前活跃输入通道 */
+  injectNativeKey(ev: MacForwardedKey, screen?: HTMLElement) {
+    if (!this.canCaptureKeyboard) return;
+    const target = screen
+      ? this.inputs.find((inp) => (inp as unknown as { canvas?: HTMLElement }).canvas === screen) ?? this.input
+      : this.input;
+    target.injectNativeKey(ev.code, ev.down, ev);
   }
 
   setShortcutMode(mode: ShortcutMode) {

@@ -30,10 +30,11 @@ export function codecString(codec: Codec, keyframe: Uint8Array): string {
   }
 }
 
-const PROBE: Record<Codec, string> = {
-  h264: "avc1.640033",
-  h265: "hvc1.1.6.L153.B0",
-  av1: "av01.0.13M.08",
+const PROBE_CANDIDATES: Record<Codec, readonly string[]> = {
+  h264: ["avc1.640033", "avc1.64002a"],
+  // macOS WKWebView 在部分系统版本下对 L153（Level 5.1）探测过严，按降序尝试多个标准 HEVC Main 字符串
+  h265: ["hvc1.1.6.L153.B0", "hvc1.1.6.L150.B0", "hvc1.1.6.L123.B0", "hvc1.1.6.L120.90"],
+  av1: ["av01.0.13M.08", "av01.0.08M.08"],
 };
 
 // ───────────────────── Annex-B → AVC（长度前缀）─────────────────────
@@ -138,17 +139,22 @@ export function supportedDecoders(): Promise<Codec[]> {
   probeCache ??= (async () => {
     const out: Codec[] = [];
     for (const c of ["h264", "h265", "av1"] as Codec[]) {
-      try {
-        const r = await VideoDecoder.isConfigSupported({
-          codec: PROBE[c],
-          codedWidth: 1920,
-          codedHeight: 1080,
-          hardwareAcceleration: c === "h264" ? "no-preference" : "prefer-hardware",
-          optimizeForLatency: true,
-        });
-        if (r.supported) out.push(c);
-      } catch {
-        /* 不支持 */
+      for (const candidate of PROBE_CANDIDATES[c]) {
+        try {
+          const r = await VideoDecoder.isConfigSupported({
+            codec: candidate,
+            codedWidth: 1920,
+            codedHeight: 1080,
+            hardwareAcceleration: c === "h264" ? "no-preference" : "prefer-hardware",
+            optimizeForLatency: true,
+          });
+          if (r.supported) {
+            out.push(c);
+            break;
+          }
+        } catch {
+          /* 不支持当前 candidate，继续尝试下一级 */
+        }
       }
     }
     if (!out.includes("h264")) out.unshift("h264");

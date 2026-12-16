@@ -10,6 +10,7 @@ import type {
   Backend,
   HostState,
   LocalHost,
+  MacForwardedKey,
   PopoutFrames,
   SavedDevice,
   ServerConfig,
@@ -157,6 +158,18 @@ class DesktopConsole extends ConsoleLink implements Backend {
         if (!(await invoke<boolean>("window_fullscreen"))) cb();
       }),
     );
+  }
+
+  setMacShortcutCapture(enabled: boolean) {
+    return invoke<boolean>("set_mac_shortcut_capture", { enabled });
+  }
+
+  onMacShortcutKey(cb: (ev: MacForwardedKey) => void) {
+    return unlistenLater(listen<MacForwardedKey>("mac-shortcut-key", (e) => cb(e.payload)));
+  }
+
+  onMacShortcutReleased(cb: () => void) {
+    return unlistenLater(listen<void>("mac-shortcut-released", () => cb()));
   }
 }
 

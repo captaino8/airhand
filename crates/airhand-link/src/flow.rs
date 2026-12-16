@@ -599,9 +599,10 @@ impl Rate {
             self.raised = Some(now);
             if s.used.is_some_and(|u| u >= self.estimate * 0.5) && !self.lossy(now) {
                 let near = self.capacity.is_some_and(|c| self.estimate >= c * 0.9);
-                let per_sec = if near { 0.04 } else { 0.15 };
+                // 相比默认 4%/15%，在通畅期适当加快爬坡，缩短 Wi-Fi 偶发抖动后的发糊恢复时间
+                let per_sec = if near { 0.10 } else { 0.25 };
                 self.estimate =
-                    (self.estimate * (1.0 + per_sec * dt) + 100.0 * dt).min(self.target as f64);
+                    (self.estimate * (1.0 + per_sec * dt) + 200.0 * dt).min(self.target as f64);
                 // 超过上次拥塞时的带宽不少了：网络变好了
                 if self.capacity.is_some_and(|c| self.estimate > c * 1.2) {
                     self.capacity = None;

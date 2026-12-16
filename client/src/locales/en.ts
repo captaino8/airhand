@@ -341,6 +341,8 @@ const en: Record<MsgKey, Msg> = {
 
   "preset.saver": "Data saver",
   "preset.saver.desc": "720p · 24fps · 1.2 Mbps, for mobile networks",
+  "preset.text": "Crisp text",
+  "preset.text.desc": "Native resolution · 15fps · 2 Mbps, sharp text on weak links",
   "preset.balanced": "Balanced",
   "preset.balanced.desc": "1080p · 30fps · 4 Mbps, best for office work",
   "preset.smooth": "Smooth",
@@ -436,7 +438,9 @@ const en: Record<MsgKey, Msg> = {
   "shortcuts.fullscreen": "Only in fullscreen",
   "shortcuts.focus": "When the remote screen has focus",
   "shortcuts.hint": "In a window, click the picture to capture Win, Alt+Tab and other shortcuts. Hold Esc to release. Applies to this connection only.",
+  "shortcuts.hintMac": "Click the picture to capture ⌘+Tab, ⌘+Space, ⌘+Q, Ctrl+←/→ and other macOS shortcuts (requires Accessibility permission). Press Ctrl+Option+Esc to release.",
   "shortcuts.locked": "Hold Esc to release",
+  "shortcuts.lockedMac": "Ctrl+Option+Esc to release",
   "shortcuts.failed": "Can't capture system shortcuts",
   "session.swapCtrlCommand": "Swap Ctrl and ⌘ Command",
   "session.clipboard": "Clipboard",

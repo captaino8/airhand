@@ -6,7 +6,9 @@ test("targetSize 与被控端 encoder::target_size 一致", () => {
   // 与 client/src-tauri/src/host/encoder/mod.rs 的 sizes 测试相同
   assert.deepEqual(targetSize(1920, 1080, 0), [1920, 1080]);
   assert.deepEqual(targetSize(1921, 1081, 0), [1920, 1080]);
-  assert.deepEqual(targetSize(5120, 2880, 0), [3840, 2160]);
+  assert.deepEqual(targetSize(5120, 2880, 0), [5120, 2880]);
+  assert.deepEqual(targetSize(6016, 3384, 0), [5120, 2880]);
+  assert.deepEqual(targetSize(3456, 2234, 0), [3456, 2234]);
   assert.deepEqual(targetSize(1440, 2560, 0), [1440, 2560]);
   assert.deepEqual(targetSize(3840, 2160, 1080), [1920, 1080]);
   assert.deepEqual(targetSize(2560, 1600, 1080), [1728, 1080]);
@@ -32,7 +34,7 @@ test("按显示区域请求的分辨率：编出来的画面不超出显示区�
         // 4K 上限之外，至少有一边贴满：短边向下取整最多少 1 个像素（长边少宽高比那么多），
         // 再加上四舍五入和偶数取整
         const slack = Math.ceil(Math.max(w, h) / Math.min(w, h)) + 2;
-        if (fw < 3840 && fh < 3840) assert.ok(vw - fw <= slack || vh - fh <= slack, where);
+        if (fw < 5120 && fh < 5120) assert.ok(vw - fw <= slack || vh - fh <= slack, where);
         assert.equal(fitSize(fw, fh, vw, vh).exact, true, where);
       }
     }

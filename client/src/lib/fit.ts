@@ -14,9 +14,9 @@ export const MIN_VIEW_SHORT = 360;
 /** 画面比显示区域小、但放大比例不到这个值时按 1:1 显示（留一点黑边），不做接近 1 的放大 */
 export const SNAP = 1.04;
 
-// 与被控端 encoder::target_size 相同：硬件编码器普遍支持的最大分辨率
-const MAX_LONG = 3840;
-const MAX_SHORT = 2160;
+// 与被控端 encoder::target_size 相同：支持 5K / Retina 硬件编码上限
+const MAX_LONG = 5120;
+const MAX_SHORT = 2880;
 
 /** 被控端（桌面）按短边上限 `maxShort`（0 = 不限）编出来的尺寸，与 encoder::target_size 一致 */
 export function targetSize(w: number, h: number, maxShort: number): [number, number] {

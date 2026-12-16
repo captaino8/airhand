@@ -283,6 +283,34 @@ export class RemoteInput {
     this.onReleaseAll?.();
   }
   focus() { this.canvas.focus({ preventScroll: true }); }
+
+  /**
+   * 注入由 macOS 原生 CGEventTap 拦截转发来的系统组合键（如 ⌘+Tab / ⌘+Space / Ctrl+←）。
+   * 若远端缺失修饰键状态，按下时先补齐修饰键再发主键，确保远端完整收到组合键。
+   */
+  injectNativeKey(code: string, down: boolean, mods?: { shift?: boolean; ctrl?: boolean; alt?: boolean; meta?: boolean }) {
+    if (!this._interactive || !this.connected()) return;
+    if (!this.pressed.size) this.swapForChord = this.shouldSwapCtrlCommand?.() ?? false;
+    const events: InputEvent[] = [];
+    if (down && mods) {
+      const need: [boolean | undefined, string, string][] = [
+        [mods.meta, "MetaLeft", "MetaRight"],
+        [mods.ctrl, "ControlLeft", "ControlRight"],
+        [mods.alt, "AltLeft", "AltRight"],
+        [mods.shift, "ShiftLeft", "ShiftRight"],
+      ];
+      for (const [held, left, right] of need) {
+        if (held && !this.pressed.has(left) && !this.pressed.has(right)) {
+          this.pressed.add(left);
+          events.push({ type: "key", code: this.outgoingCode(left), down: true });
+        }
+      }
+    }
+    if (down) this.pressed.add(code);
+    else this.pressed.delete(code);
+    events.push({ type: "key", code: this.outgoingCode(code), down });
+    this.enqueue(events, true);
+  }
   /**
    * 画面在指针下面移动了（原始大小时的滚屏方式，见 scroll-style.ts）：指着的地方变了，按指针现在的位置再发一次。
    * `at`：指针现在在哪（被推回去了），不给就是没动

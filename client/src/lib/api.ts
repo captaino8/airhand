@@ -762,6 +762,10 @@ export interface Backend {
   setWindowFullscreen(on: boolean): Promise<void>;
   /** 窗口退出了全屏（例如按了系统快捷键） */
   onWindowFullscreenExit(cb: () => void): () => void;
+  /** macOS 桌面版原生 CGEventTap 系统快捷键捕获（见 src-tauri/src/custom/mac_shortcuts.rs） */
+  setMacShortcutCapture?(enabled: boolean): Promise<boolean>;
+  onMacShortcutKey?(cb: (ev: MacForwardedKey) => void): () => void;
+  onMacShortcutReleased?(cb: () => void): () => void;
   /**
    * 把系统指针移到主窗口网页里的 (x, y)（CSS 像素），见 scroll-style.ts 的边缘模式。只有桌面版（网页不能移动系统指针）；
    * 系统不让移（Linux 的 Wayland）时 reject
@@ -803,6 +807,16 @@ export interface Backend {
   readonly serverSettings?: ServerSettings;
   /** 本机的被控端（只有桌面版；网页版的控制端不能被控制） */
   readonly host?: LocalHost;
+}
+
+/** macOS 原生 CGEventTap 拦截并转发的系统快捷键事件 */
+export interface MacForwardedKey {
+  code: string;
+  down: boolean;
+  shift: boolean;
+  ctrl: boolean;
+  alt: boolean;
+  meta: boolean;
 }
 
 /** 无边框窗口的操作。拖动和双击最大化由 Tauri 按 data-tauri-drag-region 处理 */

@@ -222,21 +222,33 @@ struct Shape {
 }
 
 impl Default for Shape {
-    /// 没见过本机的显示器（例如合着盖子启动、没接显示器的 Mac mini）：24 英寸的 1080p
+    /// 没见过本机的显示器（例如合着盖子启动、没接显示器的 Mac mini）：24 英寸 2× HiDPI（逻辑 1920×1080 → 像素 3840×2160）
     fn default() -> Self {
         Self {
             width: 1920,
             height: 1080,
-            hidpi: false,
+            hidpi: true,
             mm: (527.0, 296.0),
         }
     }
 }
 
 impl Shape {
-    /// 扩展屏传来的是像素而不是 Retina 点数，竖屏和奇数尺寸也不取整。
+    /// 扩展屏传来的是像素：高分桌面（长边 ≥ 2400、短边 ≥ 1400 且为偶数）按 2× HiDPI 创建，保证 macOS 字体锐利且字号正常；
+    /// 竖屏手机或较小/奇数尺寸按原像素 1× 创建，不取整丢像素。
     fn extension(size: airhand_proto::handshake::ExtensionResolution) -> Self {
         let per_mm = 110.0 / 25.4;
+        let long = size.width.max(size.height);
+        let short = size.width.min(size.height);
+        if long >= 2400 && short >= 1400 && size.width % 2 == 0 && size.height % 2 == 0 {
+            let (lw, lh) = (size.width / 2, size.height / 2);
+            return Self {
+                width: lw,
+                height: lh,
+                hidpi: true,
+                mm: (lw as f64 / per_mm, lh as f64 / per_mm),
+            };
+        }
         Self {
             width: size.width,
             height: size.height,
@@ -1049,6 +1061,18 @@ mod tests {
         });
         assert_eq!(shape.pixels(), (1179, 2556));
         assert_eq!(shape.mode().points, shape.pixels());
+
+        let retina = Shape::extension(airhand_proto::handshake::ExtensionResolution {
+            width: 3024,
+            height: 1964,
+        });
+        assert!(retina.hidpi);
+        assert_eq!(retina.pixels(), (3024, 1964));
+        assert_eq!(retina.mode().points, (1512, 982));
+
+        let headless = Shape::default();
+        assert!(headless.hidpi);
+        assert_eq!(headless.pixels(), (3840, 2160));
     }
 
     /// 照着本机的显示器：Retina 屏用 HiDPI（点），普通屏用像素；读不出物理尺寸时按 110 PPI 估

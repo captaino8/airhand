@@ -1,4 +1,5 @@
 import { useLayoutEffect, useState } from "react";
+import { bindMacShortcuts } from "../custom/mac-shortcuts";
 import { api } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { pageFullscreen, SHORTCUT_MODES, type ShortcutStatus } from "../lib/keyboard-lock";
@@ -6,12 +7,14 @@ import { OS } from "../lib/platform";
 import type { RemoteSession } from "../lib/session";
 import { IconKeyboard, IconWarn } from "./Icons";
 
-// 只有 Windows 桌面版的 WebView2 能在保持原窗口大小的同时进入网页全屏并锁定键盘。
-const WINDOWED = api.kind === "desktop" && OS === "win";
+// Windows 通过 WebView2 网页全屏 + Keyboard Lock；macOS 通过原生 CGEventTap 捕获系统快捷键。
+const NATIVE_MAC = api.kind === "desktop" && OS === "mac";
+const WINDOWED = api.kind === "desktop" && (OS === "win" || OS === "mac");
 
 export function ShortcutPicker({ s }: { s: RemoteSession }) {
   const t = useT();
   if (!WINDOWED || s.hostPlatform === "ios") return null;
+  const hintKey = NATIVE_MAC ? "shortcuts.hintMac" : "shortcuts.hint";
   return (
     <>
       <div className="dd-sep" />
@@ -24,7 +27,7 @@ export function ShortcutPicker({ s }: { s: RemoteSession }) {
               onChange={() => s.setShortcutMode(mode)} />
           </label>
         ))}
-        <div id="shortcut-hint" className="dd-foot muted small">{t("shortcuts.hint")}</div>
+        <div id="shortcut-hint" className="dd-foot muted small">{t(hintKey)}</div>
       </fieldset>
     </>
   );
@@ -39,12 +42,17 @@ export function SystemShortcuts({ s, screen, fullscreen }: {
   const mode = !s.canCaptureKeyboard ? "local" : WINDOWED ? s.shortcutMode : "fullscreen";
   useLayoutEffect(() => {
     setStatus("off");
+    if (NATIVE_MAC) {
+      return bindMacShortcuts(screen, mode, fullscreen, (ev) => s.injectNativeKey(ev, screen), setStatus);
+    }
     return pageFullscreen(screen.ownerDocument).bind(screen, mode, setStatus);
-  }, [screen, mode]);
+  }, [s, screen, mode, fullscreen]);
 
   if (fullscreen || mode !== "focus" || status === "off") return null;
+  const lockedKey = NATIVE_MAC ? "shortcuts.lockedMac" : "shortcuts.locked";
+  const hintKey = NATIVE_MAC ? "shortcuts.hintMac" : "shortcuts.hint";
   return status === "locked" ? (
-    <span className="badge" role="status" title={t("shortcuts.hint")}><IconKeyboard size={15} />{t("shortcuts.locked")}</span>
+    <span className="badge" role="status" title={t(hintKey)}><IconKeyboard size={15} />{t(lockedKey)}</span>
   ) : (
     <span className="badge warn" role="status"><IconWarn size={15} />{t("shortcuts.failed")}</span>
   );
