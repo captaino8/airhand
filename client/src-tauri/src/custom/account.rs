@@ -73,6 +73,17 @@ pub struct GuestCodeInfo {
     pub expires_at: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudRelay {
+    pub id: i64,
+    pub name: String,
+    pub server: String,
+    pub fingerprint: String,
+    pub is_primary: bool,
+    pub updated_at: i64,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WolJob {
@@ -225,8 +236,16 @@ pub fn status() -> AccountStatus {
     }
 }
 
-/// Derive a sensible default account-server URL from the configured relay host (port 4434).
+/// Derive a sensible default account-server URL:
+/// 1) Compile-time `AIRHAND_ACCOUNT_URL` (injected via Actions Secret),
+/// 2) Otherwise `<configured-relay-host>:4434`.
 pub fn default_account_server_url() -> String {
+    if let Some(baked) = option_env!("AIRHAND_ACCOUNT_URL")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return baked.trim_end_matches('/').to_owned();
+    }
     let relay = crate::config::watch_link().borrow().server.clone();
     let host = relay
         .split(':')
@@ -297,7 +316,61 @@ fn save_auth_response(base: &str, res: &Value) -> Result<AccountStatus> {
     };
     save_file(Some(&sess))?;
     *SESSION.lock().unwrap() = Some(sess);
+    // Best-effort pull of dynamic relay config managed in `/admin`.
+    let _ = sync_cloud_relays_to_local();
     Ok(status())
+}
+
+pub fn fetch_cloud_relays() -> Result<Vec<CloudRelay>> {
+    let sess = current_session()?;
+    let val = api_call(
+        "GET",
+        &sess.server_url,
+        "/api/v1/config/relays",
+        Some(&sess.token),
+        None,
+    )?;
+    let list = val
+        .get("relays")
+        .cloned()
+        .unwrap_or_else(|| Value::Array(Vec::new()));
+    Ok(serde_json::from_value(list)?)
+}
+
+/// Pull dynamic relay list from `account-server` and apply primary + backup relays to local `config.toml`.
+pub fn sync_cloud_relays_to_local() -> Result<Vec<CloudRelay>> {
+    let list = fetch_cloud_relays()?;
+    if list.is_empty() {
+        return Ok(list);
+    }
+    let primary = list
+        .iter()
+        .find(|r| r.is_primary)
+        .or_else(|| list.first())
+        .cloned();
+    if let Some(p) = primary {
+        let choice = crate::config::ServerChoice::new(&p.server, &p.fingerprint)?;
+        let current = crate::config::ServerChoice::of(&crate::config::link());
+        // Save backups first (excluding primary) so set_server never hits duplicate check.
+        let backups: Vec<crate::config::relays::Relay> = list
+            .iter()
+            .filter(|r| r.server != choice.server)
+            .map(|r| crate::config::relays::Relay {
+                name: r.name.clone(),
+                server: r.server.clone(),
+                fingerprint: r.fingerprint.clone(),
+                remembered: None,
+            })
+            .collect();
+        if current.server != choice.server || current.fingerprint != choice.fingerprint {
+            let _ = crate::config::relays::save(Vec::new());
+            crate::config::set_server(&choice)?;
+        }
+        if !backups.is_empty() {
+            let _ = crate::config::relays::save(backups);
+        }
+    }
+    Ok(list)
 }
 
 pub fn logout() -> Result<AccountStatus> {

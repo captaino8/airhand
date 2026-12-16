@@ -3,6 +3,7 @@
 //! Deploys alongside the untouched upstream `airhand-server` Docker container.
 //! Never stores host OS unlock passwords (those stay strictly in controller Keychain/DPAPI).
 
+mod admin;
 mod api;
 mod auth;
 mod db;
@@ -39,16 +40,28 @@ async fn main() -> Result<()> {
     let allow_register = std::env::var("ACCOUNT_ALLOW_REGISTER")
         .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no"))
         .unwrap_or(true);
+    let admin_enabled = std::env::var("ACCOUNT_ADMIN_ENABLED")
+        .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no"))
+        .unwrap_or(true);
+    let admin_user = std::env::var("ACCOUNT_ADMIN_USER")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let default_relay = std::env::var("ACCOUNT_DEFAULT_RELAY").unwrap_or_default();
+    let default_relay_fp = std::env::var("ACCOUNT_DEFAULT_RELAY_FP").unwrap_or_default();
     let env_secret = std::env::var("ACCOUNT_JWT_SECRET").ok();
 
     let jwt_secret = load_or_create_secret(&db_path, env_secret.as_deref())?;
     let db = Db::open(&db_path)?;
+    db.seed_default_relay(&default_relay, &default_relay_fp)?;
 
     let state = Arc::new(AppState {
         db,
         jwt_secret,
         invite_code,
         allow_register,
+        admin_enabled,
+        admin_user,
     });
 
     let listener = TcpListener::bind(&listen).await?;
@@ -113,6 +126,8 @@ mod tests {
             jwt_secret: b"unit-test-jwt-secret-0123456789abcdef".to_vec(),
             invite_code: invite.map(str::to_owned),
             allow_register: true,
+            admin_enabled: true,
+            admin_user: None,
         })
     }
 
@@ -322,5 +337,55 @@ mod tests {
         assert_eq!(out.status, 200);
         let after = api::handle(&state, &req("GET", "/api/v1/auth/me", Some(&token), None));
         assert_eq!(after.status, 401);
+    }
+
+    #[test]
+    fn admin_relay_config_and_session_kill_switch() {
+        let state = test_state(None);
+        let reg = api::handle(
+            &state,
+            &req(
+                "POST",
+                "/api/v1/auth/register",
+                None,
+                Some(json!({ "username": "admin", "password": "password123" })),
+            ),
+        );
+        let token = json_body(&reg)["token"].as_str().unwrap().to_owned();
+
+        // Admin HTML console served.
+        let html = api::handle(&state, &req("GET", "/admin", None, None));
+        assert_eq!(html.status, 200);
+        assert!(String::from_utf8_lossy(&html.body).contains("Airhand Sidecar"));
+
+        // Save primary relay via admin API and read back via client config endpoint.
+        let save = api::handle(
+            &state,
+            &req(
+                "POST",
+                "/api/v1/admin/relays",
+                Some(&token),
+                Some(json!({
+                    "name": "liutian 主中继",
+                    "server": "relay.example.com:4433",
+                    "fingerprint": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                    "isPrimary": true
+                })),
+            ),
+        );
+        assert_eq!(save.status, 200);
+
+        let cfg = api::handle(&state, &req("GET", "/api/v1/config/relays", Some(&token), None));
+        assert_eq!(cfg.status, 200);
+        let relays = json_body(&cfg)["relays"].as_array().unwrap().clone();
+        assert_eq!(relays.len(), 1);
+        assert_eq!(relays[0]["server"], "relay.example.com:4433");
+        assert_eq!(relays[0]["isPrimary"], true);
+
+        // Overview returns audit trail and active sessions.
+        let ov = api::handle(&state, &req("GET", "/api/v1/admin/overview", Some(&token), None));
+        assert_eq!(ov.status, 200);
+        assert!(!json_body(&ov)["audit"].as_array().unwrap().is_empty());
+        assert_eq!(json_body(&ov)["sessions"].as_array().unwrap().len(), 1);
     }
 }

@@ -231,9 +231,10 @@ final class VideoDecoder {
             }
         case .h265:
             guard params.count == 3 else { Log.warn("HEVC keyframe without VPS/SPS/PPS"); return false }
+            let hdrExt = HdrDisplaySupport.formatExtensions(for: VideoColorMeta.parse(fromPacket: p.data))
             status = withPointers(params) { ptrs, sizes in
                 CMVideoFormatDescriptionCreateFromHEVCParameterSets(allocator: nil, parameterSetCount: params.count, parameterSetPointers: ptrs,
-                                                                    parameterSetSizes: sizes, nalUnitHeaderLength: 4, extensions: nil, formatDescriptionOut: &fmt)
+                                                                    parameterSetSizes: sizes, nalUnitHeaderLength: 4, extensions: hdrExt, formatDescriptionOut: &fmt)
             }
         case .av1:
             guard let seq = params.first, let av1C = AV1.configRecord(sequenceHeaderObu: seq) else {
@@ -249,8 +250,12 @@ final class VideoDecoder {
             requestKeyframeSoon()
             return false
         }
+        let isHdr10 = VideoColorMeta.parse(fromPacket: p.data)?.isHDR10 == true
+        let pixFmt: OSType = isHdr10
+            ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+            : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         let attrs: [CFString: Any] = [
-            kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            kCVPixelBufferPixelFormatTypeKey: pixFmt,
             kCVPixelBufferIOSurfacePropertiesKey: [:] as [CFString: Any],
             kCVPixelBufferMetalCompatibilityKey: true,
         ]

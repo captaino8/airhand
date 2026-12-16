@@ -110,6 +110,50 @@ pub struct GuestCodeRecord {
     pub expires_at: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RelayRecord {
+    pub id: i64,
+    pub name: String,
+    pub server: String,
+    pub fingerprint: String,
+    pub is_primary: bool,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditRecord {
+    pub id: i64,
+    pub user_id: Option<i64>,
+    pub username: String,
+    pub action: String,
+    pub target: String,
+    pub detail: String,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionInfo {
+    pub jti: String,
+    pub user_id: i64,
+    pub username: String,
+    pub device_label: String,
+    pub created_at: i64,
+    pub expires_at: i64,
+    pub revoked: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdminUserInfo {
+    pub id: i64,
+    pub username: String,
+    pub created_at: i64,
+    pub device_count: i64,
+}
+
 impl Db {
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent()
@@ -184,6 +228,25 @@ impl Db {
                 created_at INTEGER NOT NULL,
                 claimed_by TEXT,
                 acked_at INTEGER
+            );
+
+            CREATE TABLE IF NOT EXISTS relays (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL DEFAULT '',
+                server TEXT NOT NULL UNIQUE,
+                fingerprint TEXT NOT NULL DEFAULT '',
+                is_primary INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS audit_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER,
+                username TEXT NOT NULL DEFAULT '',
+                action TEXT NOT NULL,
+                target TEXT NOT NULL DEFAULT '',
+                detail TEXT NOT NULL DEFAULT '',
+                created_at INTEGER NOT NULL
             );
             ",
         )?;
@@ -621,5 +684,258 @@ impl Db {
         }
         tx.commit()?;
         Ok(rec)
+    }
+
+    // ──────────────── Dynamic Relay Config & Admin / Audit ────────────────
+
+    pub fn seed_default_relay(&self, server: &str, fingerprint: &str) -> Result<()> {
+        let srv = server.trim();
+        if srv.is_empty() {
+            return Ok(());
+        }
+        let conn = self.conn.lock().unwrap();
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM relays", [], |r| r.get(0))?;
+        if count == 0 {
+            conn.execute(
+                "INSERT INTO relays (name, server, fingerprint, is_primary, updated_at)
+                 VALUES (?1, ?2, ?3, 1, ?4)",
+                params!["主中继 (默认)", srv, fingerprint.trim(), now_ms()],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn list_relays(&self) -> Result<Vec<RelayRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, name, server, fingerprint, is_primary, updated_at
+             FROM relays
+             ORDER BY is_primary DESC, id ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(RelayRecord {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    server: r.get(2)?,
+                    fingerprint: r.get(3)?,
+                    is_primary: r.get::<_, i64>(4)? != 0,
+                    updated_at: r.get(5)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn upsert_relay(
+        &self,
+        name: &str,
+        server: &str,
+        fingerprint: &str,
+        is_primary: bool,
+    ) -> Result<RelayRecord> {
+        let srv = server.trim();
+        if srv.is_empty() || srv.len() > 256 || !srv.contains(':') {
+            bail!("relay server must be host:port");
+        }
+        let fp = fingerprint
+            .trim()
+            .chars()
+            .filter(|c| !c.is_whitespace() && *c != ':')
+            .collect::<String>()
+            .to_ascii_lowercase();
+        if !fp.is_empty() && (fp.len() != 64 || !fp.bytes().all(|b| b.is_ascii_hexdigit())) {
+            bail!("fingerprint must be empty or 64 hex characters");
+        }
+        let now = now_ms();
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        if is_primary {
+            tx.execute("UPDATE relays SET is_primary = 0", [])?;
+        }
+        tx.execute(
+            "INSERT INTO relays (name, server, fingerprint, is_primary, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(server) DO UPDATE SET
+                name = excluded.name,
+                fingerprint = excluded.fingerprint,
+                is_primary = excluded.is_primary,
+                updated_at = excluded.updated_at",
+            params![name.trim(), srv, fp, i64::from(is_primary), now],
+        )?;
+        let rec = tx.query_row(
+            "SELECT id, name, server, fingerprint, is_primary, updated_at FROM relays WHERE server = ?1",
+            params![srv],
+            |r| {
+                Ok(RelayRecord {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    server: r.get(2)?,
+                    fingerprint: r.get(3)?,
+                    is_primary: r.get::<_, i64>(4)? != 0,
+                    updated_at: r.get(5)?,
+                })
+            },
+        )?;
+        tx.commit()?;
+        Ok(rec)
+    }
+
+    pub fn delete_relay(&self, id: i64) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute("DELETE FROM relays WHERE id = ?1", params![id])?;
+        Ok(n > 0)
+    }
+
+    pub fn record_audit(
+        &self,
+        user_id: Option<i64>,
+        username: &str,
+        action: &str,
+        target: &str,
+        detail: &str,
+    ) {
+        let conn = self.conn.lock().unwrap();
+        let _ = conn.execute(
+            "INSERT INTO audit_logs (user_id, username, action, target, detail, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![user_id, username, action, target, detail, now_ms()],
+        );
+    }
+
+    pub fn list_audit(&self, limit: i64) -> Result<Vec<AuditRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, user_id, username, action, target, detail, created_at
+             FROM audit_logs
+             ORDER BY id DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt
+            .query_map(params![limit.clamp(1, 500)], |r| {
+                Ok(AuditRecord {
+                    id: r.get(0)?,
+                    user_id: r.get(1)?,
+                    username: r.get(2)?,
+                    action: r.get(3)?,
+                    target: r.get(4)?,
+                    detail: r.get(5)?,
+                    created_at: r.get(6)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn list_all_users(&self) -> Result<Vec<AdminUserInfo>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT u.id, u.username, u.created_at,
+                    (SELECT COUNT(*) FROM devices d WHERE d.user_id = u.id)
+             FROM users u
+             ORDER BY u.id ASC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(AdminUserInfo {
+                    id: r.get(0)?,
+                    username: r.get(1)?,
+                    created_at: r.get(2)?,
+                    device_count: r.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn list_all_devices(&self) -> Result<Vec<DeviceRecord>> {
+        let now = now_ms();
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, host_key, relay_server, control_code, name, alias, group_name,
+                    os, platform, mac_addrs_json, lan_addrs_json, config_json,
+                    locked, last_seen_ms, updated_at
+             FROM devices
+             ORDER BY last_seen_ms DESC",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                let mac_json: String = r.get(9)?;
+                let lan_json: String = r.get(10)?;
+                let cfg_json: Option<String> = r.get(11)?;
+                let last_seen_ms: i64 = r.get(13)?;
+                Ok(DeviceRecord {
+                    id: r.get(0)?,
+                    host_key: r.get(1)?,
+                    relay_server: r.get(2)?,
+                    control_code: r.get(3)?,
+                    name: r.get(4)?,
+                    alias: r.get(5)?,
+                    group_name: r.get(6)?,
+                    os: r.get(7)?,
+                    platform: r.get(8)?,
+                    mac_addrs: serde_json::from_str(&mac_json).unwrap_or_default(),
+                    lan_addrs: serde_json::from_str(&lan_json).unwrap_or_default(),
+                    config: cfg_json.and_then(|s| serde_json::from_str(&s).ok()),
+                    locked: r.get::<_, i64>(12)? != 0,
+                    online: now.saturating_sub(last_seen_ms) <= ONLINE_WINDOW_MS,
+                    last_seen_ms,
+                    updated_at: r.get(14)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn list_all_sessions(&self) -> Result<Vec<SessionInfo>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT s.jti, s.user_id, u.username, s.device_label, s.created_at, s.expires_at, s.revoked
+             FROM sessions s
+             JOIN users u ON u.id = s.user_id
+             ORDER BY s.created_at DESC
+             LIMIT 100",
+        )?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(SessionInfo {
+                    jti: r.get(0)?,
+                    user_id: r.get(1)?,
+                    username: r.get(2)?,
+                    device_label: r.get(3)?,
+                    created_at: r.get(4)?,
+                    expires_at: r.get(5)?,
+                    revoked: r.get::<_, i64>(6)? != 0,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn revoke_session_any(&self, jti: &str) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute(
+            "UPDATE sessions SET revoked = 1 WHERE jti = ?1 AND revoked = 0",
+            params![jti],
+        )?;
+        Ok(n > 0)
+    }
+
+    pub fn revoke_all_user_sessions(&self, user_id: i64) -> Result<usize> {
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute(
+            "UPDATE sessions SET revoked = 1 WHERE user_id = ?1 AND revoked = 0",
+            params![user_id],
+        )?;
+        Ok(n)
+    }
+
+    pub fn request_kick_any(&self, device_id: &str) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute(
+            "UPDATE devices SET kick_requested_at = ?1 WHERE id = ?2",
+            params![now_ms(), device_id],
+        )?;
+        Ok(n > 0)
     }
 }

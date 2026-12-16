@@ -1,46 +1,15 @@
-# 发布：推送 vX.Y.Z 或 vX.Y.Z-rc.N 的 tag 时编译所有平台，发布到 GitHub Releases。
+# Fork 定制发布流：推送 vX.Y.Z 或 vX.Y.Z-rc.N 的 tag 时，仅构建你实际使用的平台并发布到 GitHub Releases + GHCR：
+#   - Windows x64 (NSIS 安装包)
+#   - macOS Apple Silicon arm64 (DMG，内置 SMAppService 锁屏解锁守护进程 plist)
+#   - iOS / iPadOS (unsigned IPA，含云设备、Face ID 钥匙串、相册发图与 10-bit EDR)
+#   - Account Sidecar Docker 镜像：ghcr.io/<owner>/airhand-account-server (linux/amd64)
 #
-#   git tag -a v0.4.0-rc.1 -m "版本 0.4.0-rc.1" && git push origin v0.4.0-rc.1   → Pre-release
-#   git tag -a v0.4.0      -m "版本 0.4.0"      && git push origin v0.4.0        → 正式版（标为 Latest）
+# 已精简移除：Android、Linux、macOS Intel、airhand-web、中转服务端重复编译（liutian 直接拉官方 airhand-server 镜像）。
 #
-# 版本号以 tag 为准：编译前用 .github/scripts/set-version.mjs 写进各端的清单文件（不提交）。
-# Android 的 versionCode 由版本号算出（0.4.0-rc.1 → 40001，0.4.0 → 40099，见 android/app/build.gradle.kts）。
-#
-# 自动更新：发布的客户端都编译进 AIRHAND_UPDATE_REPO = 这个仓库，从它的 Releases 检查更新：正式版通道只看标成 Latest 的，
-# 预发布版通道也看 Pre-release。客户端按下面的文件名找本平台的安装包，用 GitHub 记下的 SHA-256（没有时用 SHA256SUMS.txt）校验，
-# 所以改文件名时要一起改客户端（client/src-tauri/src/update/、android/.../core/Update.kt、ios/Airhand/Core/Updater.swift）。
-# Android 的自动更新要求每次用同一个密钥签名（配置下面的 ANDROID_KEYSTORE_*），否则系统装不上。
-#
-# 需要在仓库 Settings → Secrets and variables → Actions 里配置：
-#   Variables（必需）：AIRHAND_SERVER     中转服务器地址，如 relay.example.com:4433
-#                      AIRHAND_SERVER_FP  服务器证书的 SHA-256 指纹（64 位十六进制）
-#   Secrets（可选，Android 发布签名；不配置时用一次性的调试密钥签名，装不上覆盖旧版本）：
-#                      ANDROID_KEYSTORE_BASE64    keystore 文件的 base64（base64 -w0 release.jks）
-#                      ANDROID_KEYSTORE_PASSWORD  keystore 密码
-#                      ANDROID_KEY_ALIAS          密钥别名
-#                      ANDROID_KEY_PASSWORD       密钥密码（和 keystore 密码相同可以不填）
-#
-# 发布的文件（V = 版本号，如 0.4.0-rc.1）：
-#   Airhand_V_windows-x64-setup.exe      Windows 安装包（NSIS）
-#   Airhand_V_macos-arm64.dmg            macOS Apple 芯片
-#   Airhand_V_macos-x64.dmg              macOS Intel
-#   Airhand_V_linux-x64.deb              Linux x64
-#   Airhand_V_linux-arm64.deb            Linux arm64
-#   Airhand_V_android.apk                Android（arm64-v8a / armeabi-v7a / x86_64）
-#   Airhand_V_ios-unsigned.ipa           iOS / iPadOS（未正式签名）
-#   airhand-server_V_linux-x64.tar.gz    中转服务器
-#   airhand-server_V_linux-arm64.tar.gz
-#   airhand-server_V_windows-x64.zip
-#   SHA256SUMS.txt
-#
-# Docker 镜像（linux/amd64 + linux/arm64）推送到这个仓库的 GitHub Container Registry，显示在仓库首页右侧的 Packages 里：
-#   ghcr.io/<owner>/airhand-server       中转服务器（server/Dockerfile）
-#   ghcr.io/<owner>/airhand-web          网页控制台（web/Dockerfile）
-# 标签：每个版本都打 V（如 0.4.0-rc.1）；正式版另外更新 X.Y（如 0.4）和 latest。
-# 每个平台在原生机器上编译（不用 QEMU 模拟），先只按摘要推送、不打标签；所有平台都编译成功后，在 Publish 里公开 Release 之前
-# 合成多平台镜像、打上标签。用的是 GITHUB_TOKEN，不用另外配置 Secret。
-# 包第一次推送后默认是私有的：在仓库首页 Packages → 包 → Package settings → Change visibility 改成 Public（两个包各改一次），
-# 别人才能不登录直接 docker pull。
+# 请在仓库 Settings → Secrets and variables → Actions → Secrets 中配置（避免在公开仓暴露服务器 IP）：
+#   必需：AIRHAND_SERVER       默认中转服务器地址（初始兜底值，登录后也可由 /admin 后台动态同步覆盖）
+#        AIRHAND_SERVER_FP    默认中转服务器证书 SHA-256 指纹（64 位十六进制）
+#   可选：AIRHAND_ACCOUNT_URL  默认账号 Sidecar 地址（如 https://airhand.example.com 或 http://<ip>:4434）
 name: Release
 
 on:
@@ -57,13 +26,11 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  AIRHAND_SERVER: ${{ vars.AIRHAND_SERVER }}
-  AIRHAND_SERVER_FP: ${{ vars.AIRHAND_SERVER_FP }}
-  # 自动更新从这个仓库的 Releases 取新版本（见文件开头）
+  AIRHAND_SERVER: ${{ secrets.AIRHAND_SERVER || vars.AIRHAND_SERVER }}
+  AIRHAND_SERVER_FP: ${{ secrets.AIRHAND_SERVER_FP || vars.AIRHAND_SERVER_FP }}
+  AIRHAND_ACCOUNT_URL: ${{ secrets.AIRHAND_ACCOUNT_URL || vars.AIRHAND_ACCOUNT_URL }}
   AIRHAND_UPDATE_REPO: ${{ github.repository }}
   CARGO_TERM_COLOR: always
-  # macOS / iOS 用的 Xcode（xcode-27 机器上装着的版本之一），和开发时用的一致
-  XCODE_VERSION: "27.2"
 
 defaults:
   run:
@@ -81,50 +48,41 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - name: Parse tag, check variables
+      - name: Parse tag, check secrets
         id: meta
         run: |
           tag="$GITHUB_REF_NAME"
-          # 只认 rc：Android 的 versionCode 按这个规则算（android/app/build.gradle.kts）
           if [[ ! "$tag" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)(-rc\.[0-9]+)?$ ]]; then
-            echo "::error::Tag $tag is not vX.Y.Z or vX.Y.Z-rc.N (e.g. v0.4.0, v0.4.0-rc.1)"
+            echo "::error::Tag $tag is not vX.Y.Z or vX.Y.Z-rc.N (e.g. v0.4.7-rc.1, v0.4.8)"
             exit 1
           fi
           version="${tag#v}"
-          base="${BASH_REMATCH[1]}"
           if [ -n "${BASH_REMATCH[2]}" ]; then prerelease=true; else prerelease=false; fi
 
           if [ -z "$AIRHAND_SERVER" ]; then
-            echo "::error::Repository variable AIRHAND_SERVER is not set (Settings → Secrets and variables → Actions → Variables)"
+            echo "::error::Secret AIRHAND_SERVER is not set (Settings → Secrets and variables → Actions → Secrets)"
             exit 1
           fi
-          # 与客户端编译时的检查相同：64 位十六进制，允许 ':' 和空白
           fp_digits="$(printf '%s' "$AIRHAND_SERVER_FP" | tr -d ' :\t\r\n')"
           if [[ ! "$fp_digits" =~ ^[0-9A-Fa-f]{64}$ ]]; then
-            echo "::error::Repository variable AIRHAND_SERVER_FP must be the server certificate's SHA-256 fingerprint (64 hex digits)"
+            echo "::error::Secret AIRHAND_SERVER_FP must be the server certificate's SHA-256 fingerprint (64 hex digits)"
             exit 1
           fi
 
-          src="$(node -p 'require("./client/src-tauri/tauri.conf.json").version')"
-          if [ "$src" != "$version" ] && [ "$src" != "$base" ]; then
-            echo "::warning::The source still says version $src; this release is built as $version (taken from the tag)"
-          fi
-
-          # 镜像名只能是小写
           registry="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
-
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
           echo "registry=$registry" >> "$GITHUB_OUTPUT"
           {
-            echo "### Airhand $version"
+            echo "### Airhand Fork $version"
             echo "- Pre-release: $prerelease"
-            echo "- Server: \`$AIRHAND_SERVER\`"
+            echo "- Relay Secret: configured (masked)"
+            echo "- Account URL Secret: $([ -n "$AIRHAND_ACCOUNT_URL" ] && echo "configured (masked)" || echo "derived from relay host :4434")"
             echo "- Updates from: \`$AIRHAND_UPDATE_REPO\`"
-            echo "- Docker images: \`$registry/airhand-server\`, \`$registry/airhand-web\`"
+            echo "- Platforms: Windows x64, macOS arm64, iOS/iPadOS, Account Sidecar Docker (linux/amd64)"
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # ───────────── 桌面客户端 ─────────────
+  # ───────────── Windows x64 ─────────────
 
   windows:
     name: Windows x64
@@ -144,7 +102,6 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      # OpenH264 的 x86 汇编优化（软件编码回退时用）；装不上只是少了汇编，不影响构建
       - name: Install NASM
         run: |
           if choco install nasm -y --no-progress; then
@@ -156,8 +113,6 @@ jobs:
       - name: Set version
         run: node .github/scripts/set-version.mjs "$VERSION"
 
-      # 打包之前 tauri build 会下载手柄驱动 usbip-win2 的安装程序、核对 SHA-256，打进安装包（tauri.windows.conf.json 的
-      # beforeBundleCommand，见 client/src-tauri/windows/usbip/README.md）；CI 里下载不了就失败
       - name: Build
         working-directory: client
         run: |
@@ -176,90 +131,20 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-  linux:
-    name: Linux ${{ matrix.arch }}
-    needs: prepare
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: x64
-            runner: ubuntu-24.04
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
-    # 在 Debian 12 里编译（glibc 2.36、PipeWire 0.3.65）：装得上 Debian 12+、Ubuntu 24.04+。
-    # Ubuntu 22.04 的 PipeWire 是 0.3.48，低于要求的 0.3.49，本来就不支持
-    container: debian:bookworm
-    timeout-minutes: 90
-    env:
-      VERSION: ${{ needs.prepare.outputs.version }}
-      DEBIAN_FRONTEND: noninteractive
-    steps:
-      - name: Install build dependencies
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            ca-certificates curl git file build-essential cmake pkg-config nasm \
-            libssl-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
-            libxdo-dev libxkbcommon-dev libpulse-dev libpipewire-0.3-dev \
-            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
-
-      - uses: actions/checkout@v6
-
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: client/package-lock.json
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - name: Set version
-        run: node .github/scripts/set-version.mjs "$VERSION"
-
-      - name: Build
-        working-directory: client
-        run: |
-          npm ci --no-audit --no-fund
-          npx tauri build
-
-      - name: Collect
-        run: |
-          mkdir -p dist
-          cp client/src-tauri/target/release/bundle/deb/*.deb "dist/Airhand_${VERSION}_linux-${{ matrix.arch }}.deb"
-          ls -l dist
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: linux-${{ matrix.arch }}
-          path: dist/*
-          if-no-files-found: error
+  # ───────────── macOS Apple Silicon (arm64) ─────────────
 
   macos:
-    name: macOS ${{ matrix.arch }}
+    name: macOS arm64
     needs: prepare
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: arm64
-            target: aarch64-apple-darwin
-          - arch: x64
-            target: x86_64-apple-darwin
-    # Xcode 27 只有 Apple 芯片的机器：Intel 版在上面交叉编译。Xcode 27 的 SDK 仍然能编 x86_64（部署目标低于
-    # macOS 27 即可，这里是 13）；C 依赖由 cc / cmake 按 --target 编（cmake-rs 会设 CMAKE_OSX_ARCHITECTURES）
-    runs-on: xcode-27
+    runs-on: macos-15
     timeout-minutes: 90
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
       - uses: actions/checkout@v6
 
-      - name: Select Xcode
-        run: |
-          sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
-          xcodebuild -version
+      - name: Check Xcode
+        run: xcodebuild -version
 
       - uses: actions/setup-node@v6
         with:
@@ -269,119 +154,43 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: aarch64-apple-darwin
 
       - name: Set version
         run: node .github/scripts/set-version.mjs "$VERSION"
 
-      # CI=true 时 Tauri 打 dmg 跳过 Finder 排版（CI 里没有图形会话）
       - name: Build
         working-directory: client
         run: |
           npm ci --no-audit --no-fund
-          npx tauri build --target ${{ matrix.target }}
+          npx tauri build --target aarch64-apple-darwin
 
       - name: Collect
         run: |
           mkdir -p dist
-          cp client/src-tauri/target/${{ matrix.target }}/release/bundle/dmg/*.dmg "dist/Airhand_${VERSION}_macos-${{ matrix.arch }}.dmg"
+          cp client/src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/*.dmg "dist/Airhand_${VERSION}_macos-arm64.dmg"
           ls -l dist
 
       - uses: actions/upload-artifact@v7
         with:
-          name: macos-${{ matrix.arch }}
+          name: macos-arm64
           path: dist/*
           if-no-files-found: error
 
-  # ───────────── 手机 ─────────────
-
-  android:
-    name: Android
-    needs: prepare
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    env:
-      VERSION: ${{ needs.prepare.outputs.version }}
-    steps:
-      - uses: actions/checkout@v6
-
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: 17
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
-
-      - name: Install cargo-ndk
-        run: cargo install cargo-ndk --locked
-
-      - name: Install Android SDK packages
-        run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
-            "platforms;android-35" "build-tools;36.0.0" "ndk;27.2.12479018" > /dev/null
-
-      - uses: gradle/actions/setup-gradle@v6
-
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: client/package-lock.json
-
-      - name: Set version
-        run: node .github/scripts/set-version.mjs "$VERSION"
-
-      - name: Signing key
-        env:
-          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-        run: |
-          if [ -n "$KEYSTORE_BASE64" ]; then
-            printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
-            echo "AIRHAND_KEYSTORE=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
-          else
-            echo "::warning::Secret ANDROID_KEYSTORE_BASE64 is not set: the APK is signed with a throwaway debug key and can't be installed over earlier releases"
-          fi
-
-      - name: Build
-        working-directory: android
-        env:
-          AIRHAND_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          AIRHAND_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          AIRHAND_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        # Kotlin 在 Gradle 进程里编译：不另开 Kotlin 守护进程（CI 只构建一次，用不上），也就没有它启动时的误报
-        # “e: The daemon has terminated unexpectedly ... Kotlin compile daemon is ready”
-        run: ./gradlew assembleRelease -Pkotlin.compiler.execution.strategy=in-process
-
-      - name: Collect
-        run: |
-          mkdir -p dist
-          cp android/app/build/outputs/apk/release/*.apk "dist/Airhand_${VERSION}_android.apk"
-          rm -f "$RUNNER_TEMP/release.jks"
-          ls -l dist
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: android
-          path: dist/*
-          if-no-files-found: error
+  # ───────────── iOS / iPadOS ─────────────
 
   ios:
     name: iOS
     needs: prepare
-    # 代码用到了新 SDK 的接口（如 allowBluetoothHFP），macos-15 默认的 Xcode 16.4 编不过；和开发时一样用 Xcode 27
-    runs-on: xcode-27
+    runs-on: macos-15
     timeout-minutes: 60
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
     steps:
       - uses: actions/checkout@v6
 
-      - name: Select Xcode
-        run: |
-          sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
-          xcodebuild -version
+      - name: Check Xcode
+        run: xcodebuild -version
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -399,7 +208,6 @@ jobs:
       - name: Set version
         run: node .github/scripts/set-version.mjs "$VERSION"
 
-      # 不设 TEAM_ID：ad-hoc 签名、带 App Group 权限的 IPA，安装前要重新签名（见 docs/ios.md）
       - name: Build
         run: ios/scripts/build-ipa.sh
 
@@ -415,121 +223,23 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
-  # ───────────── 中转服务器 ─────────────
+  # ───────────── Account Sidecar Docker 镜像 (linux/amd64) ─────────────
 
-  server-linux:
-    name: Server linux-${{ matrix.arch }}
+  docker-account:
+    name: Docker account-server (amd64)
     needs: prepare
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - arch: x64
-            runner: ubuntu-24.04
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
-    # 在 Ubuntu 20.04 里编译（glibc 2.31）：能在 Ubuntu 20.04+、Debian 11+、RHEL 9+ 上运行
-    container: ubuntu:20.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
-    env:
-      VERSION: ${{ needs.prepare.outputs.version }}
-      DEBIAN_FRONTEND: noninteractive
-    steps:
-      - name: Install build dependencies
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends ca-certificates curl git build-essential
-
-      - uses: actions/checkout@v6
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - name: Build
-        run: cargo build --release -p airhand-server
-
-      - name: Package
-        run: |
-          name="airhand-server_${VERSION}_linux-${{ matrix.arch }}"
-          mkdir -p "pkg/$name" dist
-          cp target/release/airhand-server LICENSE "pkg/$name/"
-          tar -C pkg -czf "dist/$name.tar.gz" "$name"
-          ls -l dist
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: server-linux-${{ matrix.arch }}
-          path: dist/*
-          if-no-files-found: error
-
-  server-windows:
-    name: Server windows-x64
-    needs: prepare
-    runs-on: windows-latest
-    timeout-minutes: 45
-    env:
-      VERSION: ${{ needs.prepare.outputs.version }}
-      # 静态链接 C 运行时：没装 VC++ 运行库的 Windows Server 上也能直接运行
-      RUSTFLAGS: -C target-feature=+crt-static
-    steps:
-      - uses: actions/checkout@v6
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - name: Build
-        run: cargo build --release -p airhand-server
-
-      - name: Package
-        run: |
-          name="airhand-server_${VERSION}_windows-x64"
-          mkdir -p "pkg/$name" dist
-          cp target/release/airhand-server.exe LICENSE "pkg/$name/"
-          (cd pkg && 7z a -tzip "../dist/$name.zip" "$name" > /dev/null)
-          ls -l dist
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: server-windows-x64
-          path: dist/*
-          if-no-files-found: error
-
-  # ───────────── Docker 镜像 ─────────────
-
-  # 每个镜像、每个平台在原生机器上编译，只按摘要推送（不打标签）；摘要交给 Publish 合成多平台镜像、打标签（见文件开头）
-  docker:
-    name: Docker ${{ matrix.image }} ${{ matrix.arch }}
-    needs: prepare
-    strategy:
-      fail-fast: false
-      matrix:
-        image: [server, web]
-        arch: [amd64, arm64]
-        include:
-          - arch: amd64
-            runner: ubuntu-24.04
-          - arch: arm64
-            runner: ubuntu-24.04-arm
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
     permissions:
       contents: read
       packages: write
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
-      IMAGE: ${{ needs.prepare.outputs.registry }}/airhand-${{ matrix.image }}
-      # build-push-action 默认把构建记录传成 artifact（<owner>~<repo>~<id>.dockerbuild），用不上，
-      # 而且会被 Publish 当成要发布的文件（v0.4.2-rc.3 就这样多了 4 个附件）；构建摘要仍然显示在任务页面上
+      PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+      IMAGE: ${{ needs.prepare.outputs.registry }}/airhand-account-server
       DOCKER_BUILD_RECORD_UPLOAD: false
     steps:
       - uses: actions/checkout@v6
-
-      - uses: actions/setup-node@v6
-        with:
-          node-version: 24
-
-      # 网页控制台菜单里显示的版本号（web/Cargo.toml），和其它各端一样以 tag 为准
-      - name: Set version
-        run: node .github/scripts/set-version.mjs "$VERSION"
 
       - uses: docker/setup-buildx-action@v4
 
@@ -539,48 +249,41 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ github.token }}
 
-      # 构建上下文是仓库根目录，和 docker-compose.yml / web/docker-compose.yml 一样。
-      # org.opencontainers.image.source 把包关联到这个仓库（从 workflow 推送时 GitHub 也会自动关联）
+      - name: Compute tags
+        id: tags
+        run: |
+          base="${VERSION%%-*}"
+          if [ "$PRERELEASE" = "false" ]; then
+            printf 'list=%s\n' "${IMAGE}:${VERSION},${IMAGE}:${base%.*},${IMAGE}:latest" >> "$GITHUB_OUTPUT"
+          else
+            printf 'list=%s\n' "${IMAGE}:${VERSION}" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Build and push
-        id: build
         uses: docker/build-push-action@v7
         with:
           context: .
-          file: ${{ matrix.image }}/Dockerfile
-          platforms: linux/${{ matrix.arch }}
+          file: account-server/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.tags.outputs.list }}
           labels: |
-            org.opencontainers.image.title=airhand-${{ matrix.image }}
+            org.opencontainers.image.title=airhand-account-server
+            org.opencontainers.image.description=Airhand standalone account, device directory, WoL relay, dynamic relay config and minimal admin sidecar
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.version=${{ env.VERSION }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.licenses=MIT
-          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true,oci-mediatypes=true
 
-      - name: Export digest
-        env:
-          DIGEST: ${{ steps.build.outputs.digest }}
-        run: |
-          mkdir -p "$RUNNER_TEMP/digest"
-          echo "$DIGEST" > "$RUNNER_TEMP/digest/${{ matrix.image }}-${{ matrix.arch }}"
-          echo "$IMAGE@$DIGEST"
-
-      # 名字以 docker-digest- 开头：Publish 下载要发布的文件时按这个前缀排除（见 Publish 的第一步）
-      - uses: actions/upload-artifact@v7
-        with:
-          name: docker-digest-${{ matrix.image }}-${{ matrix.arch }}
-          path: ${{ runner.temp }}/digest/*
-          if-no-files-found: error
-
-  # ───────────── 发布 ─────────────
+  # ───────────── 发布 GitHub Release ─────────────
 
   release:
     name: Publish
-    needs: [prepare, windows, linux, macos, android, ios, server-linux, server-windows, docker]
+    needs: [prepare, windows, macos, ios, docker-account]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write
-      packages: write
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
       PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
@@ -589,18 +292,10 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      # 要发布的文件。不放进 Release 的：Docker 镜像的摘要（docker-digest-*）和 Docker 的构建记录（*.dockerbuild，
-      # 上面已经关掉了上传，这里再兜一层）。开头的 ! 是取反：不匹配花括号里任何一个的才下载
       - uses: actions/download-artifact@v8
         with:
           path: dist
-          pattern: "!{docker-digest-*,*.dockerbuild}"
-          merge-multiple: true
-
-      - uses: actions/download-artifact@v8
-        with:
-          path: digests
-          pattern: docker-digest-*
+          pattern: "!*.dockerbuild"
           merge-multiple: true
 
       - name: Checksums
@@ -620,80 +315,16 @@ jobs:
           | Platform | File |
           |---|---|
           | Windows 10 / 11 (x64) | $(link "Airhand_${v}_windows-x64-setup.exe") |
-          | macOS 13+ (Apple silicon) | $(link "Airhand_${v}_macos-arm64.dmg") |
-          | macOS 13+ (Intel) | $(link "Airhand_${v}_macos-x64.dmg") |
-          | Linux x64 (Debian 12+ / Ubuntu 24.04+) | $(link "Airhand_${v}_linux-x64.deb") |
-          | Linux arm64 (Debian 12+ / Ubuntu 24.04+) | $(link "Airhand_${v}_linux-arm64.deb") |
-          | Android 7+ (phones, tablets, Android TV / Google TV) | $(link "Airhand_${v}_android.apk") |
+          | macOS 13+ (Apple Silicon) | $(link "Airhand_${v}_macos-arm64.dmg") |
           | iOS / iPadOS 17+ (unsigned) | $(link "Airhand_${v}_ios-unsigned.ipa") |
-          | Relay server, Linux x64 | $(link "airhand-server_${v}_linux-x64.tar.gz") |
-          | Relay server, Linux arm64 | $(link "airhand-server_${v}_linux-arm64.tar.gz") |
-          | Relay server, Windows x64 | $(link "airhand-server_${v}_windows-x64.zip") |
 
-          - **macOS**: ad-hoc signed, not notarized, so macOS refuses to open it ("damaged" / "can't be verified"). After dragging Airhand into Applications, run this once in Terminal: \`xattr -dr com.apple.quarantine /Applications/Airhand.app\`
-          - **Android TV / Google TV**: the same APK; sideload it (e.g. \`adb install\`) and it shows up in the TV's launcher. View only, operated entirely with the remote
-          - **Linux**: \`sudo apt install ./Airhand_${v}_linux-x64.deb\` (pulls in the tray, audio and GStreamer dependencies)
-          - **iOS**: the IPA has no real signature; re-sign it (Sideloadly, AltStore or your own certificate) before installing
-          - **Relay server**: keeps its certificate and database in \`data/\` next to the program; see [Deployment](https://github.com/$GH_REPO/blob/$TAG/docs/deploy.md#relay-server). The Linux builds need glibc 2.31+
+          - **macOS**: 首次拖进「应用程序」后在终端运行一次：\`xattr -dr com.apple.quarantine /Applications/Airhand.app\`
+          - **iOS**: 未正式签名，请使用 Sideloadly / AltStore / 自签证书重签安装
+          - **Account Sidecar Docker 镜像**：\`$REGISTRY/airhand-account-server:$v\`（linux/amd64；中继服务直接沿用官方 \`ghcr.io/sqlpxc/airhand-server\`）
           - Checksums: $(link SHA256SUMS.txt)
-
-          ## Docker images
-
-          linux/amd64 and linux/arm64. Stable releases also update the \`latest\` tag.
-
-          | | Image |
-          |---|---|
-          | Relay server | \`$REGISTRY/airhand-server:$v\` |
-          | Web console | \`$REGISTRY/airhand-web:$v\` |
-
-          The repository's \`docker-compose.yml\` and \`web/docker-compose.yml\` use these images: upgrade with \`docker compose pull && docker compose up -d\` (back up the relay's \`data/\` first). See [Deployment → Images and upgrades](https://github.com/$GH_REPO/blob/$TAG/docs/deploy.md#images-and-upgrades).
-
           EOF
           cat notes.md
 
-      - uses: docker/setup-buildx-action@v4
-
-      - uses: docker/login-action@v4
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ github.token }}
-
-      # 把各平台按摘要推送的镜像合成一个多平台镜像、打上标签。在公开 Release 之前做：订阅者收到通知时镜像已经拉得到。
-      # 多平台镜像的说明和仓库链接要写在 index 的 annotation 里，GHCR 的包页面才显示
-      - name: Tag Docker images
-        run: |
-          base="${VERSION%%-*}" # 0.4.0-rc.1 → 0.4.0
-          for image in server web; do
-            repo="$REGISTRY/airhand-$image"
-            sources=()
-            for f in digests/"$image"-*; do
-              [ -f "$f" ] && sources+=("$repo@$(cat "$f")")
-            done
-            if [ "${#sources[@]}" -ne 2 ]; then
-              echo "::error::Expected 2 platform digests for airhand-$image, found ${#sources[@]}"
-              exit 1
-            fi
-            tags=(-t "$repo:$VERSION")
-            if [ "$PRERELEASE" = false ]; then
-              tags+=(-t "$repo:${base%.*}" -t "$repo:latest")
-            fi
-            case "$image" in
-              server) desc="Airhand relay server" ;;
-              web) desc="Airhand web console: the controller in a container, used from a browser" ;;
-            esac
-            docker buildx imagetools create "${tags[@]}" \
-              --annotation "index:org.opencontainers.image.title=airhand-$image" \
-              --annotation "index:org.opencontainers.image.description=$desc" \
-              --annotation "index:org.opencontainers.image.source=$GITHUB_SERVER_URL/$GH_REPO" \
-              --annotation "index:org.opencontainers.image.version=$VERSION" \
-              --annotation "index:org.opencontainers.image.revision=$GITHUB_SHA" \
-              --annotation "index:org.opencontainers.image.licenses=MIT" \
-              "${sources[@]}"
-            docker buildx imagetools inspect "$repo:$VERSION"
-          done
-
-      # 先建草稿、传完文件再公开，订阅者不会看到缺文件的 Release；重新运行时覆盖已有的文件
       - name: Publish
         run: |
           if ! gh release view "$TAG" > /dev/null 2>&1; then

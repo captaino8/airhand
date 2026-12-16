@@ -5,7 +5,10 @@
     "macOS": {
       "minimumSystemVersion": "13.0",
       "signingIdentity": "-",
-      "entitlements": "Entitlements.plist"
+      "entitlements": "Entitlements.plist",
+      "files": {
+        "Library/LaunchDaemons/app.airhand.client.unlock-daemon.plist": "resources/app.airhand.client.unlock-daemon.plist"
+      }
     }
   }
 }

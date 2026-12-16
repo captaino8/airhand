@@ -113,6 +113,10 @@ export const phase2Api = {
     call<AccountStatus>("custom_account_register", { serverUrl, username, password, inviteCode }),
   accountLogout: () => call<AccountStatus>("custom_account_logout"),
   accountDevices: () => call<CloudDevice[]>("custom_account_devices"),
+  accountSyncRelays: () =>
+    call<{ id: number; name: string; server: string; fingerprint: string; isPrimary: boolean }[]>(
+      "custom_account_sync_relays",
+    ),
   accountPatchDevice: (deviceId: string, alias: string | null, groupName: string | null) =>
     call<void>("custom_account_patch_device", { deviceId, alias, groupName }),
   accountDeleteDevice: (deviceId: string) =>

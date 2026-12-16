@@ -38,6 +38,7 @@ impl HttpRequest {
 pub struct HttpResponse {
     pub status: u16,
     pub reason: &'static str,
+    pub content_type: &'static str,
     pub body: Vec<u8>,
 }
 
@@ -47,7 +48,17 @@ impl HttpResponse {
         Self {
             status,
             reason: status_reason(status),
+            content_type: "application/json; charset=utf-8",
             body,
+        }
+    }
+
+    pub fn html(html: &str) -> Self {
+        Self {
+            status: 200,
+            reason: "OK",
+            content_type: "text/html; charset=utf-8",
+            body: html.as_bytes().to_vec(),
         }
     }
 
@@ -66,6 +77,7 @@ impl HttpResponse {
         Self {
             status: 204,
             reason: "No Content",
+            content_type: "text/plain; charset=utf-8",
             body: Vec::new(),
         }
     }
@@ -162,7 +174,7 @@ pub async fn read_request(stream: &mut TcpStream) -> Result<HttpRequest> {
 pub async fn write_response(stream: &mut TcpStream, resp: &HttpResponse) -> Result<()> {
     let head = format!(
         "HTTP/1.1 {} {}\r\n\
-         Content-Type: application/json; charset=utf-8\r\n\
+         Content-Type: {}\r\n\
          Content-Length: {}\r\n\
          Access-Control-Allow-Origin: *\r\n\
          Access-Control-Allow-Headers: Authorization, Content-Type\r\n\
@@ -170,6 +182,7 @@ pub async fn write_response(stream: &mut TcpStream, resp: &HttpResponse) -> Resu
          Connection: close\r\n\r\n",
         resp.status,
         resp.reason,
+        resp.content_type,
         resp.body.len(),
     );
     stream.write_all(head.as_bytes()).await?;

@@ -27,6 +27,15 @@ public struct CloudAccountDevice: Codable, Identifiable, Sendable {
     }
 }
 
+public struct CloudRelayConfig: Codable, Identifiable, Sendable {
+    public let id: Int64
+    public let name: String
+    public let server: String
+    public let fingerprint: String
+    public let isPrimary: Bool
+    public let updatedAt: Int64
+}
+
 public struct GuestAssistInfo: Codable, Sendable {
     public let code: String
     public let relayServer: String
@@ -111,6 +120,12 @@ public actor AccountSidecarClient {
         struct Wrapper: Codable { let devices: [CloudAccountDevice] }
         let res: Wrapper = try await request(method: "GET", path: "/api/v1/devices", body: nil, auth: true)
         return res.devices
+    }
+
+    public func fetchRelays() async throws -> [CloudRelayConfig] {
+        struct Wrapper: Codable { let relays: [CloudRelayConfig] }
+        let res: Wrapper = try await request(method: "GET", path: "/api/v1/config/relays", body: nil, auth: true)
+        return res.relays
     }
 
     public func wakeDevice(deviceId: String, mac: String? = nil) async throws {

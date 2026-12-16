@@ -1257,6 +1257,7 @@ pub fn run() {
             custom::commands::custom_account_register,
             custom::commands::custom_account_logout,
             custom::commands::custom_account_devices,
+            custom::commands::custom_account_sync_relays,
             custom::commands::custom_account_patch_device,
             custom::commands::custom_account_delete_device,
             custom::commands::custom_account_kick_device,

@@ -63,6 +63,14 @@ pub async fn custom_account_devices() -> Result<Vec<CloudDevice>, String> {
 }
 
 #[tauri::command]
+pub async fn custom_account_sync_relays() -> Result<Vec<super::account::CloudRelay>, String> {
+    tokio::task::spawn_blocking(super::account::sync_cloud_relays_to_local)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub async fn custom_account_patch_device(
     device_id: String,
     alias: Option<String>,

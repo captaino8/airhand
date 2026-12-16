@@ -55,6 +55,16 @@ struct ConnectView: View {
                         if Self.showsCard(t), !app.showingTerminal { terminalCard(t) }
                     }
                     codeCard
+                    CloudDevicesCard(
+                        serverFallback: app.settings.server,
+                        onConnect: openDevice,
+                        onSyncRelay: { server, fp in
+                            if app.settings.server != server || (!fp.isEmpty && app.settings.fingerprint != fp) {
+                                app.settings.server = server
+                                if !fp.isEmpty { app.settings.fingerprint = fp }
+                            }
+                        }
+                    )
                     devices
                 }
                 .padding(.horizontal, 20)

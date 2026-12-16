@@ -17,6 +17,8 @@ pub struct AppState {
     pub jwt_secret: Vec<u8>,
     pub invite_code: Option<String>,
     pub allow_register: bool,
+    pub admin_enabled: bool,
+    pub admin_user: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -83,6 +85,18 @@ struct GuestCodeRedeemBody {
     code: String,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RelayUpsertBody {
+    #[serde(default)]
+    name: String,
+    server: String,
+    #[serde(default)]
+    fingerprint: String,
+    #[serde(default)]
+    is_primary: bool,
+}
+
 pub fn handle(state: &Arc<AppState>, req: &HttpRequest) -> HttpResponse {
     if req.method == "OPTIONS" {
         return HttpResponse::no_content();
@@ -93,7 +107,47 @@ pub fn handle(state: &Arc<AppState>, req: &HttpRequest) -> HttpResponse {
             "status": "ok",
             "service": "airhand-account-server",
             "version": env!("CARGO_PKG_VERSION"),
+            "adminEnabled": state.admin_enabled,
         })),
+        ("GET", "/admin") | ("GET", "/admin/") => {
+            if !state.admin_enabled {
+                HttpResponse::error(404, "admin console is disabled")
+            } else {
+                HttpResponse::html(crate::admin::ADMIN_HTML)
+            }
+        }
+        ("GET", "/api/v1/config/relays") => with_auth(state, req, |_claims| match state.db.list_relays() {
+            Ok(relays) => HttpResponse::ok(&json!({ "relays": relays })),
+            Err(e) => HttpResponse::error(500, e.to_string()),
+        }),
+        ("GET", "/api/v1/admin/overview") => with_admin(state, req, |claims| {
+            let users = state.db.list_all_users().unwrap_or_default();
+            let devices = state.db.list_all_devices().unwrap_or_default();
+            let sessions = state.db.list_all_sessions().unwrap_or_default();
+            let relays = state.db.list_relays().unwrap_or_default();
+            let audit = state.db.list_audit(100).unwrap_or_default();
+            HttpResponse::ok(&json!({
+                "adminUser": claims.usr,
+                "users": users,
+                "devices": devices,
+                "sessions": sessions,
+                "relays": relays,
+                "audit": audit,
+            }))
+        }),
+        ("POST", "/api/v1/admin/relays") => with_admin(state, req, |claims| {
+            let body: RelayUpsertBody = match req.json() {
+                Ok(b) => b,
+                Err(e) => return HttpResponse::error(400, format!("invalid body: {e}")),
+            };
+            match state.db.upsert_relay(&body.name, &body.server, &body.fingerprint, body.is_primary) {
+                Ok(rec) => {
+                    state.db.record_audit(Some(claims.sub), &claims.usr, "admin.relay.save", &rec.server, &rec.name);
+                    HttpResponse::ok(&rec)
+                }
+                Err(e) => HttpResponse::error(400, e.to_string()),
+            }
+        }),
         ("POST", "/api/v1/auth/register") => register(state, req),
         ("POST", "/api/v1/auth/login") => login(state, req),
         ("GET", "/api/v1/auth/me") => with_auth(state, req, |claims| {
@@ -105,6 +159,7 @@ pub fn handle(state: &Arc<AppState>, req: &HttpRequest) -> HttpResponse {
         }),
         ("POST", "/api/v1/auth/logout") => with_auth(state, req, |claims| {
             let _ = state.db.revoke_session(&claims.jti, claims.sub);
+            state.db.record_audit(Some(claims.sub), &claims.usr, "auth.logout", &claims.jti, "");
             HttpResponse::ok(&json!({ "ok": true }))
         }),
         ("GET", "/api/v1/devices") => with_auth(state, req, |claims| match state.db.list_devices(claims.sub) {
@@ -148,7 +203,10 @@ pub fn handle(state: &Arc<AppState>, req: &HttpRequest) -> HttpResponse {
                 Err(e) => return HttpResponse::error(400, format!("invalid body: {e}")),
             };
             match state.db.redeem_guest_code(&body.code) {
-                Ok(Some(rec)) => HttpResponse::ok(&rec),
+                Ok(Some(rec)) => {
+                    state.db.record_audit(None, "guest", "guest_code.redeem", &rec.control_code, &rec.code);
+                    HttpResponse::ok(&rec)
+                }
                 Ok(None) => HttpResponse::error(404, "guest code invalid, expired, or already used"),
                 Err(e) => HttpResponse::error(500, e.to_string()),
             }
@@ -223,6 +281,57 @@ fn route_dynamic(state: &Arc<AppState>, req: &HttpRequest) -> HttpResponse {
         }
     }
 
+    if let Some(rest) = req.path.strip_prefix("/api/v1/admin/") {
+        if let Some(id_str) = rest.strip_prefix("relays/")
+            && req.method == "DELETE"
+            && let Ok(id) = id_str.parse::<i64>()
+        {
+            return with_admin(state, req, |claims| match state.db.delete_relay(id) {
+                Ok(true) => {
+                    state.db.record_audit(Some(claims.sub), &claims.usr, "admin.relay.delete", id_str, "");
+                    HttpResponse::ok(&json!({ "ok": true }))
+                }
+                Ok(false) => HttpResponse::error(404, "relay not found"),
+                Err(e) => HttpResponse::error(500, e.to_string()),
+            });
+        }
+        if let Some(jti) = rest.strip_prefix("sessions/").and_then(|r| r.strip_suffix("/revoke"))
+            && req.method == "POST"
+        {
+            return with_admin(state, req, |claims| match state.db.revoke_session_any(jti) {
+                Ok(revoked) => {
+                    state.db.record_audit(Some(claims.sub), &claims.usr, "admin.session.revoke", jti, "");
+                    HttpResponse::ok(&json!({ "ok": true, "revoked": revoked }))
+                }
+                Err(e) => HttpResponse::error(500, e.to_string()),
+            });
+        }
+        if let Some(uid_str) = rest.strip_prefix("users/").and_then(|r| r.strip_suffix("/revoke-all"))
+            && req.method == "POST"
+            && let Ok(uid) = uid_str.parse::<i64>()
+        {
+            return with_admin(state, req, |claims| match state.db.revoke_all_user_sessions(uid) {
+                Ok(count) => {
+                    state.db.record_audit(Some(claims.sub), &claims.usr, "admin.user.revoke_all", uid_str, &format!("count={count}"));
+                    HttpResponse::ok(&json!({ "ok": true, "revoked": count }))
+                }
+                Err(e) => HttpResponse::error(500, e.to_string()),
+            });
+        }
+        if let Some(dev_id) = rest.strip_prefix("devices/").and_then(|r| r.strip_suffix("/kick"))
+            && req.method == "POST"
+        {
+            return with_admin(state, req, |claims| match state.db.request_kick_any(dev_id) {
+                Ok(true) => {
+                    state.db.record_audit(Some(claims.sub), &claims.usr, "admin.device.kick", dev_id, "");
+                    HttpResponse::ok(&json!({ "ok": true }))
+                }
+                Ok(false) => HttpResponse::error(404, "device not found"),
+                Err(e) => HttpResponse::error(500, e.to_string()),
+            });
+        }
+    }
+
     if let Some(rest) = req.path.strip_prefix("/api/v1/wol/")
         && let Some(job_id) = rest.strip_suffix("/ack")
         && req.method == "POST"
@@ -261,6 +370,7 @@ fn register(state: &Arc<AppState>, req: &HttpRequest) -> HttpResponse {
         Ok(u) => u,
         Err(_) => return HttpResponse::error(409, "username already exists"),
     };
+    state.db.record_audit(Some(user.id), &user.username, "auth.register", &body.device_label, "");
     issue_session(state, user.id, &user.username, &body.device_label)
 }
 
@@ -276,6 +386,7 @@ fn login(state: &Arc<AppState>, req: &HttpRequest) -> HttpResponse {
     if !verify_password(&body.password, &user.password_hash) {
         return HttpResponse::error(401, "invalid username or password");
     }
+    state.db.record_audit(Some(user.id), &user.username, "auth.login", &body.device_label, "");
     issue_session(state, user.id, &user.username, &body.device_label)
 }
 
@@ -329,4 +440,24 @@ fn with_auth(
         Ok(false) => HttpResponse::error(401, "session revoked or expired"),
         Err(e) => HttpResponse::error(500, e.to_string()),
     }
+}
+
+fn with_admin(
+    state: &Arc<AppState>,
+    req: &HttpRequest,
+    f: impl FnOnce(Claims) -> HttpResponse,
+) -> HttpResponse {
+    if !state.admin_enabled {
+        return HttpResponse::error(404, "admin console is disabled");
+    }
+    with_auth(state, req, |claims| {
+        let is_admin = match &state.admin_user {
+            Some(expected) => claims.usr.eq_ignore_ascii_case(expected),
+            None => claims.sub == 1,
+        };
+        if !is_admin {
+            return HttpResponse::error(403, "admin privileges required");
+        }
+        f(claims)
+    })
 }

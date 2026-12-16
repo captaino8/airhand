@@ -294,6 +294,30 @@ function AccountDevicesPanelInner() {
             刷新
           </button>
           {status?.signedIn && (
+            <button
+              className="ghost-btn small"
+              disabled={busy}
+              onClick={async () => {
+                setBusy(true);
+                try {
+                  const relays = await phase2Api.accountSyncRelays();
+                  setMsg({
+                    tone: "good",
+                    text: relays.length
+                      ? `已从后台同步 ${relays.length} 个中继配置（主中继：${relays[0].server}）`
+                      : "后台尚未配置自定义中继，继续使用默认中继",
+                  });
+                } catch (e) {
+                  setMsg({ tone: "bad", text: `同步中继失败：${String(e)}` });
+                } finally {
+                  setBusy(false);
+                }
+              }}
+            >
+              同步中继
+            </button>
+          )}
+          {status?.signedIn && (
             <button className="danger-ghost small" disabled={busy} onClick={() => void handleLogout()}>
               退出账号
             </button>
