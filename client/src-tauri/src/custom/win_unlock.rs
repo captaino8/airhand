@@ -5,9 +5,9 @@
 
 use std::time::Duration;
 
+use windows::Win32::Foundation::GENERIC_ALL;
 use windows::Win32::System::StationsAndDesktops::{
-    CloseDesktop, DESKTOP_CONTROL_FLAGS, DESKTOP_SWITCHDESKTOP, DESKTOP_WRITEOBJECTS,
-    OpenInputDesktop, SetThreadDesktop,
+    CloseDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS, OpenInputDesktop, SetThreadDesktop,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_KEYUP,
@@ -15,6 +15,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 
 use super::unlock::InjectOutcome;
+
+/// Matches `host::input::windows::INJECTED` ("AirH") so privacy-screen input blocking permits
+/// our unlock keystrokes without exposing the private `host::input` module.
+const INJECTED: usize = 0x4169_7248;
 
 pub trait UnlockBackend {
     fn submit(&self, password: &str) -> Result<(), String>;
@@ -47,7 +51,7 @@ fn submit_on_input_desktop(utf16: &[u16]) -> Result<(), String> {
         OpenInputDesktop(
             DESKTOP_CONTROL_FLAGS(0),
             false,
-            DESKTOP_SWITCHDESKTOP | DESKTOP_WRITEOBJECTS,
+            DESKTOP_ACCESS_FLAGS(GENERIC_ALL.0),
         )
     }
     .map_err(|e| format!("OpenInputDesktop failed (requires Session 0 service): {e}"))?;
@@ -95,7 +99,7 @@ fn unicode_input(unit: u16, up: bool) -> INPUT {
                     KEYEVENTF_UNICODE
                 },
                 time: 0,
-                dwExtraInfo: crate::host::input::windows::INJECTED,
+                dwExtraInfo: INJECTED,
             },
         },
     }
@@ -111,7 +115,7 @@ fn send_vk(vk: VIRTUAL_KEY) {
                     wScan: 0,
                     dwFlags: KEYBD_EVENT_FLAGS(0),
                     time: 0,
-                    dwExtraInfo: crate::host::input::windows::INJECTED,
+                    dwExtraInfo: INJECTED,
                 },
             },
         },
@@ -123,7 +127,7 @@ fn send_vk(vk: VIRTUAL_KEY) {
                     wScan: 0,
                     dwFlags: KEYEVENTF_KEYUP,
                     time: 0,
-                    dwExtraInfo: crate::host::input::windows::INJECTED,
+                    dwExtraInfo: INJECTED,
                 },
             },
         },

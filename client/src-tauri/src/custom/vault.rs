@@ -458,7 +458,7 @@ mod secret_store {
         let ok = unsafe {
             CryptProtectData(
                 &input,
-                None,
+                windows::core::w!("AirhandUnlock"),
                 None,
                 None,
                 None,
