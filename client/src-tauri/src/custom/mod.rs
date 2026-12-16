@@ -4,20 +4,29 @@ pub mod account;
 pub mod battery;
 pub mod commands;
 pub mod file_manager;
+pub mod hdr;
 pub mod lan_discovery;
+pub mod native_renderer;
 pub mod readiness;
 pub mod unlock;
 pub mod vault;
+pub mod win_hdr_vdd;
 pub mod wol;
 
 #[cfg(target_os = "macos")]
 pub mod mac_clipfiles;
 
 #[cfg(target_os = "macos")]
+pub mod mac_metal_renderer;
+
+#[cfg(target_os = "macos")]
 pub mod mac_shortcuts;
 
 #[cfg(target_os = "macos")]
 pub mod mac_unlock_daemon;
+
+#[cfg(windows)]
+pub mod win_d3d11_renderer;
 
 #[cfg(windows)]
 pub mod win_unlock;

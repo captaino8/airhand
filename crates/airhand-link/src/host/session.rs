@@ -177,6 +177,8 @@ pub enum Request {
     Unlock(String),
     /// Fork Phase 3: dual-pane file manager request (never allowed in view-only mode).
     FileManager(airhand_proto::session::FsRequest),
+    /// Fork Phase 4: toggle 10-bit HDR10 capture/encode (allowed for viewer as a video preference).
+    Hdr(bool),
 }
 
 impl Request {
@@ -184,7 +186,7 @@ impl Request {
     fn allowed_for_viewer(&self) -> bool {
         matches!(
             self,
-            Self::Settings(_) | Self::Keyframe(_) | Self::View(_) | Self::Audio(_)
+            Self::Settings(_) | Self::Keyframe(_) | Self::View(_) | Self::Audio(_) | Self::Hdr(_)
         )
     }
 }

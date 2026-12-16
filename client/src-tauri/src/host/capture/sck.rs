@@ -144,6 +144,9 @@ pub struct SckCapturer {
     /// 采集的是补屏的虚拟显示器的话，打开时它的模式是哪一版（见 [`virtual_display::mode_generation`]）：变了就
     /// 重建采集器（打开着的流停在旧的缩放比例上，换回了 HiDPI 也还是 1x 的糊画面）
     vd_mode: Option<u64>,
+    /// Fork Phase 4: HDR10 10-bit P010 capture flag & generation counter.
+    hdr: bool,
+    hdr_gen: u64,
 }
 
 fn frame_interval(fps: u8) -> CMTime {
@@ -171,20 +174,30 @@ impl SckCapturer {
         let covers = virtual_display::cover_generation();
         let vd_mode =
             virtual_display::pixels(display.id).map(|_| virtual_display::mode_generation());
+        let hdr_gen = crate::custom::hdr::generation();
+        let hdr = crate::custom::hdr::is_active();
         let target = sck::shareable_display(display.id, &virtual_display::cover_windows())?;
         let (w, h) = crate::host::encoder::target_size(display.width, display.height, max_short);
         let config = unsafe {
             let c = SCStreamConfiguration::new();
             c.setWidth(w as usize);
             c.setHeight(h as usize);
-            c.setPixelFormat(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
-            c.setColorMatrix(kCGDisplayStreamYCbCrMatrix_ITU_R_709_2);
+            if hdr {
+                c.setPixelFormat(crate::custom::hdr::PIXEL_FORMAT_P010_VIDEO_RANGE);
+                c.setColorMatrix(&objc2_core_foundation::CFString::from_static_str("ITU_R_2020"));
+                c.setColorSpaceName(&objc2_core_foundation::CFString::from_static_str(
+                    "kCGColorSpaceITUR_2100_PQ",
+                ));
+            } else {
+                c.setPixelFormat(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
+                c.setColorMatrix(kCGDisplayStreamYCbCrMatrix_ITU_R_709_2);
+                c.setColorSpaceName(kCGColorSpaceSRGB);
+            }
             c.setQueueDepth(QUEUE_DEPTH);
             // 编码尺寸取整到偶数，宽高比和显示器差不到一个像素：铺满，不留黑边（macOS 14 起才能设置）
             if objc2::available!(macos = 14.0) {
                 c.setPreservesAspectRatio(false);
             }
-            c.setColorSpaceName(kCGColorSpaceSRGB);
             // 平时画面里不要光标（控制端用本地光标显示它）；控制端的游戏模式要系统画上去，光标一动也会出新的一帧
             c.setShowsCursor(shows_cursor);
             c.setMinimumFrameInterval(frame_interval(fps));
@@ -242,12 +255,19 @@ impl SckCapturer {
             shows_cursor,
             covers,
             vd_mode,
+            hdr,
+            hdr_gen,
         })
     }
 
     fn frame(&self, sb: &CMSampleBuffer) -> Result<Arc<Frame>> {
         let pb = unsafe { sb.image_buffer() }.ok_or_else(|| anyhow!("the frame has no image"))?;
-        if CVPixelBufferGetPixelFormatType(&pb) != kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange {
+        let expected_fmt = if self.hdr {
+            crate::custom::hdr::PIXEL_FORMAT_P010_VIDEO_RANGE
+        } else {
+            kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+        };
+        if CVPixelBufferGetPixelFormatType(&pb) != expected_fmt {
             bail!("unexpected pixel format from ScreenCaptureKit");
         }
         let gpu = GpuFrame {
@@ -282,6 +302,9 @@ impl Capturer for SckCapturer {
             .is_some_and(|g| g != virtual_display::mode_generation())
         {
             bail!("the virtual display's mode changed");
+        }
+        if crate::custom::hdr::generation() != self.hdr_gen {
+            bail!("HDR10 capture mode toggled");
         }
         if self.layout_checked.elapsed() > LAYOUT_CHECK {
             self.layout_checked = Instant::now();

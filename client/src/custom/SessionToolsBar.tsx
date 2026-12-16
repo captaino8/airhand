@@ -19,6 +19,7 @@ import {
   saveCanvasScreenshot,
   type MacClipFilesStatus,
 } from "./phase3-api";
+import { phase4Api, type NativeRendererStatus } from "./phase4-api";
 
 const DROP_CHUNK = 192 * 1024;
 
@@ -27,6 +28,7 @@ export function SessionToolsBar({ s }: { s: RemoteSession }) {
   const [clipPaused, setClipPaused] = useState(false);
   const [clipToast, setClipToast] = useState<string | null>(null);
   const [macOffer, setMacOffer] = useState<MacClipFilesStatus | null>(null);
+  const [nativeStatus, setNativeStatus] = useState<NativeRendererStatus | null>(null);
   const [recording, setRecording] = useState(false);
   const [dropProgress, setDropProgress] = useState<{
     name: string;
@@ -49,14 +51,16 @@ export function SessionToolsBar({ s }: { s: RemoteSession }) {
     let alive = true;
     const poll = async () => {
       try {
-        const [cs, ms] = await Promise.all([
+        const [cs, ms, ns] = await Promise.all([
           phase3Api.clipboardStatus(),
           phase3Api.macClipfilesStatus(),
+          phase4Api.nativeStatus(),
         ]);
         if (!alive) return;
         setClipPaused(cs.paused);
         if (cs.lastError) setClipToast(cs.lastError);
         setMacOffer(ms.active ? ms : null);
+        setNativeStatus(ns);
       } catch {
         // ignore non-desktop
       }
@@ -157,6 +161,31 @@ export function SessionToolsBar({ s }: { s: RemoteSession }) {
     }
     const ok = saveCanvasScreenshot(canvas, s.hostName || s.code);
     setClipToast(ok ? "已保存远端高清截屏到本地" : "截屏失败");
+  };
+
+  const handleToggleNativeRenderer = async () => {
+    try {
+      const attachedHere = nativeStatus?.active && nativeStatus.channel === s.mediaChannel;
+      if (attachedHere) {
+        const next = await phase4Api.nativeDetach();
+        setNativeStatus(next);
+        setClipToast("已关闭原生 GPU 渲染窗口");
+      } else {
+        const title = `Airhand Native · ${s.hostName || s.code}`;
+        const next = await phase4Api.nativeAttach(s.mediaChannel, title);
+        setNativeStatus(next);
+        s.requestKeyframeNow();
+        setClipToast(`已开启原生渲染（${next.backend}，EDR ${next.edrHeadroom.toFixed(1)}×）`);
+      }
+    } catch (e) {
+      setClipToast(`原生渲染开启失败：${String(e)}`);
+    }
+  };
+
+  const handleToggleHdr = () => {
+    const next = !(s.hdrState?.active ?? false);
+    s.setHdr(next);
+    setClipToast(next ? "已请求切换 10-bit HDR10 (HEVC Main10 PQ)" : "已切回 8-bit SDR");
   };
 
   const handleToggleRecord = () => {
@@ -324,6 +353,26 @@ export function SessionToolsBar({ s }: { s: RemoteSession }) {
             title="一键暂停或恢复剪贴板双向同步"
           >
             {clipPaused ? "剪贴板已暂停" : "暂停剪贴板"}
+          </button>
+        )}
+        {isDesktopCustomAvailable() && nativeStatus?.supported && (
+          <button
+            className={nativeStatus.active && nativeStatus.channel === s.mediaChannel ? "primary-btn small" : "ghost-btn small"}
+            onClick={() => void handleToggleNativeRenderer()}
+            title={`绕开 WebView 2D Canvas，使用 ${nativeStatus.backend} 直出`}
+          >
+            {nativeStatus.active && nativeStatus.channel === s.mediaChannel
+              ? `原生渲染 (${nativeStatus.framesPresented}f)`
+              : "原生渲染"}
+          </button>
+        )}
+        {s.hdrState?.supported && (
+          <button
+            className={s.hdrState.active ? "primary-btn small" : "ghost-btn small"}
+            onClick={handleToggleHdr}
+            title={s.hdrState.detail || "端到端 10-bit HDR10 (HEVC Main10 BT.2020 PQ)"}
+          >
+            {s.hdrState.active ? "HDR10 开" : "10-bit HDR"}
           </button>
         )}
         <button className="ghost-btn small" onClick={handleScreenshot} title="截取当前远端画面保存为 PNG">

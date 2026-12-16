@@ -289,6 +289,7 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
             Request::Unlock(password)
         }
         ControllerMsg::FileManager(req) => Request::FileManager(req),
+        ControllerMsg::Hdr { enabled } => Request::Hdr(enabled),
         ControllerMsg::Mic { enabled } => Request::Mic(enabled),
         ControllerMsg::Privacy { on } => Request::Privacy(on),
         ControllerMsg::Extend { on } => Request::Extend(on),

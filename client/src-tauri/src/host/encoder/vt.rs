@@ -153,9 +153,15 @@ impl VtEncoder {
         if codec == Codec::AV1 {
             bail!("VideoToolbox can't encode AV1");
         }
+        let hdr = codec == Codec::H265 && crate::custom::hdr::is_active();
         let out = Box::new((Mutex::new(None), codec));
         let source = {
-            let nv12 = CFNumber::new_i32(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange as i32);
+            let pix_fmt = if hdr {
+                crate::custom::hdr::PIXEL_FORMAT_P010_VIDEO_RANGE as i32
+            } else {
+                kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange as i32
+            };
+            let nv12 = CFNumber::new_i32(pix_fmt);
             let (width, height) = (CFNumber::new_i32(w as i32), CFNumber::new_i32(h as i32));
             let iosurface = CFDictionary::<CFString, CFType>::from_slices(&[], &[]);
             opaque(CFDictionary::<CFString, CFType>::from_slices(
@@ -215,7 +221,7 @@ impl VtEncoder {
                     "VideoToolbox {}",
                     match codec {
                         Codec::H264 | Codec::Unknown(_) => "H.264",
-                        Codec::H265 => "HEVC",
+                        Codec::H265 => if hdr { "HEVC Main10 (HDR10)" } else { "HEVC" },
                         Codec::AV1 => "AV1",
                     }
                 ),
@@ -233,7 +239,9 @@ impl VtEncoder {
         };
         let yes: &CFType = CFBoolean::new(true);
         let no: &CFType = CFBoolean::new(false);
+        let hevc_main10 = CFString::from_static_str("HEVC_Main10_AutoLevel");
         let profile: &CFType = match codec {
+            Codec::H265 if hdr => &hevc_main10,
             Codec::H265 => unsafe { kVTProfileLevel_HEVC_Main_AutoLevel },
             _ => unsafe { kVTProfileLevel_H264_High_AutoLevel },
         };
@@ -254,19 +262,27 @@ impl VtEncoder {
                     &CFNumber::new_i32(100_000),
                 )?;
             }
-            // 与软件编码器、Media Foundation 一致：BT.709、有限范围
-            me.set(
-                kVTCompressionPropertyKey_ColorPrimaries,
-                kCVImageBufferColorPrimaries_ITU_R_709_2,
-            )?;
-            me.set(
-                kVTCompressionPropertyKey_TransferFunction,
-                kCVImageBufferTransferFunction_ITU_R_709_2,
-            )?;
-            me.set(
-                kVTCompressionPropertyKey_YCbCrMatrix,
-                kCVImageBufferYCbCrMatrix_ITU_R_709_2,
-            )?;
+            if hdr {
+                let bt2020 = CFString::from_static_str("ITU_R_2020");
+                let pq = CFString::from_static_str("SMPTE_ST_2084_PQ");
+                me.set(kVTCompressionPropertyKey_ColorPrimaries, &bt2020)?;
+                me.set(kVTCompressionPropertyKey_TransferFunction, &pq)?;
+                me.set(kVTCompressionPropertyKey_YCbCrMatrix, &bt2020)?;
+            } else {
+                // 与软件编码器、Media Foundation 一致：BT.709、有限范围
+                me.set(
+                    kVTCompressionPropertyKey_ColorPrimaries,
+                    kCVImageBufferColorPrimaries_ITU_R_709_2,
+                )?;
+                me.set(
+                    kVTCompressionPropertyKey_TransferFunction,
+                    kCVImageBufferTransferFunction_ITU_R_709_2,
+                )?;
+                me.set(
+                    kVTCompressionPropertyKey_YCbCrMatrix,
+                    kCVImageBufferYCbCrMatrix_ITU_R_709_2,
+                )?;
+            }
         }
         me.set_bitrate(kbps);
         let status = unsafe { me.session.prepare_to_encode_frames() };

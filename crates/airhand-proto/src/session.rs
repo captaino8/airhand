@@ -365,6 +365,16 @@ pub enum HostMsg {
         #[n(1)]
         charging: bool,
     },
+    /// Fork Phase 4 (private tag 243): host 10-bit HDR10 capability & active status.
+    #[n(243)]
+    Hdr {
+        #[n(0)]
+        supported: bool,
+        #[n(1)]
+        active: bool,
+        #[n(2)]
+        detail: Option<String>,
+    },
 }
 
 #[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -816,6 +826,7 @@ impl HostMsg {
             | HostMsg::ViewOnly { .. }
             | HostMsg::LockState { .. }
             | HostMsg::Battery { .. }
+            | HostMsg::Hdr { .. }
             | HostMsg::VirtualDisplay(_)
             | HostMsg::Extension { .. }
             | HostMsg::Gamepad { .. }
@@ -1241,6 +1252,12 @@ pub enum ControllerMsg {
     /// Fork Phase 3 (private tag 241): dual-pane file manager & resumable transfer request.
     #[n(241)]
     FileManager(#[n(0)] FsRequest),
+    /// Fork Phase 4 (private tag 243): toggle end-to-end 10-bit HDR10 streaming.
+    #[n(243)]
+    Hdr {
+        #[n(0)]
+        enabled: bool,
+    },
 }
 
 impl ControllerMsg {
@@ -1259,6 +1276,7 @@ impl ControllerMsg {
             | Self::HostMute { .. }
             | Self::ViewOnly { .. }
             | Self::Unlock { .. }
+            | Self::Hdr { .. }
             | Self::Direct(_)
             | Self::Mic { .. }
             | Self::Privacy { .. }

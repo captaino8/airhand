@@ -471,7 +471,8 @@ async fn e2e_roundtrip() {
             HostMsg::DeviceAction(_) => panic!("a device action reply in a desktop session"),
             HostMsg::LockState { .. }
             | HostMsg::FileManager(_)
-            | HostMsg::Battery { .. } => {}
+            | HostMsg::Battery { .. }
+            | HostMsg::Hdr { .. } => {}
             HostMsg::Notice(notice) => {
                 println!("提示: {notice:?}");
                 match notice.expect("同一个版本的提示都认识") {

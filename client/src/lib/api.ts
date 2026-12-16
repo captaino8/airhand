@@ -608,6 +608,7 @@ export type SessionEvent =
     }
   | { type: "fileManager"; response: import("../custom/phase3-api").FsResponse }
   | { type: "battery"; percent: number; charging: boolean }
+  | { type: "hdr"; supported: boolean; active: boolean; detail?: string }
   | { type: "virtualDisplay"; status: VirtualDisplayStatus | null }
   /** 被控端的防窥模式：会话开始时一次，之后有变化再来；对方不支持（Linux、手机、版本旧）时没有。detail：没能打开的原因 */
   | { type: "privacy"; state: PrivacyState; detail: string | null }
@@ -688,6 +689,7 @@ export type Command =
   | { cmd: "viewOnly"; sid: number; on: boolean }
   | { cmd: "unlock"; sid: number; password: string }
   | { cmd: "fileManager"; sid: number; request: import("../custom/phase3-api").FsRequest }
+  | { cmd: "hdr"; sid: number; enabled: boolean }
   | { cmd: "orientExtension"; sid: number; landscape: boolean }
   | { cmd: "virtualDisplay"; sid: number; settings: VirtualDisplaySettings }
   /** 打开 / 关闭本机的麦克风（打开之后 Worker 把编好的声音包发给控制端服务，见 media.ts 的 micMessage） */

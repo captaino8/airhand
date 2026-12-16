@@ -479,7 +479,10 @@ fn run(
                     capture_us: super::clock::us(if fresh { frame.captured } else { started }),
                     reference,
                 };
-                let packet = Bytes::from(media::frame(&header.encode(), &[&ef.data]));
+                let color = (info.codec == airhand_proto::session::Codec::H265
+                    && crate::custom::hdr::is_active())
+                    .then_some(media::ColorMeta::HDR10);
+                let packet = Bytes::from(media::frame(&header.encode_with_color(color), &[&ef.data]));
                 if !send_cancellable(&video, &ctrl.stop, packet) {
                     ctrl.flow.discard(seq);
                     break;

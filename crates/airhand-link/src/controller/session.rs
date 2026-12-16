@@ -334,6 +334,13 @@ pub enum SessionEvent {
         percent: u8,
         charging: bool,
     },
+    /// Fork Phase 4: host 10-bit HDR10 capability & active status.
+    Hdr {
+        supported: bool,
+        active: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
     VirtualDisplay {
         status: Option<VirtualDisplayStatus>,
     },
@@ -878,6 +885,17 @@ pub(super) async fn run(
                 }
                 HostMsg::Battery { percent, charging } => {
                     let _ = out.event(SessionEvent::Battery { percent, charging });
+                }
+                HostMsg::Hdr {
+                    supported,
+                    active,
+                    detail,
+                } => {
+                    let _ = out.event(SessionEvent::Hdr {
+                        supported,
+                        active,
+                        detail,
+                    });
                 }
                 HostMsg::Clipboard { .. } if files_in.paused() => {}
                 HostMsg::Clipboard { text } => {

@@ -226,7 +226,15 @@ fn from_tungstenite(m: Message) -> WsMessage {
 fn to_tungstenite(m: WsMessage) -> Message {
     match m {
         WsMessage::Text(t) => Message::Text(t.into()),
-        WsMessage::Binary(b) => Message::Binary(b),
+        WsMessage::Binary(b) => {
+            if b.len() > 28 {
+                let ch = u32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+                if ch != console::FILE_CHANNEL && crate::custom::native_renderer::is_active_for(ch) {
+                    crate::custom::native_renderer::submit_packet(ch, &b[4..]);
+                }
+            }
+            Message::Binary(b)
+        }
         WsMessage::Ping => Message::Ping(Default::default()),
         WsMessage::Close => Message::Close(None),
     }

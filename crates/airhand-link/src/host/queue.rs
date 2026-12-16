@@ -89,6 +89,7 @@ impl Place {
             | HostMsg::LockState { .. }
             | HostMsg::FileManager(_)
             | HostMsg::Battery { .. }
+            | HostMsg::Hdr { .. }
             | HostMsg::VirtualDisplay(_)
             | HostMsg::Privacy { .. }
             | HostMsg::Extension { .. }

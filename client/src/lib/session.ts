@@ -75,6 +75,7 @@ import { ViewScroll } from "./scroll-style";
 import { OS } from "./platform";
 import type { LockState } from "../custom/phase2-api";
 import type { FsRequest, FsResponse, HostBattery } from "../custom/phase3-api";
+import type { HostHdrState } from "../custom/phase4-api";
 import { canSwapCtrlCommand } from "../custom/key-map";
 
 /** waiting = 对方掉线了，等它重新上线（服务器会通知，见 hostOnline） */
@@ -264,6 +265,8 @@ export class RemoteSession implements GamepadTarget {
   lockState: LockState | null = null;
   /** Fork Phase 3: remote laptop battery telemetry & file-manager RPC correlation map. */
   hostBattery: HostBattery | null = null;
+  /** Fork Phase 4: host 10-bit HDR10 capability & active status. */
+  hdrState: HostHdrState | null = null;
   private nextFsReqId = 1;
   private fsWaiters = new Map<number, (resp: FsResponse) => void>();
 
@@ -835,6 +838,13 @@ export class RemoteSession implements GamepadTarget {
       }
       case "battery":
         this.hostBattery = { percent: ev.percent, charging: ev.charging };
+        break;
+      case "hdr":
+        this.hdrState = {
+          supported: ev.supported,
+          active: ev.active,
+          detail: ev.detail,
+        };
         break;
       case "hostMute": {
         if (this.viewOnly || this.application) return;
@@ -1930,6 +1940,26 @@ export class RemoteSession implements GamepadTarget {
   focusPopout(index: number) {
     const name = this.displays[index]?.name;
     if (name !== undefined) this.popouts.get(name)?.popout.focus();
+  }
+
+  /** Fork Phase 4: expose console binary channel id for native Metal/D3D11 video routing. */
+  get mediaChannel(): number {
+    return this.view.id;
+  }
+
+  /** Fork Phase 4: request an immediate keyframe (e.g. right after attaching native Metal/D3D11). */
+  requestKeyframeNow() {
+    if (this.state !== "live" || this.sid === null || this.disposed) return;
+    this.view.requestKeyframe();
+  }
+
+  /** Fork Phase 4: toggle end-to-end 10-bit HDR10 capture & HEVC Main10 encoding. */
+  setHdr(enabled: boolean) {
+    if (this.state !== "live" || this.sid === null || this.disposed) return;
+    if (enabled && this.settings.codec !== "h265" && this.hostCodecs.includes("h265")) {
+      this.updateSettings({ ...this.settings, codec: "h265" });
+    }
+    this.command({ cmd: "hdr", sid: this.sid, enabled });
   }
 
   sendUnlock(password: string) {

@@ -99,10 +99,12 @@ use crate::session::{Codec, CursorShape, CursorVisibility};
 /// 媒体包头定长部分的长度，也是头最短的长度（读的时候按第 3 个字节，见 [`header_len`]）。
 /// 声音包、光标包的头就是这么长；画面包带扩展时更长（[`VideoHeader::encode`]）
 pub const HEADER_LEN: usize = 24;
-/// 本版本写的头最长多长（定长部分加上本版本会写的扩展）
-pub const MAX_HEADER_LEN: usize = 32;
+/// 本版本写的头最长多长（定长部分加上本版本会写的扩展，含 Phase 4 色彩元数据 TLV）
+pub const MAX_HEADER_LEN: usize = 40;
 /// 扩展：参考帧（见模块说明的"参考帧"）
 const EXT_REFERENCE: u8 = 1;
+/// Fork Phase 4 扩展：色彩空间与位深元数据（4 字节：primaries, transfer, matrix, bit_depth_flags）
+pub const EXT_COLOR: u8 = 200;
 /// 画面包上限（一个 4K 关键帧也远小于这个值）
 pub const MAX_VIDEO_PACKET: usize = 32 * 1024 * 1024;
 /// 声音数据报的明文（[`audio_datagram`]）上限：加密之后正好放得进一个数据报（[`crate::datagram::MAX`]）
@@ -237,8 +239,74 @@ pub struct VideoHeader {
     pub reference: Option<u32>,
 }
 
+/// Fork Phase 4: CICP color space and bit-depth metadata carried in `VideoHeader` TLV `EXT_COLOR`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ColorMeta {
+    /// CICP colour_primaries (1 = BT.709, 9 = BT.2020, 12 = Display P3)
+    pub primaries: u8,
+    /// CICP transfer_characteristics (1 = BT.709, 13 = sRGB, 16 = PQ / ST 2084, 18 = HLG)
+    pub transfer: u8,
+    /// CICP matrix_coefficients (1 = BT.709, 9 = BT.2020 NCL)
+    pub matrix: u8,
+    /// Bit depth (8 or 10)
+    pub bit_depth: u8,
+    /// Full range (true) vs video/limited range (false)
+    pub full_range: bool,
+}
+
+impl ColorMeta {
+    pub const SDR_BT709: Self = Self {
+        primaries: 1,
+        transfer: 1,
+        matrix: 1,
+        bit_depth: 8,
+        full_range: false,
+    };
+
+    pub const HDR10: Self = Self {
+        primaries: 9,
+        transfer: 16,
+        matrix: 9,
+        bit_depth: 10,
+        full_range: false,
+    };
+
+    pub const fn is_hdr(self) -> bool {
+        self.bit_depth >= 10 && matches!(self.transfer, 16 | 18)
+    }
+
+    pub const fn to_bytes(self) -> [u8; 4] {
+        let flags = (self.bit_depth & 0x7F) | if self.full_range { 0x80 } else { 0 };
+        [self.primaries, self.transfer, self.matrix, flags]
+    }
+
+    pub const fn from_bytes(b: [u8; 4]) -> Self {
+        Self {
+            primaries: b[0],
+            transfer: b[1],
+            matrix: b[2],
+            bit_depth: b[3] & 0x7F,
+            full_range: (b[3] & 0x80) != 0,
+        }
+    }
+
+    /// Extract optional `EXT_COLOR` TLV from any raw video packet without breaking old decoders.
+    pub fn decode_from_packet(packet: &[u8]) -> Option<Self> {
+        if Kind::of(packet)? != Kind::Video {
+            return None;
+        }
+        extensions(packet)
+            .find(|(t, v)| *t == EXT_COLOR && v.len() == 4)
+            .map(|(_, v)| Self::from_bytes([v[0], v[1], v[2], v[3]]))
+    }
+}
+
 impl VideoHeader {
     pub fn encode(&self) -> Header {
+        self.encode_with_color(None)
+    }
+
+    pub fn encode_with_color(&self, color: Option<ColorMeta>) -> Header {
         debug_assert!(self.codec.is_known(), "encoding with an unknown codec");
         let mut buf = [0u8; MAX_HEADER_LEN];
         let h = &mut buf[..HEADER_LEN];
@@ -254,6 +322,11 @@ impl VideoHeader {
         if let Some(r) = self.reference.filter(|_| !self.key) {
             buf[len..len + 2].copy_from_slice(&[EXT_REFERENCE, 4]);
             buf[len + 2..len + 6].copy_from_slice(&r.to_le_bytes());
+            len += 6;
+        }
+        if let Some(c) = color {
+            buf[len..len + 2].copy_from_slice(&[EXT_COLOR, 4]);
+            buf[len + 2..len + 6].copy_from_slice(&c.to_bytes());
             len += 6;
         }
         buf[3] = len as u8;

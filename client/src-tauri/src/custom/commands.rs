@@ -333,3 +333,34 @@ pub async fn custom_local_fs(
         .await
         .map_err(|e| e.to_string())
 }
+
+// ─────────────── Phase 4: Native Metal/D3D11 Renderer & HDR10 ───────────────
+
+#[tauri::command]
+pub fn custom_native_renderer_status() -> super::native_renderer::NativeRendererStatus {
+    super::native_renderer::status()
+}
+
+#[tauri::command]
+pub fn custom_native_renderer_attach(
+    channel: u32,
+    title: String,
+) -> Result<super::native_renderer::NativeRendererStatus, String> {
+    super::native_renderer::attach(channel, &title)
+}
+
+#[tauri::command]
+pub fn custom_native_renderer_detach() -> super::native_renderer::NativeRendererStatus {
+    super::native_renderer::detach()
+}
+
+#[tauri::command]
+pub fn custom_hdr_host_probe() -> serde_json::Value {
+    let (supported, detail) = super::hdr::capability();
+    serde_json::json!({
+        "supported": supported,
+        "active": super::hdr::is_active(),
+        "detail": detail,
+        "windows": super::win_hdr_vdd::probe(),
+    })
+}

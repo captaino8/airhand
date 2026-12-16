@@ -379,6 +379,8 @@ struct Desktop {
     /// Fork Phase 3: last reported laptop battery `(percent, charging)` & tick counter.
     battery_sent: Option<(u8, bool)>,
     battery_ticks: u8,
+    /// Fork Phase 4: whether initial HDR10 capability has been announced.
+    hdr_announced: bool,
 }
 
 /// 控制端的麦克风（见 [`super::mic`]）
@@ -511,6 +513,7 @@ impl Desktop {
             lock_sent: None,
             battery_sent: None,
             battery_ticks: 15,
+            hdr_announced: false,
         }
     }
 
@@ -1245,6 +1248,17 @@ impl Platform for Desktop {
                 });
                 self.out.send(&HostMsg::FileManager(resp))?;
             }
+            Request::Hdr(enabled) => {
+                let (supported, active, detail) = crate::custom::hdr::set_requested(enabled);
+                self.hdr_announced = true;
+                self.out.send(&HostMsg::Hdr {
+                    supported,
+                    active,
+                    detail,
+                })?;
+                // Rebuild encoding pipelines so HEVC Main10 / P010 takes effect cleanly.
+                self.sync_video().await;
+            }
             Request::Mic(enabled) => {
                 self.mic.wanted = enabled;
                 if enabled && self.mic.lease.is_none() {
@@ -1378,6 +1392,15 @@ impl Platform for Desktop {
                         locked: lock_state.0,
                         can_unlock: lock_state.1,
                         result: None,
+                    })?;
+                }
+                if !self.hdr_announced {
+                    self.hdr_announced = true;
+                    let (supported, detail) = crate::custom::hdr::capability();
+                    self.out.send(&HostMsg::Hdr {
+                        supported,
+                        active: crate::custom::hdr::is_active(),
+                        detail,
                     })?;
                 }
                 self.battery_ticks = self.battery_ticks.saturating_add(1);

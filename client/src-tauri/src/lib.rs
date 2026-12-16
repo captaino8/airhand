@@ -1279,6 +1279,10 @@ pub fn run() {
             custom::commands::custom_mac_clipfiles_stage,
             custom::commands::custom_mac_clipfiles_choose,
             custom::commands::custom_local_fs,
+            custom::commands::custom_native_renderer_status,
+            custom::commands::custom_native_renderer_attach,
+            custom::commands::custom_native_renderer_detach,
+            custom::commands::custom_hdr_host_probe,
             window_fullscreen,
             warp_pointer,
             popout_set_fullscreen,
@@ -1446,6 +1450,7 @@ pub fn run() {
         RunEvent::Exit => {
             EXITING.store(true, Ordering::Release);
             custom::mac_shortcuts::stop();
+            let _ = custom::native_renderer::detach();
             let state = app.state::<AppState>();
             {
                 let mut sv = state.services.lock().unwrap();
