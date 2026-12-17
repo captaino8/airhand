@@ -728,7 +728,7 @@ export interface PopoutFrames {
 /** sid、画面通道和文件请求编号都只在这一条连接内唯一。 */
 export type SessionLink = Pick<Backend,
   "view" | "connect" | "command" | "offerFiles" | "remoteList" | "remoteRead" | "remoteClose"
-  | "serverStatus" | "onServerStatus" | "onHostOnline">;
+  | "serverStatus" | "onServerStatus" | "onHostOnline" | "channelForSid">;
 
 export interface SessionTarget {
   server: string;
@@ -756,6 +756,8 @@ export interface Backend {
     onEvent: (ev: SessionEvent) => void,
     clipboard: boolean,
   ): Promise<SessionInfo>;
+  /** Fork Phase 4: look up the live binary channel `ch` currently bound to `sid`. */
+  channelForSid?(sid: number): number | null;
   /** 在等的被控端（connect 返回过 hostOffline）重新上线了，参数是控制码（数字）。返回取消订阅的函数 */
   onHostOnline(cb: (code: number) => void): () => void;
   /** 对会话的操作（画面的确认由 Worker 在收到画面时自己发） */

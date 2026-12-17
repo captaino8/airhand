@@ -25,7 +25,7 @@ use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_core_graphics::kCGDisplayStreamYCbCrMatrix_ITU_R_709_2;
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGColorSpace, CGContext, CGDisplayIsAsleep, CGImageAlphaInfo,
-    CGImageByteOrderInfo, kCGColorSpaceSRGB,
+    CGImageByteOrderInfo, kCGColorSpaceITUR_2100_PQ, kCGColorSpaceSRGB,
 };
 use objc2_core_media::{CMSampleBuffer, CMTime};
 use objc2_core_video::{
@@ -33,7 +33,7 @@ use objc2_core_video::{
     CVPixelBufferGetBytesPerRow, CVPixelBufferGetBytesPerRowOfPlane, CVPixelBufferGetHeight,
     CVPixelBufferGetHeightOfPlane, CVPixelBufferGetPixelFormatType, CVPixelBufferGetWidth,
     CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
-    kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+    kCVImageBufferYCbCrMatrix_ITU_R_2020, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use objc2_screen_capture_kit::{SCFrameStatus, SCStreamConfiguration, SCStreamOutputType};
@@ -220,10 +220,9 @@ impl SckCapturer {
             c.setHeight(h as usize);
             if hdr {
                 c.setPixelFormat(crate::custom::hdr::PIXEL_FORMAT_P010_VIDEO_RANGE);
-                c.setColorMatrix(&objc2_core_foundation::CFString::from_static_str("ITU_R_2020"));
-                c.setColorSpaceName(&objc2_core_foundation::CFString::from_static_str(
-                    "kCGColorSpaceITUR_2100_PQ",
-                ));
+                // Must pass real &'static framework CFString constants (SCStreamConfiguration properties are assign/non-owning).
+                c.setColorMatrix(kCVImageBufferYCbCrMatrix_ITU_R_2020);
+                c.setColorSpaceName(kCGColorSpaceITUR_2100_PQ);
             } else if chroma444 {
                 c.setPixelFormat(crate::custom::hdr::PIXEL_FORMAT_32BGRA);
                 c.setColorSpaceName(kCGColorSpaceSRGB);
