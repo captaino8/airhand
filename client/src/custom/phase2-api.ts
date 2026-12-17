@@ -101,6 +101,17 @@ export interface Chroma444Status {
   detail: string | null;
 }
 
+export interface QualityPrefs {
+  enhance?: string | null;
+  defaultQuality?: {
+    fps: number;
+    bitrateKbps: number;
+    maxShort: number;
+    adaptive: boolean;
+    codec: string;
+  } | null;
+}
+
 export function isDesktopCustomAvailable(): boolean {
   return api.kind === "desktop";
 }
@@ -123,6 +134,11 @@ export const phase2Api = {
     call<void>("custom_account_change_password", { currentPassword, newPassword }),
   chroma444Status: () => call<Chroma444Status>("custom_chroma444_status"),
   chroma444Set: (enabled: boolean) => call<Chroma444Status>("custom_chroma444_set", { enabled }),
+  qualityPrefsSave: (patch: { enhance?: string; defaultQuality?: QualityPrefs["defaultQuality"] }) =>
+    call<QualityPrefs>("custom_quality_prefs_save", {
+      enhance: patch.enhance ?? null,
+      defaultQuality: patch.defaultQuality ?? null,
+    }),
   accountDevices: () => call<CloudDevice[]>("custom_account_devices"),
   accountSyncRelays: () =>
     call<{ id: number; name: string; server: string; fingerprint: string; isPrimary: boolean }[]>(

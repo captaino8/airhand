@@ -5,7 +5,7 @@ import { api } from "../lib/api";
 import { fmtCode, openSession } from "../lib/actions";
 import { bestCodec } from "../lib/codec";
 import { presetSettings } from "../lib/presets";
-import { store, useStore } from "../lib/store";
+import { resolveInitialQuality, store, useStore } from "../lib/store";
 import {
   isDesktopCustomAvailable,
   phase2Api,
@@ -75,7 +75,8 @@ function AccountDevicesPanelInner() {
   const [guestRedeemServer, setGuestRedeemServer] = useState("");
 
   const preset = useStore((s) => s.draft.preset);
-  const codec = bestCodec(useStore((s) => s.decoders));
+  const decoders = useStore((s) => s.decoders);
+  const codec = bestCodec(decoders);
 
   const syncStoreServers = useCallback(async () => {
     if (!api.serverSettings) return;
@@ -137,7 +138,7 @@ function AccountDevicesPanelInner() {
     if (hostKey && hostKey.length === 64 && existing && !existing.hostKey) {
       existing.hostKey = hostKey;
     }
-    void openSession(code, existing?.quality ?? presetSettings(preset, codec), { mode: "desktop" });
+    void openSession(code, resolveInitialQuality(existing?.quality, preset, decoders), { mode: "desktop" });
   };
 
   const handleAuth = async (e: React.FormEvent) => {

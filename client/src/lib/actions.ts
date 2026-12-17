@@ -7,6 +7,7 @@ import { OS } from "./platform";
 import { RemoteSession, type DesktopMode } from "./session";
 import { emptyDraft, isDesktop, selectedRelay, store, type Session } from "./store";
 import type { TerminalSession } from "./terminal";
+import { isDesktopCustomAvailable, phase2Api } from "../custom/phase2-api";
 
 export { fmtCode } from "./devices";
 
@@ -270,9 +271,13 @@ function rememberTerminal(s: TerminalSession) {
   setDevices(devices.remember(store.get().devices, seen, Date.now()));
 }
 
-/** 画质改了：下次用同样的画质连（只更新已经记下的） */
+/** 画质改了：同时记住到当前设备和全局默认（保证重启后与新设备都能沿用） */
 function rememberQuality(s: RemoteSession) {
   setDevices(devices.patchDevice(store.get().devices, s, { quality: s.settings }));
+  store.setDefaultQuality(s.settings);
+  if (isDesktopCustomAvailable()) {
+    void phase2Api.qualityPrefsSave({ defaultQuality: s.settings }).catch(() => {});
+  }
 }
 
 /** 输入偏好按设备记住（只更新已经记下的） */

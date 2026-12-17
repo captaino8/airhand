@@ -10,8 +10,8 @@ import {
 import { deviceTitle } from "../lib/devices";
 import { useT, type MsgKey } from "../lib/i18n";
 import { problemText } from "../lib/messages";
-import { CODEC_LABEL, PRESETS, presetDesc, presetName, presetSettings } from "../lib/presets";
-import { selectedRelay, store, useStore } from "../lib/store";
+import { CODEC_LABEL, PRESETS, presetDesc, presetName } from "../lib/presets";
+import { resolveInitialQuality, selectedRelay, store, useStore } from "../lib/store";
 import { IconAppWindow, IconArrowRight, IconClipboard, IconClose, IconExtension, IconEye, IconInfo, IconMonitor, IconTerminal, IconWarn } from "./Icons";
 
 const MODES = [
@@ -122,7 +122,8 @@ export function ConnectCard() {
   const relay = useStore(selectedRelay);
   const online = !!relay.server && relay.status.state === "connected";
   const serverProblem = relay.problem;
-  const codec = bestCodec(useStore((s) => s.decoders));
+  const decoders = useStore((s) => s.decoders);
+  const codec = bestCodec(decoders);
   const known = useStore((s) => s.devices.find((d) => d.server === relay.server && d.code === code));
   const codeInput = useRef<HTMLInputElement>(null);
   const pairingInput = useRef<HTMLInputElement>(null);
@@ -193,7 +194,7 @@ export function ConnectCard() {
     setFeedback(null);
     const options = { pairing: pairing || null };
     if (terminal) void openTerminal(code, options);
-    else void openSession(code, presetSettings(preset, codec), { ...options, mode });
+    else void openSession(code, resolveInitialQuality(known?.quality, preset, decoders), { ...options, mode });
   };
 
   return (

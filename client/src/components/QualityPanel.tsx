@@ -6,6 +6,7 @@ import { ENHANCE_LEVELS } from "../lib/enhance";
 import { CODEC_LABEL, PRESETS, codecHint, matchPreset, presetDesc, presetName, presetSettings } from "../lib/presets";
 import type { RemoteSession } from "../lib/session";
 import { store, useSession, useStore } from "../lib/store";
+import { isDesktopCustomAvailable, phase2Api } from "../custom/phase2-api";
 import { IconInfo } from "./Icons";
 import { Popover } from "./Popover";
 
@@ -55,11 +56,23 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
   const enhance = useStore((st) => st.enhance);
   const [draftKbps, setDraftKbps] = useState(s.settings.bitrateKbps);
   const timer = useRef<number | undefined>(undefined);
+  const pendingKbps = useRef<number | null>(null);
   const adaptiveId = useId();
   const cur = s.settings;
   const preset = matchPreset(cur);
 
   useEffect(() => setDraftKbps(cur.bitrateKbps), [cur.bitrateKbps]);
+
+  const flushBitrate = () => {
+    if (pendingKbps.current === null) return;
+    const k = pendingKbps.current;
+    pendingKbps.current = null;
+    clearTimeout(timer.current);
+    timer.current = undefined;
+    s.updateSettings({ ...s.settings, bitrateKbps: k });
+  };
+
+  useEffect(() => () => flushBitrate(), [s]);
 
   const apply = (patch: Partial<QualitySettings>) => s.updateSettings({ ...s.settings, ...patch });
   const codecOk = (c: Codec) => codecUsable(c, decoders, s.hostCodecs);
@@ -125,9 +138,12 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
               onChange={(e) => {
                 const k = fromSlider(Number(e.target.value));
                 setDraftKbps(k);
+                pendingKbps.current = k;
                 clearTimeout(timer.current);
-                timer.current = window.setTimeout(() => apply({ bitrateKbps: k }), 250);
+                timer.current = window.setTimeout(flushBitrate, 250);
               }}
+              onPointerUp={flushBitrate}
+              onKeyUp={flushBitrate}
             />
             <span className="qp-value">{fmtKbps(draftKbps)}</span>
           </div>
@@ -165,7 +181,16 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
           <Label text={t("quality.enhance")} hint={t("quality.enhance.hint")} />
           <div className="segmented">
             {ENHANCE_LEVELS.map((l) => (
-              <button key={l} className={enhance === l ? "active" : ""} onClick={() => store.setEnhance(l)}>
+              <button
+                key={l}
+                className={enhance === l ? "active" : ""}
+                onClick={() => {
+                  store.setEnhance(l);
+                  if (isDesktopCustomAvailable()) {
+                    void phase2Api.qualityPrefsSave({ enhance: l }).catch(() => {});
+                  }
+                }}
+              >
                 {t(`quality.enhance.${l}`)}
               </button>
             ))}
