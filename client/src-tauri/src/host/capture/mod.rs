@@ -551,9 +551,11 @@ pub fn subscribe(index: u8, fps: u8, max_short: u16, draw: bool) -> Subscription
 }
 
 impl Source {
-    fn key(&self, max_short: u16, draw: bool) -> Key {
+    fn key(&self, max_short: u16, draw: bool, high_res: bool) -> Key {
         match self {
-            Self::Display(i) if cfg!(target_os = "macos") => (*i, max_short, draw, 0),
+            Self::Display(i) if cfg!(target_os = "macos") => {
+                (*i, max_short, draw, u64::from(high_res))
+            }
             Self::Display(i) => (*i, 0, false, 0),
             #[cfg(windows)]
             Self::Window(target) => (0, 0, false, target.source),
@@ -564,9 +566,9 @@ impl Source {
         }
     }
 
-    fn open(&self, fps: u8, max_short: u16, draw: bool) -> Result<Box<dyn Capturer>> {
+    fn open(&self, fps: u8, max_short: u16, draw: bool, high_res: bool) -> Result<Box<dyn Capturer>> {
         match self {
-            Self::Display(i) => open(*i, fps, max_short, draw),
+            Self::Display(i) => open(*i, fps, max_short, draw, high_res),
             #[cfg(windows)]
             Self::Window(target) => window::open(target.clone()),
             #[cfg(target_os = "linux")]
@@ -581,7 +583,17 @@ impl Source {
     }
 
     pub(super) fn subscribe(&self, fps: u8, max_short: u16, draw: bool) -> Subscription {
-        let key = self.key(max_short, draw);
+        self.subscribe_with_cap(fps, max_short, draw, false)
+    }
+
+    pub(super) fn subscribe_with_cap(
+        &self,
+        fps: u8,
+        max_short: u16,
+        draw: bool,
+        high_res: bool,
+    ) -> Subscription {
+        let key = self.key(max_short, draw, high_res);
         let index = key.0;
         let want = Want { fps, draw };
         let mut hub = HUB.lock().unwrap();
@@ -613,8 +625,9 @@ impl Source {
 const REPORT_AFTER: u32 = 4;
 
 fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
-    let (index, max_short, system_cursor, _) = shared.key;
-    info!(screen = index, max_short, system_cursor, "capture started");
+    let (index, max_short, system_cursor, high_res_flag) = shared.key;
+    let high_res = high_res_flag != 0;
+    info!(screen = index, max_short, system_cursor, high_res, "capture started");
     raise_priority();
     // 采集线程整体使用物理像素坐标
     #[cfg(windows)]
@@ -632,7 +645,7 @@ fn capture_loop(shared: Arc<CaptureShared>, source: Source) {
     while !shared.stop.load(Ordering::Acquire) {
         let c = match cap.as_mut() {
             Some(c) => c,
-            None => match source.open(shared.max_fps(), max_short, system_cursor) {
+            None => match source.open(shared.max_fps(), max_short, system_cursor, high_res) {
                 Ok(c) => {
                     failures = 0;
                     fps = shared.max_fps();
@@ -740,12 +753,24 @@ pub(crate) fn wire_detail(e: &anyhow::Error) -> String {
 
 /// `cursor`：让系统把光标画进采集到的画面里（macOS，见模块说明）；别的平台总是 false
 #[cfg(windows)]
-fn open(index: u8, _fps: u8, _max_short: u16, _cursor: bool) -> anyhow::Result<Box<dyn Capturer>> {
+fn open(
+    index: u8,
+    _fps: u8,
+    _max_short: u16,
+    _cursor: bool,
+    _high_res: bool,
+) -> anyhow::Result<Box<dyn Capturer>> {
     Ok(Box::new(dxgi::DxgiCapturer::open(index)?))
 }
 
 #[cfg(target_os = "linux")]
-fn open(index: u8, _fps: u8, _max_short: u16, _cursor: bool) -> anyhow::Result<Box<dyn Capturer>> {
+fn open(
+    index: u8,
+    _fps: u8,
+    _max_short: u16,
+    _cursor: bool,
+    _high_res: bool,
+) -> anyhow::Result<Box<dyn Capturer>> {
     anyhow::ensure!(
         !super::wayland::active(),
         "Wayland capture requires a sharing session"
@@ -754,14 +779,26 @@ fn open(index: u8, _fps: u8, _max_short: u16, _cursor: bool) -> anyhow::Result<B
 }
 
 #[cfg(target_os = "macos")]
-fn open(index: u8, fps: u8, max_short: u16, cursor: bool) -> anyhow::Result<Box<dyn Capturer>> {
+fn open(
+    index: u8,
+    fps: u8,
+    max_short: u16,
+    cursor: bool,
+    high_res: bool,
+) -> anyhow::Result<Box<dyn Capturer>> {
     Ok(Box::new(sck::SckCapturer::open(
-        index, fps, max_short, cursor,
+        index, fps, max_short, cursor, high_res,
     )?))
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-fn open(_index: u8, _fps: u8, _max_short: u16, _cursor: bool) -> anyhow::Result<Box<dyn Capturer>> {
+fn open(
+    _index: u8,
+    _fps: u8,
+    _max_short: u16,
+    _cursor: bool,
+    _high_res: bool,
+) -> anyhow::Result<Box<dyn Capturer>> {
     anyhow::bail!("screen capture isn't supported on this platform yet")
 }
 
@@ -826,7 +863,7 @@ mod tests {
 
         let settings = QualitySettings::default();
         let source = Source::Display(u8::MAX);
-        let key = source.key(settings.max_short, false);
+        let key = source.key(settings.max_short, false, false);
         let shared = Arc::new(CaptureShared {
             key,
             slot: FrameSlot::new(),

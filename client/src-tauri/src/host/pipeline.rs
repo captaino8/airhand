@@ -210,7 +210,8 @@ fn run(
     let mut settings = *ctrl.settings.lock().unwrap();
     // 控制端的游戏模式要光标画进画面：读带光标的那一路（见 capture 的"带光标的画面"）
     let mut draw = settings.draw_cursor;
-    let mut sub = screen.subscribe(settings.fps, settings.max_short, draw);
+    let mut high_res = settings.codec != airhand_proto::session::Codec::H264;
+    let mut sub = screen.subscribe_with_cap(settings.fps, settings.max_short, draw, high_res);
     let mut enc: Option<Encoder> = None;
     // 硬件编码器连续失败时改用软件编码；GPU 零拷贝连续失败时硬件编码器改用内存里的画面
     let mut hw_failures = 0u32;
@@ -244,21 +245,25 @@ fn run(
             ver = v;
             let prev_short = settings.max_short;
             settings = *ctrl.settings.lock().unwrap();
+            let next_high_res = settings.codec != airhand_proto::session::Codec::H264;
             // 只有 macOS 在采集时缩放，其余平台改分辨率不用换采集
-            let resized = cfg!(target_os = "macos") && settings.max_short != prev_short;
+            let resized = cfg!(target_os = "macos")
+                && (settings.max_short != prev_short || next_high_res != high_res);
             if resized || settings.draw_cursor != draw {
                 // 换一路采集：旧的画面不再用，等新的一路的第一帧（采集一开始就会给）；光标状态重新发。
                 // 只是要不要光标变了：画面只差一个光标，接着编增量帧，不用关键帧
                 info!(
                     max_short = settings.max_short,
                     draw = settings.draw_cursor,
+                    high_res = next_high_res,
                     "switching the capture"
                 );
                 if resized {
                     ctrl.force_key.store(true, Ordering::Release);
                 }
                 draw = settings.draw_cursor;
-                sub = screen.subscribe(settings.fps, settings.max_short, draw);
+                high_res = next_high_res;
+                sub = screen.subscribe_with_cap(settings.fps, settings.max_short, draw, high_res);
                 (frame_seq, cursor_seq, shape_seq) = (0, 0, 0);
                 last_frame = None;
                 refine_left = 0;

@@ -35,7 +35,8 @@ use objc2_video_toolbox::{
     kVTCompressionPropertyKey_AverageBitRate, kVTCompressionPropertyKey_ColorPrimaries,
     kVTCompressionPropertyKey_DataRateLimits, kVTCompressionPropertyKey_ExpectedFrameRate,
     kVTCompressionPropertyKey_MaxKeyFrameInterval, kVTCompressionPropertyKey_ProfileLevel,
-    kVTCompressionPropertyKey_RealTime, kVTCompressionPropertyKey_TransferFunction,
+    kVTCompressionPropertyKey_Quality, kVTCompressionPropertyKey_RealTime,
+    kVTCompressionPropertyKey_TransferFunction,
     kVTCompressionPropertyKey_YCbCrMatrix, kVTEncodeFrameOptionKey_ForceKeyFrame,
     kVTProfileLevel_H264_High_AutoLevel, kVTProfileLevel_HEVC_Main_AutoLevel,
     kVTVideoEncoderSpecification_EnableLowLatencyRateControl,
@@ -285,6 +286,10 @@ impl VtEncoder {
             }
         }
         me.set_bitrate(kbps);
+        // 高码率桌面（≥ 20 Mbps）提示编码器优先保留锐利文字与细线边缘细节（不支持的编码器忽略）
+        if kbps >= 20_000 {
+            let _ = unsafe { me.set(kVTCompressionPropertyKey_Quality, &CFNumber::new_f64(0.85)) };
+        }
         let status = unsafe { me.session.prepare_to_encode_frames() };
         if status != 0 {
             bail!("VideoToolbox can't prepare the encoder (OSStatus {status})");

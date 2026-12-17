@@ -15,7 +15,7 @@ export const PRESETS: Preset[] = [
   { id: "balanced", settings: { fps: 30, bitrateKbps: 4000, maxShort: 1080, adaptive: true } },
   { id: "smooth", settings: { fps: 60, bitrateKbps: 8000, maxShort: 1080, adaptive: true } },
   { id: "hd", settings: { fps: 60, bitrateKbps: 16000, maxShort: 1440, adaptive: true } },
-  { id: "native", settings: { fps: 60, bitrateKbps: 30000, maxShort: 0, adaptive: true } },
+  { id: "native", settings: { fps: 60, bitrateKbps: 50000, maxShort: 0, adaptive: true } },
 ];
 
 export const DEFAULT_PRESET: PresetId = "balanced";

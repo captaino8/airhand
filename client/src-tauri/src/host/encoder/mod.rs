@@ -37,9 +37,12 @@ use tracing::warn;
 
 use super::capture::{Frame, GpuFrame};
 
-/// 硬件编码器安全分辨率上限（覆盖 4K 3840×2160 与 MacBook Pro 16" Retina 3456×2234，同时不超出 WebCodecs H.264 硬解上限）
+/// H.264 硬件编码器安全分辨率上限（覆盖 4K 3840×2160 与 MacBook Pro 16" Retina 3456×2234，不超出 WebCodecs H.264 硬解上限）
 const MAX_LONG: u32 = 4096;
 const MAX_SHORT: u32 = 2304;
+/// HEVC (H.265) / AV1 硬件编码器 8K 原生上限（覆盖双 6K Retina 6112×3438 / Pro Display XDR 6016×3384 1:1 点对点）
+const HEVC_MAX_LONG: u32 = 7680;
+const HEVC_MAX_SHORT: u32 = 4320;
 /// OpenH264 Level 5.2 软件编码兜底上限
 const SOFT_MAX_LONG: u32 = 3840;
 const SOFT_MAX_SHORT: u32 = 2160;
@@ -189,9 +192,19 @@ fn target_size_capped(
     (even(w), even(h))
 }
 
-/// 根据短边上限计算输出分辨率（偶数、不超过编码器上限）。`max_short = 0` 表示不限制。
+/// 根据短边上限计算输出分辨率（偶数、不超过 H.264 编码器上限）。`max_short = 0` 表示不限制。
 pub fn target_size(src_w: u32, src_h: u32, max_short: u16) -> (u32, u32) {
     target_size_capped(src_w, src_h, max_short, MAX_LONG, MAX_SHORT)
+}
+
+/// 按编码格式计算输出分辨率：H.265 / AV1 放开至 8K（7680×4320）实现 5K/6K Retina 点对点；H.264 保持 4096×2304 安全上限。
+pub fn target_size_for(codec: Codec, src_w: u32, src_h: u32, max_short: u16) -> (u32, u32) {
+    match codec {
+        Codec::H265 | Codec::AV1 => {
+            target_size_capped(src_w, src_h, max_short, HEVC_MAX_LONG, HEVC_MAX_SHORT)
+        }
+        _ => target_size_capped(src_w, src_h, max_short, MAX_LONG, MAX_SHORT),
+    }
 }
 
 /// 被控端支持的编码格式（H.264 永远可用，其余取决于是否有硬件编码器）。
@@ -327,7 +340,6 @@ impl Encoder {
     ) -> Result<Self> {
         let started = std::time::Instant::now();
         let (src_w, src_h) = (frame.width, frame.height);
-        let (w, h) = target_size(src_w, src_h, s.max_short);
         let gpu = frame.gpu.as_ref().filter(|_| allow_gpu);
         #[allow(unused_mut)]
         let mut inner: Option<Box<dyn VideoEncoder>> = None;
@@ -342,7 +354,8 @@ impl Encoder {
                 if codec != Codec::H264 && !available_codecs().contains(&codec) {
                     continue;
                 }
-                match hardware_encoder(codec, (w, h), s.fps, kbps, gpu) {
+                let (cw, ch) = target_size_for(codec, src_w, src_h, s.max_short);
+                match hardware_encoder(codec, (cw, ch), s.fps, kbps, gpu) {
                     Ok(e) => {
                         inner = Some(e);
                         break;
@@ -364,6 +377,7 @@ impl Encoder {
         };
         let gpu = gpu.is_some() && inner.takes_gpu();
         let i = inner.info();
+        let (w, h) = (i.width, i.height);
         let took_ms = started.elapsed().as_millis() as u64;
         info!(encoder = %i.name, hw = i.hardware, gpu, codec = ?i.codec, src_w, src_h, w, h, kbps, took_ms, "encoder created");
         Ok(Self {
@@ -482,6 +496,10 @@ mod tests {
         assert_eq!(target_size(1921, 1081, 0), (1920, 1080));
         assert_eq!(target_size(5120, 2880, 0), (4096, 2304));
         assert_eq!(target_size(6016, 3384, 0), (4096, 2304));
+        assert_eq!(target_size_for(Codec::H265, 6112, 3438, 0), (6112, 3438));
+        assert_eq!(target_size_for(Codec::H265, 3438, 6112, 0), (3438, 6112));
+        assert_eq!(target_size_for(Codec::H265, 5120, 2880, 0), (5120, 2880));
+        assert_eq!(target_size_for(Codec::H264, 6112, 3438, 0), (4096, 2304));
         assert_eq!(target_size(3456, 2234, 0), (3456, 2234));
         assert_eq!(target_size(1440, 2560, 0), (1440, 2560));
         assert_eq!(target_size(3840, 2160, 1080), (1920, 1080));
