@@ -20,7 +20,6 @@ import {
   saveCanvasScreenshot,
   type MacClipFilesStatus,
 } from "./phase3-api";
-import { phase4Api, type NativeRendererStatus } from "./phase4-api";
 
 const DROP_CHUNK = 192 * 1024;
 
@@ -30,7 +29,6 @@ export function SessionToolsBar({ s }: { s: RemoteSession }) {
   const [clipPaused, setClipPaused] = useState(false);
   const [clipToast, setClipToast] = useState<string | null>(null);
   const [macOffer, setMacOffer] = useState<MacClipFilesStatus | null>(null);
-  const [nativeStatus, setNativeStatus] = useState<NativeRendererStatus | null>(null);
   const [recording, setRecording] = useState(false);
   const [dropProgress, setDropProgress] = useState<{
     name: string;
@@ -53,16 +51,14 @@ export function SessionToolsBar({ s }: { s: RemoteSession }) {
     let alive = true;
     const poll = async () => {
       try {
-        const [cs, ms, ns] = await Promise.all([
+        const [cs, ms] = await Promise.all([
           phase3Api.clipboardStatus(),
           phase3Api.macClipfilesStatus(),
-          phase4Api.nativeStatus(),
         ]);
         if (!alive) return;
         setClipPaused(cs.paused);
         if (cs.lastError) setClipToast(cs.lastError);
         setMacOffer(ms.active ? ms : null);
-        setNativeStatus(ns);
       } catch {
         // ignore non-desktop
       }
@@ -163,31 +159,6 @@ export function SessionToolsBar({ s }: { s: RemoteSession }) {
     }
     const ok = saveCanvasScreenshot(canvas, s.hostName || s.code);
     setClipToast(ok ? "已保存远端高清截屏到本地" : "截屏失败");
-  };
-
-  const handleToggleNativeRenderer = async () => {
-    try {
-      const attachedHere = nativeStatus?.active && nativeStatus.channel === s.mediaChannel;
-      if (attachedHere) {
-        const next = await phase4Api.nativeDetach();
-        setNativeStatus(next);
-        setClipToast("已关闭原生 GPU 渲染窗口");
-      } else {
-        const title = `Airhand Native · ${s.hostName || s.code}`;
-        const next = await phase4Api.nativeAttach(s.mediaChannel, title);
-        setNativeStatus(next);
-        s.requestKeyframeNow();
-        setClipToast(`已开启原生渲染（${next.backend}，EDR ${next.edrHeadroom.toFixed(1)}×）`);
-      }
-    } catch (e) {
-      setClipToast(`原生渲染开启失败：${String(e)}`);
-    }
-  };
-
-  const handleToggleHdr = () => {
-    const next = !(s.hdrState?.active ?? false);
-    s.setHdr(next);
-    setClipToast(next ? "已请求切换 10-bit HDR10 (HEVC Main10 PQ)" : "已切回 8-bit SDR");
   };
 
   const handleToggleRecord = () => {
@@ -340,36 +311,13 @@ export function SessionToolsBar({ s }: { s: RemoteSession }) {
                 </button>
               </>
             )}
-            {s.hdrState?.supported && (
-              <button
-                type="button"
-                className={`custom-tools-row ${s.hdrState.active ? "active" : ""}`}
-                onClick={handleToggleHdr}
-              >
-                <span>10-bit HDR10</span>
-                <span className="custom-tools-meta">{s.hdrState.active ? "开" : "关"}</span>
-              </button>
-            )}
-            {isDesktopCustomAvailable() && nativeStatus?.supported && (
-              <button
-                type="button"
-                className={`custom-tools-row ${nativeStatus.active && nativeStatus.channel === s.mediaChannel ? "active" : ""}`}
-                title="打开独立原生 Metal / D3D11 仅画面预览窗（用于 10-bit EDR/HDR10 高亮输出，日常操控请用主窗口）"
-                onClick={() => void handleToggleNativeRenderer()}
-              >
-                <span>原生 HDR 预览窗</span>
-                <span className="custom-tools-meta">
-                  {nativeStatus.active && nativeStatus.channel === s.mediaChannel ? "已开启" : "仅画面"}
-                </span>
-              </button>
-            )}
           </div>
         )}
         <button
           type="button"
           className={`custom-tools-trigger ${dockOpen ? "open" : ""} ${recording ? "recording" : ""}`}
           onClick={() => setDockOpen((v) => !v)}
-          title="锁屏解锁、文件管理、截屏、录屏、剪贴板与 HDR 工具"
+          title="锁屏解锁、文件管理、截屏、录屏与剪贴板工具"
         >
           <span>{recording ? "● 录屏中" : dockOpen ? "收起" : "工具"}</span>
         </button>
