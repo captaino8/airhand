@@ -77,6 +77,7 @@ import { hasDrifted } from "./host-resolution";
 import { renderPlan, type Area } from "./enhance";
 import { hitTest, layoutTiles, placeDisplays, type Rect } from "./screens";
 import { Popout } from "./popout";
+import { ApplicationWindow } from "./application-window";
 import { ViewScroll } from "./scroll-style";
 import { OS } from "./platform";
 import type { LockState } from "../custom/phase2-api";
@@ -1494,6 +1495,11 @@ export class RemoteSession implements GamepadTarget {
     const area = p.viewport;
     if (!c || !area) return;
     const dpr = p.dpr;
+    // 应用的外框本身跟随画面尺寸。让 CSS 铺满，不做桌面 fitSize 的二次缩放和留边。
+    if (d.app) {
+      this.sendLayout(i, area, area);
+      return;
+    }
     const display = this.displays.find((x) => x.name === d.name);
     const { w: fw, h: fh } = this.frames[i] ?? (display ? { w: display.width, h: display.height } : this.frameSize(i));
     const size = fitSize(fw, fh, area.w, area.h);
@@ -2165,6 +2171,9 @@ export class RemoteSession implements GamepadTarget {
       const w = ev.windows[0];
       // 用户已经退回列表：忽略与命令交错到达的窗口更新。
       if (!w || w.id !== this.appWindow?.id) return;
+      const app = this.popouts.get(this.displays[0].name)?.app;
+      if (ev.state !== "minimized") app?.update(w);
+      else if (this.appInteractive) app?.minimize();
       this.setApplication(w);
       this.appState = ev.state;
       if (this.appFirstSeq !== ev.firstSeq) {
@@ -2203,9 +2212,15 @@ export class RemoteSession implements GamepadTarget {
 
   activateApplication() {
     if (this.appWindow && this.sid !== null) {
-      this.command({ cmd: "application", sid: this.sid, window: this.appWindow.id });
+      this.requestActivation();
       if (this.isPopped(0)) this.focusPopout(0);
       else this.focus();
+    }
+  }
+
+  private requestActivation() {
+    if (this.appWindow && this.sid !== null && this.state === "live" && !this.disposed) {
+      this.command({ cmd: "application", sid: this.sid, window: this.appWindow.id });
     }
   }
 
@@ -2275,14 +2290,42 @@ export class RemoteSession implements GamepadTarget {
     input.setRemoteCursorHidden(!this.cursorVisible);
     const d: Detached = { name, popout, input };
     this.popouts.set(name, d);
+    const frames = api.popouts;
+    if (this.application && this.appWindow && frames) {
+      popout.root.classList.add("seamless");
+      d.app = new ApplicationWindow(this.appWindow, popout.viewport, (action) => {
+        void frames.app(popout.label, action).catch(() => {});
+      }, (size) => {
+        if (this.disposed || this.sid === null || !this.appInteractive || !this.appWindow
+          || this.popouts.get(name) !== d || popout.hidden) return false;
+        this.command({ cmd: "application", sid: this.sid, window: this.appWindow.id, size });
+        return true;
+      });
+      input.windowDrag = d.app;
+      // 切到另一个应用后，用户用 Alt+Tab 切回来也应能直接打字；不要在后台反复抢焦点。
+      popout.onFocus = () => {
+        if (this.appState === "inactive") this.requestActivation();
+      };
+    }
     // 用户关掉了窗口：放回主窗口
     popout.onClosed = () => {
       if (this.popouts.get(name) !== d) return;
       this.dropPopout(name);
       this.popoutsChanged();
     };
-    popout.onResize = () => this.layout();
-    popout.onVisibilityChange = () => this.syncVideo();
+    popout.onResize = () => {
+      if (!popout.hidden) d.app?.resized(popout.viewport);
+      this.layout();
+    };
+    popout.onVisibilityChange = () => {
+      this.syncVideo();
+      if (!d.app) return;
+      if (popout.hidden) d.app.cancel();
+      else {
+        d.app.restored(popout.viewport);
+        if (this.appState === "minimized") this.requestActivation();
+      }
+    };
     popout.onChange = () => {
       this.applyCursor();
       this.emit();
@@ -2298,8 +2341,11 @@ export class RemoteSession implements GamepadTarget {
     const d = this.popouts.get(name);
     if (!d) return;
     this.popouts.delete(name);
+    d.app?.cancel();
     d.input.dispose();
     d.popout.onClosed = null;
+    d.popout.onFocus = null;
+    d.popout.onResize = null;
     d.popout.onVisibilityChange = null;
     d.popout.close();
     this.releaseAll();
@@ -2638,6 +2684,8 @@ interface Detached {
   popout: Popout;
   /** 那个窗口里的画面上的鼠标键盘 */
   input: RemoteInput;
+  /** 只有桌面版的应用弹窗接管本机窗口的拖动和大小。 */
+  app?: ApplicationWindow;
 }
 
 /** 光标的一个形状（RGBA，非预乘） */

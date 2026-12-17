@@ -1299,7 +1299,7 @@ impl Platform for Desktop {
                 }
             }
             // 终端会话的请求由会话自己处理（见 airhand_link::host::terminal），到不了这里
-            Request::Terminal(_) | Request::Application(_) => {}
+            Request::Terminal(_) | Request::Application(_) | Request::ResizeApplication { .. } => {}
             Request::Unlock(password) => {
                 let res = tokio::task::spawn_blocking(move || {
                     crate::custom::unlock::perform_unlock(password)
