@@ -47,10 +47,14 @@ impl Controls {
 
 impl Wanted {
     fn status(&self, id: u64, extension: bool) -> Option<Status> {
+        #[cfg(windows)]
+        let saver_on = self.wants_saver(Instant::now());
+        #[cfg(not(windows))]
+        let saver_on = false;
         if !self.running
             || !self.usable
             || self.stopping
-            || self.wants_saver(Instant::now())
+            || saver_on
             || !self.sessions.contains(&id)
             || self.extending() != extension
         {
@@ -214,7 +218,10 @@ mod tests {
         assert_eq!(w.controls.desktop, custom);
         w.extensions.clear();
         w.holders.insert(1);
-        w.active_saver = true;
-        assert!(!w.configure(1, false, custom));
+        #[cfg(windows)]
+        {
+            w.active_saver = true;
+            assert!(!w.configure(1, false, custom));
+        }
     }
 }

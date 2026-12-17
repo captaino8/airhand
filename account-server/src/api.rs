@@ -31,6 +31,10 @@ struct RegisterBody {
     invite_code: String,
     #[serde(default)]
     device_label: String,
+    #[serde(default)]
+    controller_key: Option<String>,
+    #[serde(default)]
+    platform: String,
 }
 
 #[derive(Deserialize)]
@@ -41,6 +45,20 @@ struct LoginBody {
     password: String,
     #[serde(default)]
     device_label: String,
+    #[serde(default)]
+    controller_key: Option<String>,
+    #[serde(default)]
+    platform: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RegisterControllerBody {
+    controller_key: String,
+    #[serde(default)]
+    device_label: String,
+    #[serde(default)]
+    platform: String,
 }
 
 #[derive(Deserialize)]
@@ -203,12 +221,37 @@ pub fn handle(state: &Arc<AppState>, req: &HttpRequest) -> HttpResponse {
             Ok(devices) => HttpResponse::ok(&json!({ "devices": devices })),
             Err(e) => HttpResponse::error(500, e.to_string()),
         }),
+        ("POST", "/api/v1/controllers/register") => with_auth(state, req, |claims| {
+            let body: RegisterControllerBody = match req.json() {
+                Ok(b) => b,
+                Err(e) => return HttpResponse::error(400, format!("invalid body: {e}")),
+            };
+            match state.db.register_controller_key(
+                claims.sub,
+                &claims.jti,
+                &body.controller_key,
+                &body.device_label,
+                &body.platform,
+            ) {
+                Ok(keys) => HttpResponse::ok(&json!({
+                    "ok": true,
+                    "trustedControllerKeys": keys,
+                })),
+                Err(e) => HttpResponse::error(400, e.to_string()),
+            }
+        }),
+        ("GET", "/api/v1/controllers/trusted") => with_auth(state, req, |claims| {
+            match state.db.list_trusted_controller_keys(claims.sub) {
+                Ok(keys) => HttpResponse::ok(&json!({ "trustedControllerKeys": keys })),
+                Err(e) => HttpResponse::error(500, e.to_string()),
+            }
+        }),
         ("POST", "/api/v1/devices/heartbeat") => with_auth(state, req, |claims| {
             let body: HeartbeatInput = match req.json() {
                 Ok(b) => b,
                 Err(e) => return HttpResponse::error(400, format!("invalid heartbeat: {e}")),
             };
-            match state.db.heartbeat(claims.sub, body) {
+            match state.db.heartbeat(claims.sub, &claims.jti, body) {
                 Ok(reply) => HttpResponse::ok(&reply),
                 Err(e) => HttpResponse::error(400, e.to_string()),
             }
@@ -501,7 +544,14 @@ fn register(state: &Arc<AppState>, req: &HttpRequest) -> HttpResponse {
         Err(_) => return HttpResponse::error(409, "该邮箱或手机号已注册"),
     };
     state.db.record_audit(Some(user.id), &user.username, "auth.register", &body.device_label, "");
-    issue_session(state, user.id, &user.username, &body.device_label)
+    issue_session(
+        state,
+        user.id,
+        &user.username,
+        &body.device_label,
+        body.controller_key.as_deref(),
+        &body.platform,
+    )
 }
 
 fn login(state: &Arc<AppState>, req: &HttpRequest) -> HttpResponse {
@@ -523,7 +573,14 @@ fn login(state: &Arc<AppState>, req: &HttpRequest) -> HttpResponse {
         return HttpResponse::error(401, "邮箱/手机号或密码错误");
     }
     state.db.record_audit(Some(user.id), &user.username, "auth.login", &body.device_label, "");
-    issue_session(state, user.id, &user.username, &body.device_label)
+    issue_session(
+        state,
+        user.id,
+        &user.username,
+        &body.device_label,
+        body.controller_key.as_deref(),
+        &body.platform,
+    )
 }
 
 fn issue_session(
@@ -531,12 +588,19 @@ fn issue_session(
     user_id: i64,
     username: &str,
     device_label: &str,
+    controller_key: Option<&str>,
+    platform: &str,
 ) -> HttpResponse {
     let now = now_secs();
     let expires_at = now + TOKEN_TTL_SECS;
     let jti = random_hex(16);
     if let Err(e) = state.db.create_session(&jti, user_id, device_label, expires_at) {
         return HttpResponse::error(500, e.to_string());
+    }
+    if let Some(ck) = controller_key.map(str::trim).filter(|s| !s.is_empty()) {
+        let _ = state
+            .db
+            .register_controller_key(user_id, &jti, ck, device_label, platform);
     }
     let claims = Claims {
         sub: user_id,

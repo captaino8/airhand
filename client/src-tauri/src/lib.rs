@@ -1342,14 +1342,29 @@ pub fn run() {
                 )))
             };
             app.state::<AppState>().services.lock().unwrap().host = hosting;
-            // Fork Phase 2: start background account sync (heartbeat + cross-subnet WoL + remote kick) and LAN discovery.
+            // Fork Phase 2: start background account sync (heartbeat + same-account trust + cross-subnet WoL + remote kick) and LAN discovery.
             {
                 let kick_handle = handle.clone();
+                let trust_handle = handle.clone();
                 custom::account::start_background_sync(
                     hub.clone(),
                     std::sync::Arc::new(move || {
                         if let Some(h) = &kick_handle.state::<AppState>().services.lock().unwrap().host {
                             h.send(HostCmd::KickAll);
+                        }
+                    }),
+                    std::sync::Arc::new(move |keys| {
+                        #[cfg(windows)]
+                        {
+                            if let Some(Hosting::Service(link)) =
+                                &trust_handle.state::<AppState>().services.lock().unwrap().host
+                            {
+                                link.send(winsvc::ipc::ToAgent::SyncAccountTrust { keys });
+                            }
+                        }
+                        #[cfg(not(windows))]
+                        {
+                            let _ = (&trust_handle, keys);
                         }
                     }),
                 );

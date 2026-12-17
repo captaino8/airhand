@@ -155,7 +155,7 @@ impl Gate for DesktopGate {
     }
 
     fn is_known(&self, key: &PublicKey) -> bool {
-        self.pairing.is_known(key)
+        self.pairing.is_known(key) || crate::custom::account::is_trusted_controller_key(key)
     }
 
     /// 远程终端：本机用户没关掉就提供（见 `host::terminal`）
@@ -251,5 +251,58 @@ mod tests {
         gate.reset();
         assert!(!gate.is_known(&key));
         assert_eq!(hub.borrow().host.paired, 0);
+    }
+
+    /// 同账号控制端公钥通过 Noise_IK 无需配对码直接放行；退出账号清空后立即拒绝
+    #[tokio::test]
+    async fn same_account_trusted_controller_admits_noise_ik_without_pairing_code() {
+        use airhand_link::secure::{
+            InitiatorParams, ResponderParams, controller_intro, initiate, respond,
+        };
+        let hub = crate::status::new_hub();
+        let gate = DesktopGate::load(hub.clone());
+        let controller_id = Identity::generate();
+        let controller_hex = hex(controller_id.public());
+
+        crate::custom::account::replace_trusted_keys(&[controller_hex]);
+        assert!(gate.is_known(controller_id.public()));
+
+        let intro = controller_intro(
+            "MacBook",
+            "macOS",
+            Default::default(),
+            false,
+            Vec::new(),
+            false,
+        );
+        let (a, b) = tokio::io::duplex(65536);
+        let (mut ar, mut aw) = tokio::io::split(a);
+        let (br, mut bw) = tokio::io::split(b);
+        let (initiator, init) = initiate(InitiatorParams {
+            code: 654321,
+            me: &controller_id,
+            host_key: Some(*gate.identity().public()),
+            pairing: None,
+            intro: &intro,
+        })
+        .unwrap();
+        let (ctrl_res, host_res) = tokio::join!(
+            initiator.finish(&mut ar, &mut aw),
+            respond(
+                &init,
+                &mut bw,
+                async { Ok(br) },
+                ResponderParams {
+                    code: 654321,
+                    gate: &*gate,
+                }
+            ),
+        );
+        assert!(ctrl_res.is_ok(), "same-account Noise_IK should succeed: {:?}", ctrl_res.err());
+        assert!(host_res.is_ok(), "host should admit same-account controller: {:?}", host_res.err());
+
+        // Simulate logout: trusted keys cleared -> no longer known without pairing code
+        crate::custom::account::replace_trusted_keys(&[]);
+        assert!(!gate.is_known(controller_id.public()));
     }
 }

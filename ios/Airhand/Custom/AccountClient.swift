@@ -2,6 +2,7 @@
 // Supports login/register, cloud device list with live online/locked status, cross-subnet WoL,
 // and one-time guest assist codes. Never uploads host OS unlock passwords.
 
+import CryptoKit
 import Foundation
 
 public struct CloudAccountDevice: Codable, Identifiable, Sendable {
@@ -88,27 +89,58 @@ public actor AccountSidecarClient {
         self.token = token
     }
 
-    public func login(username: String, password: String, deviceLabel: String = "iOS") async throws -> AccountAuthResponse {
-        let body: [String: Any] = [
+    public static func deriveX25519PublicKeyHex(fromPrivateHex raw: String?) -> String? {
+        guard let raw else { return nil }
+        let clean = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard clean.count == 64 else { return nil }
+        var bytes = Data(capacity: 32)
+        var idx = clean.startIndex
+        for _ in 0..<32 {
+            let next = clean.index(idx, offsetBy: 2)
+            guard let byte = UInt8(clean[idx..<next], radix: 16) else { return nil }
+            bytes.append(byte)
+            idx = next
+        }
+        guard let priv = try? Curve25519.KeyAgreement.PrivateKey(rawRepresentation: bytes) else {
+            return nil
+        }
+        return priv.publicKey.rawRepresentation.map { String(format: "%02x", $0) }.joined()
+    }
+
+    public func login(username: String, password: String, deviceLabel: String = "iOS", controllerKey: String? = nil) async throws -> AccountAuthResponse {
+        var body: [String: Any] = [
             "username": username,
             "password": password,
             "deviceLabel": deviceLabel,
+            "platform": "ios",
         ]
+        if let controllerKey, !controllerKey.isEmpty { body["controllerKey"] = controllerKey }
         let reply: AccountAuthResponse = try await request(method: "POST", path: "/api/v1/auth/login", body: body, auth: false)
         self.token = reply.token
         return reply
     }
 
-    public func register(username: String, password: String, inviteCode: String, deviceLabel: String = "iOS") async throws -> AccountAuthResponse {
-        let body: [String: Any] = [
+    public func register(username: String, password: String, inviteCode: String, deviceLabel: String = "iOS", controllerKey: String? = nil) async throws -> AccountAuthResponse {
+        var body: [String: Any] = [
             "username": username,
             "password": password,
             "inviteCode": inviteCode,
             "deviceLabel": deviceLabel,
+            "platform": "ios",
         ]
+        if let controllerKey, !controllerKey.isEmpty { body["controllerKey"] = controllerKey }
         let reply: AccountAuthResponse = try await request(method: "POST", path: "/api/v1/auth/register", body: body, auth: false)
         self.token = reply.token
         return reply
+    }
+
+    public func registerControllerKey(_ controllerKey: String, deviceLabel: String = "iOS") async throws {
+        let body: [String: Any] = [
+            "controllerKey": controllerKey,
+            "deviceLabel": deviceLabel,
+            "platform": "ios",
+        ]
+        _ = try await requestRaw(method: "POST", path: "/api/v1/controllers/register", body: body, auth: true)
     }
 
     public func logout() async {

@@ -56,6 +56,8 @@ pub struct DeviceRecord {
 pub struct HeartbeatInput {
     pub device_id: Option<String>,
     pub host_key: String,
+    #[serde(default)]
+    pub controller_key: Option<String>,
     pub relay_server: String,
     pub control_code: String,
     pub name: String,
@@ -89,6 +91,8 @@ pub struct HeartbeatReply {
     pub device_id: String,
     pub kick_requested: bool,
     pub pending_wol: Vec<WolJob>,
+    #[serde(default)]
+    pub trusted_controller_keys: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -251,11 +255,25 @@ impl Db {
                 detail TEXT NOT NULL DEFAULT '',
                 created_at INTEGER NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS account_controllers (
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                controller_key TEXT NOT NULL,
+                session_jti TEXT NOT NULL DEFAULT '',
+                device_label TEXT NOT NULL DEFAULT '',
+                platform TEXT NOT NULL DEFAULT '',
+                last_seen_ms INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (user_id, controller_key)
+            );
             ",
         )?;
-        // Backfill `is_admin` on pre-existing SQLite databases.
+        // Backfill columns on pre-existing SQLite databases.
         let _ = conn.execute(
             "ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE devices ADD COLUMN controller_key TEXT NOT NULL DEFAULT ''",
             [],
         );
         Ok(Self {
@@ -395,15 +413,56 @@ impl Db {
             "UPDATE sessions SET revoked = 1 WHERE jti = ?1 AND user_id = ?2",
             params![jti, user_id],
         )?;
+        let _ = conn.execute(
+            "DELETE FROM account_controllers WHERE user_id = ?1 AND session_jti = ?2",
+            params![user_id, jti],
+        );
         Ok(())
     }
 
-    pub fn heartbeat(&self, user_id: i64, input: HeartbeatInput) -> Result<HeartbeatReply> {
+    pub fn register_controller_key(
+        &self,
+        user_id: i64,
+        session_jti: &str,
+        controller_key: &str,
+        device_label: &str,
+        platform: &str,
+    ) -> Result<Vec<String>> {
+        let key = normalize_hex_key(controller_key, "controllerKey")?;
         let now = now_ms();
-        let host_key = input.host_key.trim().to_ascii_lowercase();
-        if host_key.len() != 64 || !host_key.bytes().all(|b| b.is_ascii_hexdigit()) {
-            bail!("hostKey must be 64 hex characters");
-        }
+        let conn = self.conn.lock().unwrap();
+        upsert_controller_key_locked(
+            &conn,
+            user_id,
+            &key,
+            session_jti,
+            device_label,
+            platform,
+            now,
+        )?;
+        trusted_controller_keys_locked(&conn, user_id)
+    }
+
+    pub fn list_trusted_controller_keys(&self, user_id: i64) -> Result<Vec<String>> {
+        let conn = self.conn.lock().unwrap();
+        trusted_controller_keys_locked(&conn, user_id)
+    }
+
+    pub fn heartbeat(
+        &self,
+        user_id: i64,
+        session_jti: &str,
+        input: HeartbeatInput,
+    ) -> Result<HeartbeatReply> {
+        let now = now_ms();
+        let host_key = normalize_hex_key(&input.host_key, "hostKey")?;
+        let controller_key = input
+            .controller_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|k| normalize_hex_key(k, "controllerKey"))
+            .transpose()?;
         let macs_json = serde_json::to_string(&input.mac_addrs)?;
         let lans_json = serde_json::to_string(&input.lan_addrs)?;
         let config_json = input
@@ -433,10 +492,11 @@ impl Db {
                      lan_addrs_json = ?7,
                      config_json = COALESCE(?8, config_json),
                      locked = ?9,
-                     last_seen_ms = ?10,
+                     controller_key = CASE WHEN ?10 != '' THEN ?10 ELSE controller_key END,
+                     last_seen_ms = ?11,
                      kick_requested_at = 0,
-                     updated_at = ?10
-                 WHERE id = ?11 AND user_id = ?12",
+                     updated_at = ?11
+                 WHERE id = ?12 AND user_id = ?13",
                 params![
                     input.relay_server.trim(),
                     input.control_code.trim(),
@@ -447,6 +507,7 @@ impl Db {
                     lans_json,
                     config_json,
                     i64::from(input.locked),
+                    controller_key.as_deref().unwrap_or(""),
                     now,
                     id,
                     user_id,
@@ -463,14 +524,15 @@ impl Db {
                 .unwrap_or_else(|| format!("dev_{}", &host_key[..16]));
             conn.execute(
                 "INSERT INTO devices (
-                    id, user_id, host_key, relay_server, control_code, name, os, platform,
+                    id, user_id, host_key, controller_key, relay_server, control_code, name, os, platform,
                     mac_addrs_json, lan_addrs_json, config_json, locked, last_seen_ms,
                     kick_requested_at, updated_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 0, ?13)",
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 0, ?14)",
                 params![
                     id,
                     user_id,
                     host_key,
+                    controller_key.as_deref().unwrap_or(""),
                     input.relay_server.trim(),
                     input.control_code.trim(),
                     input.name.trim(),
@@ -485,6 +547,18 @@ impl Db {
             )?;
             (id, false)
         };
+
+        if let Some(ref ck) = controller_key {
+            upsert_controller_key_locked(
+                &conn,
+                user_id,
+                ck,
+                session_jti,
+                input.name.trim(),
+                input.platform.trim(),
+                now,
+            )?;
+        }
 
         // Pick up pending WoL jobs targeted at *other* devices under the same account.
         let cutoff = now - WOL_JOB_TTL_MS;
@@ -518,10 +592,13 @@ impl Db {
             );
         }
 
+        let trusted_controller_keys = trusted_controller_keys_locked(&conn, user_id)?;
+
         Ok(HeartbeatReply {
             device_id,
             kick_requested,
             pending_wol: jobs,
+            trusted_controller_keys,
         })
     }
 
@@ -600,10 +677,23 @@ impl Db {
 
     pub fn delete_device(&self, user_id: i64, device_id: &str) -> Result<bool> {
         let conn = self.conn.lock().unwrap();
+        let controller_key: Option<String> = conn
+            .query_row(
+                "SELECT controller_key FROM devices WHERE id = ?1 AND user_id = ?2",
+                params![device_id, user_id],
+                |r| r.get(0),
+            )
+            .optional()?;
         let n = conn.execute(
             "DELETE FROM devices WHERE id = ?1 AND user_id = ?2",
             params![device_id, user_id],
         )?;
+        if let Some(ck) = controller_key.filter(|k| !k.is_empty()) {
+            let _ = conn.execute(
+                "DELETE FROM account_controllers WHERE user_id = ?1 AND controller_key = ?2",
+                params![user_id, ck],
+            );
+        }
         Ok(n > 0)
     }
 
@@ -988,6 +1078,10 @@ impl Db {
             "UPDATE sessions SET revoked = 1 WHERE jti = ?1 AND revoked = 0",
             params![jti],
         )?;
+        let _ = conn.execute(
+            "DELETE FROM account_controllers WHERE session_jti = ?1",
+            params![jti],
+        );
         Ok(n > 0)
     }
 
@@ -997,6 +1091,14 @@ impl Db {
             "UPDATE sessions SET revoked = 1 WHERE user_id = ?1 AND revoked = 0",
             params![user_id],
         )?;
+        let _ = conn.execute(
+            "DELETE FROM account_controllers WHERE user_id = ?1",
+            params![user_id],
+        );
+        let _ = conn.execute(
+            "UPDATE devices SET controller_key = '' WHERE user_id = ?1",
+            params![user_id],
+        );
         Ok(n)
     }
 
@@ -1007,5 +1109,120 @@ impl Db {
             params![now_ms(), device_id],
         )?;
         Ok(n > 0)
+    }
+}
+
+fn normalize_hex_key(raw: &str, field: &str) -> Result<String> {
+    let key = raw.trim().to_ascii_lowercase();
+    if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+        bail!("{field} must be 64 hex characters");
+    }
+    Ok(key)
+}
+
+fn upsert_controller_key_locked(
+    conn: &Connection,
+    user_id: i64,
+    controller_key: &str,
+    session_jti: &str,
+    device_label: &str,
+    platform: &str,
+    now: i64,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO account_controllers (user_id, controller_key, session_jti, device_label, platform, last_seen_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(user_id, controller_key) DO UPDATE SET
+             session_jti = CASE WHEN excluded.session_jti != '' THEN excluded.session_jti ELSE account_controllers.session_jti END,
+             device_label = CASE WHEN excluded.device_label != '' THEN excluded.device_label ELSE account_controllers.device_label END,
+             platform = CASE WHEN excluded.platform != '' THEN excluded.platform ELSE account_controllers.platform END,
+             last_seen_ms = excluded.last_seen_ms",
+        params![
+            user_id,
+            controller_key,
+            session_jti.trim(),
+            device_label.trim(),
+            platform.trim(),
+            now,
+        ],
+    )?;
+    Ok(())
+}
+
+fn trusted_controller_keys_locked(conn: &Connection, user_id: i64) -> Result<Vec<String>> {
+    let now_sec = now_secs();
+    let mut stmt = conn.prepare(
+        "SELECT DISTINCT ac.controller_key
+         FROM account_controllers ac
+         LEFT JOIN sessions s ON s.jti = ac.session_jti AND s.user_id = ac.user_id
+         WHERE ac.user_id = ?1
+           AND length(ac.controller_key) = 64
+           AND (ac.session_jti = '' OR (s.jti IS NOT NULL AND s.revoked = 0 AND s.expires_at > ?2))
+         ORDER BY ac.last_seen_ms DESC
+         LIMIT 64",
+    )?;
+    let rows = stmt
+        .query_map(params![user_id, now_sec], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
+#[cfg(test)]
+mod same_account_tests {
+    use super::*;
+
+    #[test]
+    fn trusted_controller_keys_sync_and_revoke() {
+        let dir = std::env::temp_dir().join(format!("ah-acct-test-{}", random_hex(6)));
+        let db = Db::open(&dir.join("acct.db")).unwrap();
+        let user = db.create_user("13800138000", "hash").unwrap();
+        let exp = now_secs() + 3600;
+        db.create_session("jti_mac", user.id, "Mac", exp).unwrap();
+        db.create_session("jti_ios", user.id, "iPhone", exp).unwrap();
+
+        let ck_mac = "a".repeat(64);
+        let ck_ios = "b".repeat(64);
+        let hk_mac = "c".repeat(64);
+
+        let keys = db
+            .register_controller_key(user.id, "jti_ios", &ck_ios, "iPhone", "ios")
+            .unwrap();
+        assert_eq!(keys, vec![ck_ios.clone()]);
+
+        let reply = db
+            .heartbeat(
+                user.id,
+                "jti_mac",
+                HeartbeatInput {
+                    device_id: None,
+                    host_key: hk_mac,
+                    controller_key: Some(ck_mac.clone()),
+                    relay_server: "127.0.0.1:443".into(),
+                    control_code: "123456".into(),
+                    name: "Mac mini".into(),
+                    os: "macOS".into(),
+                    platform: "mac".into(),
+                    mac_addrs: vec![],
+                    lan_addrs: vec![],
+                    locked: false,
+                    config: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(reply.trusted_controller_keys.len(), 2);
+        assert!(reply.trusted_controller_keys.contains(&ck_mac));
+        assert!(reply.trusted_controller_keys.contains(&ck_ios));
+
+        // Revoking iOS session immediately removes iOS key from trusted list.
+        db.revoke_session("jti_ios", user.id).unwrap();
+        let after_logout = db.list_trusted_controller_keys(user.id).unwrap();
+        assert_eq!(after_logout, vec![ck_mac.clone()]);
+
+        // Deleting the Mac device removes its controller key too.
+        assert!(db.delete_device(user.id, &reply.device_id).unwrap());
+        let after_delete = db.list_trusted_controller_keys(user.id).unwrap();
+        assert!(after_delete.is_empty());
+
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -57,7 +57,9 @@ struct ConnectView: View {
                     codeCard
                     CloudDevicesCard(
                         serverFallback: app.settings.server,
-                        onConnect: openDevice,
+                        onConnect: { code, hostKey in
+                            app.connect(code: code, hostKey: hostKey)
+                        },
                         onSyncRelay: { server, fp in
                             if app.settings.server != server || (!fp.isEmpty && app.settings.fingerprint != fp) {
                                 app.settings.server = server

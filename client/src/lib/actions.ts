@@ -23,6 +23,8 @@ export interface OpenOptions {
   pairing?: string | null;
   /** 从已有会话开应用或重新打开标签时，沿用原服务器。 */
   server?: string;
+  /** 同账号云设备或局域网发现提供的目标公钥：首次连接即可直接走 1-RTT Noise_IK 免协助码握手。 */
+  hostKey?: string | null;
 }
 
 function targetFor(opts: OpenOptions) {
@@ -105,8 +107,13 @@ export async function openSession(code: string, settings: QualitySettings, opts:
   if (st.view !== "home") store.setView("home");
   store.patchDraft({ code, pairing: opts.pairing ?? "", busy: true, error: null, mode });
   // 我的设备里有：带着上次的重连凭证连（对方不在线时等它上线，而不是报错），连上之前就显示它的名字；
-  // 只认记着的对方公钥（带着配对码时认配对码，连上之后记下对方现在的公钥）
-  const saved = st.devices.find((d) => devices.sameDevice(d, id));
+  // 只认记着的对方公钥（带着配对码时认配对码，连上之后记下对方现在的公钥）；同账号云设备首次连接也带上 hostKey 走 Noise_IK
+  const savedMatch = st.devices.find((d) => devices.sameDevice(d, id));
+  const saved = savedMatch
+    ? { ...savedMatch, hostKey: savedMatch.hostKey ?? opts.hostKey ?? null }
+    : opts.hostKey
+      ? { name: "", os: "", resume: null, hostKey: opts.hostKey }
+      : undefined;
   const attempt: Pending = {};
   pending = attempt;
   let s: RemoteSession;
@@ -139,8 +146,13 @@ export async function openTerminal(code: string, opts: OpenOptions = {}): Promis
   if (st.draft.busy) return;
   if (st.view !== "home") store.setView("home");
   store.patchDraft({ code, pairing: opts.pairing ?? "", busy: true, error: null, mode: "terminal" });
-  // 和桌面会话一样：我的设备里有的带着上次的重连凭证、只认记着的对方公钥
-  const saved = st.devices.find((d) => devices.sameDevice(d, { server: target.server, code }));
+  // 和桌面会话一样：我的设备里有的带着上次的重连凭证、只认记着的对方公钥；同账号云设备也带上 hostKey 走 Noise_IK
+  const savedMatch = st.devices.find((d) => devices.sameDevice(d, { server: target.server, code }));
+  const saved = savedMatch
+    ? { ...savedMatch, hostKey: savedMatch.hostKey ?? opts.hostKey ?? null }
+    : opts.hostKey
+      ? { name: "", os: "", resume: null, hostKey: opts.hostKey }
+      : undefined;
   // 终端（xterm.js）用到时才加载：不开终端的不用多下载它
   const attempt: Pending = {};
   pending = attempt;

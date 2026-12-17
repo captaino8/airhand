@@ -8,6 +8,7 @@ export interface AccountStatus {
   serverUrl: string;
   username: string | null;
   deviceId: string | null;
+  trustedControllerCount?: number;
 }
 
 export interface CloudDevice {

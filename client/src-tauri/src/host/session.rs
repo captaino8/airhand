@@ -348,7 +348,7 @@ struct Desktop {
     /// 告诉过控制端的防窥状态（一样的不再发）
     privacy_sent: Option<Privacy>,
     extension_sent: Option<(ExtensionState, Option<bool>, bool)>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     virtual_sent: Option<airhand_proto::session::VirtualDisplayStatus>,
     extended_view: ExtendedView,
     /// 控制端在握手里带的重连状态。它和本机的自动防窥策略都要等到确认握手才执行。
@@ -494,7 +494,7 @@ impl Desktop {
             screens,
             privacy_sent: None,
             extension_sent: None,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             virtual_sent: None,
             extended_view: ExtendedView::default(),
             privacy_at_start: false,
@@ -534,7 +534,7 @@ impl Desktop {
     }
 
     fn send_display_status(&mut self, state: Option<ExtensionState>) -> Result<()> {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if self.identity.is_none() && !self.view_only {
             let status = self.screens.virtual_display(self.extension.is_some());
             if status != self.virtual_sent {
@@ -1214,7 +1214,7 @@ impl Platform for Desktop {
                 }
             }
             Request::VirtualDisplay(_settings) => {
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 if self.virtual_sent.is_some() && self.identity.is_none() && !self.view_only {
                     self.screens
                         .configure_virtual_display(self.extension.is_some(), _settings);

@@ -138,6 +138,20 @@ unsafe extern "C" {
         pixel_width: u32,
         pixel_height: u32,
     ) -> i32;
+    fn ah_display_set_best_mode(
+        display: u32,
+        req_w: u32,
+        req_h: u32,
+        want_hidpi: c_int,
+        out: *mut u32,
+    ) -> i32;
+    fn ah_display_restore_mode(
+        display: u32,
+        width: u32,
+        height: u32,
+        pixel_width: u32,
+        pixel_height: u32,
+    ) -> i32;
 }
 
 /// 让 `id` 镜像 `of`（`of` 为 0：拿出镜像）。注意：tracing 的宏里 `display` 是它自己的函数名，参数不叫这个
@@ -234,6 +248,61 @@ impl Default for Shape {
 }
 
 impl Shape {
+    /// Resolve controller-requested desktop resolution & scaling (`VirtualDisplaySettings`) into a macOS
+    /// `CGVirtualDisplay` `Shape` (for headless Mac mini / fill-in virtual display).
+    fn for_desktop(settings: airhand_proto::session::VirtualDisplaySettings) -> Option<Self> {
+        let per_mm = 110.0 / 25.4;
+        let even = |v: u32| (v & !1).max(320);
+        if settings.width == 0 || settings.height == 0 {
+            if settings.scale == 100 {
+                return Some(Self {
+                    width: 1920,
+                    height: 1080,
+                    hidpi: false,
+                    mm: (527.0, 296.0),
+                });
+            }
+            return None;
+        }
+        let w = even(settings.width.clamp(320, 7680));
+        let h = even(settings.height.clamp(200, 4320));
+        let long = w.max(h);
+        let short = w.min(h);
+        let hidpi = match settings.scale {
+            100 => false,
+            150 | 175 | 200 => true,
+            _ => long >= 2400 && short >= 1350,
+        };
+        if hidpi {
+            // High-pixel targets (e.g. 2560x1440, 2880x1800, 3840x2160, 5120x2880):
+            // split points by 2 so the 2x Retina framebuffer equals the requested pixel size.
+            // Lower-pixel targets with explicit 200% HiDPI (e.g. 1920x1080 @ 200%):
+            // treat as logical points so macOS renders a crisp 2x Retina 3840x2160 desktop!
+            let (lw, lh) = if long >= 2400 && short >= 1350 {
+                (even(w / 2), even(h / 2))
+            } else {
+                (w, h)
+            };
+            let max_lw = 3840;
+            let max_lh = 2160;
+            let lw = lw.min(max_lw);
+            let lh = lh.min(max_lh);
+            Some(Self {
+                width: lw,
+                height: lh,
+                hidpi: true,
+                mm: (lw as f64 / per_mm, lh as f64 / per_mm),
+            })
+        } else {
+            Some(Self {
+                width: w,
+                height: h,
+                hidpi: false,
+                mm: (w as f64 / per_mm, h as f64 / per_mm),
+            })
+        }
+    }
+
     /// 扩展屏传来的是像素：高分桌面（长边 ≥ 2400、短边 ≥ 1400 且为偶数）按 2× HiDPI 创建，保证 macOS 字体锐利且字号正常；
     /// 竖屏手机或较小/奇数尺寸按原像素 1× 创建，不取整丢像素。
     fn extension(size: airhand_proto::handshake::ExtensionResolution) -> Self {
@@ -689,9 +758,12 @@ fn run() {
     let mut unmirrored_since: Option<Instant> = None;
     // 虚拟显示器自己在的时候查它的模式（见 `ModeWatch`）；不是自己在的时候为 `None`
     let mut mode_watch: Option<ModeWatch> = None;
+    // 物理显示器切分辨率前记住原始模式，会话结束或用户选"跟随被控端"时自动恢复
+    let mut saved_physical: Option<(CGDirectDisplayID, Mode)> = None;
+    let mut applied_desktop: Option<airhand_proto::session::VirtualDisplaySettings> = None;
     loop {
         let now = Instant::now();
-        let (sessions, ready, stopping, privacy, extend, size) = {
+        let (sessions, ready, stopping, privacy, extend, size, desktop_req, has_desktop_ctrl) = {
             let mut w = HUB.wants.lock().unwrap();
             // "辅助功能"权限可能在会话中途给了、收回了
             let can = curtain::usable();
@@ -707,6 +779,8 @@ fn run() {
                 privacy,
                 w.extending() && !w.stopping && !privacy,
                 w.extension_size,
+                w.controls.desktop,
+                !w.controls.desktops.is_empty(),
             )
         };
         follow_privacy(&mut curtain, privacy, now);
@@ -778,13 +852,27 @@ fn run() {
                 || (ready && (standby.is_some() || (fill && filling.is_some()))));
         // 预备屏可能已镜像着内建屏。不能在镜像组里原地改模式；有本机屏时才可撤掉重建。
         let custom = size.filter(|_| extend && !fill);
-        let shape = custom.map_or(shape, Shape::extension);
-        if wanted
-            && !fill
-            && filling.as_ref().is_some_and(|f| {
+        let fill_desktop_shape = if fill && !extend && has_desktop_ctrl {
+            Shape::for_desktop(desktop_req)
+        } else {
+            None
+        };
+        let shape = custom
+            .map(Shape::extension)
+            .or(fill_desktop_shape)
+            .unwrap_or(shape);
+        let needs_recreate = if wanted && !fill {
+            filling.as_ref().is_some_and(|f| {
                 (custom.is_some() || f.custom) && f.display.shape.mode() != shape.mode()
             })
-        {
+        } else if wanted && fill && !extend && has_desktop_ctrl {
+            filling
+                .as_ref()
+                .is_some_and(|f| f.display.shape.mode() != shape.mode())
+        } else {
+            false
+        };
+        if needs_recreate {
             filling = None;
             mode_watch = None;
             // 旧屏和新屏使用同一个身份，等 WindowServer 处理完撤屏再建。
@@ -881,6 +969,148 @@ fn run() {
                     && w.due(now)
                 {
                     follow_mode(&f.display, w);
+                }
+            }
+        }
+        // 物理显示器远程分辨率切换 & 虚拟屏状态回写（支持无头 Mac mini 与外接屏 Mac mini）
+        if stopping || !sessions {
+            if let Some((disp_id, orig)) = saved_physical.take() {
+                let r = unsafe {
+                    ah_display_restore_mode(
+                        disp_id,
+                        orig.points.0,
+                        orig.points.1,
+                        orig.pixels.0,
+                        orig.pixels.1,
+                    )
+                };
+                info!(id = disp_id, mode = %orig, rc = r, "restored macOS physical display mode");
+                bump();
+            }
+            applied_desktop = None;
+        } else if !extend && has_desktop_ctrl {
+            if fill {
+                if let Some(f) = &filling {
+                    let (pw, ph) = pixels(f.display.id).unwrap_or_else(|| f.display.shape.pixels());
+                    let scale = if f.display.shape.hidpi { 200 } else { 100 };
+                    let state = if f.display.shape.mode() == shape.mode() {
+                        airhand_proto::session::VirtualDisplayState::Ready
+                    } else {
+                        airhand_proto::session::VirtualDisplayState::Applying
+                    };
+                    let status = airhand_proto::session::VirtualDisplayStatus {
+                        settings: desktop_req,
+                        state,
+                        width: pw,
+                        height: ph,
+                        scale,
+                    };
+                    let mut w = HUB.wants.lock().unwrap();
+                    let next = Some((false, status));
+                    if w.controls.result != next {
+                        w.controls.result = next;
+                        drop(w);
+                        bump();
+                    }
+                }
+            } else if let Some(phys_id) = main.or_else(|| usable.first().copied()) {
+                let req_changed = applied_desktop != Some(desktop_req);
+                if req_changed {
+                    let mut state = airhand_proto::session::VirtualDisplayState::Ready;
+                    let mut applied_mode: Option<Mode> = None;
+                    if desktop_req.width == 0 && desktop_req.height == 0 {
+                        if let Some((saved_id, orig)) = saved_physical.take() {
+                            let rc = unsafe {
+                                ah_display_restore_mode(
+                                    saved_id,
+                                    orig.points.0,
+                                    orig.points.1,
+                                    orig.pixels.0,
+                                    orig.pixels.1,
+                                )
+                            };
+                            if rc == 0 {
+                                info!(id = saved_id, mode = %orig, "restored physical display to default");
+                                applied_mode = Some(orig);
+                            } else {
+                                warn!(id = saved_id, rc, "failed to restore physical display mode");
+                            }
+                            bump();
+                        }
+                    } else {
+                        if saved_physical.is_none()
+                            && let Some(cur_shape) = shape_of(phys_id)
+                        {
+                            saved_physical = Some((phys_id, cur_shape.mode()));
+                        }
+                        let want_hidpi: c_int = match desktop_req.scale {
+                            100 => 0,
+                            150 | 175 | 200 => 1,
+                            _ => -1,
+                        };
+                        let mut out = [0u32; 4];
+                        let rc = unsafe {
+                            ah_display_set_best_mode(
+                                phys_id,
+                                desktop_req.width,
+                                desktop_req.height,
+                                want_hidpi,
+                                out.as_mut_ptr(),
+                            )
+                        };
+                        if rc == 0 && out[2] > 0 && out[3] > 0 {
+                            let m = Mode {
+                                points: (out[0], out[1]),
+                                pixels: (out[2], out[3]),
+                            };
+                            info!(
+                                id = phys_id,
+                                req_w = desktop_req.width,
+                                req_h = desktop_req.height,
+                                scale = desktop_req.scale,
+                                applied = %m,
+                                "switched macOS physical display mode"
+                            );
+                            applied_mode = Some(m);
+                            bump();
+                        } else {
+                            warn!(
+                                id = phys_id,
+                                req_w = desktop_req.width,
+                                req_h = desktop_req.height,
+                                rc,
+                                "macOS physical display rejected resolution switch"
+                            );
+                            state = airhand_proto::session::VirtualDisplayState::Failed;
+                        }
+                    }
+                    applied_desktop = Some(desktop_req);
+                    let cur_mode = applied_mode.or_else(|| shape_of(phys_id).map(|s| s.mode()));
+                    let (pw, ph, sc) = cur_mode
+                        .map(|m| {
+                            let sc = if m.pixels.0 > m.points.0 { 200 } else { 100 };
+                            (m.pixels.0, m.pixels.1, sc)
+                        })
+                        .unwrap_or((0, 0, 0));
+                    let status = airhand_proto::session::VirtualDisplayStatus {
+                        settings: desktop_req,
+                        state,
+                        width: pw,
+                        height: ph,
+                        scale: sc,
+                    };
+                    let mut w = HUB.wants.lock().unwrap();
+                    w.controls.result = Some((false, status));
+                    drop(w);
+                    bump();
+                } else if let Some(cur_shape) = shape_of(phys_id) {
+                    let m = cur_shape.mode();
+                    let sc = if m.pixels.0 > m.points.0 { 200 } else { 100 };
+                    let mut w = HUB.wants.lock().unwrap();
+                    if w.controls.observe((m.pixels.0, m.pixels.1, sc)) {
+                        drop(w);
+                        bump();
+                    }
                 }
             }
         }
