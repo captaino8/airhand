@@ -112,6 +112,9 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
     s.configureVirtualDisplay(next);
   };
   const visiblePresets = PRESETS.filter((p) => DISPLAY_PRESET_IDS.includes(p.id));
+  const activePreset = vd
+    ? (visiblePresets.find((p) => p.settings.fps === cur.fps && p.settings.bitrateKbps === cur.bitrateKbps)?.id ?? null)
+    : preset;
   const codecOk = (c: Codec) => codecUsable(c, decoders, s.hostCodecs);
   // 高亮对方实际在用的格式（与工具栏一致）：请求的格式对方建不起来时会回退到 H.264
   const activeCodec = s.encoder?.codec ?? cur.codec;
@@ -132,14 +135,18 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
           {visiblePresets.map((p) => (
             <button
               key={p.id}
-              className={preset === p.id ? "active" : ""}
+              className={activePreset === p.id ? "active" : ""}
               title={presetDesc(p.id)}
-              onClick={() => s.updateSettings(presetSettings(p.id, cur.codec))}
+              onClick={() => {
+                const next = presetSettings(p.id, cur.codec);
+                // 当被控端支持真实分辨率切换时，清晰度预设只调节码率与帧率，不把刚切好的 Retina 分辨率压回 1080p
+                s.updateSettings(vd ? { ...next, maxShort: 0 } : next);
+              }}
             >
               {presetName(p.id)}
             </button>
           ))}
-          <button className={preset === null || !DISPLAY_PRESET_IDS.includes(preset) ? "active" : ""} disabled>
+          <button className={activePreset === null ? "active" : ""} disabled>
             {t("quality.custom")}
           </button>
         </div>

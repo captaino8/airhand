@@ -138,6 +138,12 @@ unsafe extern "C" {
         pixel_width: u32,
         pixel_height: u32,
     ) -> i32;
+    fn ah_display_has_exact_mode(
+        display: u32,
+        req_pw: u32,
+        req_ph: u32,
+        want_hidpi: c_int,
+    ) -> c_int;
     fn ah_display_set_best_mode(
         display: u32,
         req_w: u32,
@@ -782,6 +788,18 @@ fn run() {
     let mut saved_physical: Option<(CGDirectDisplayID, Mode)> = None;
     let mut applied_desktop: Option<airhand_proto::session::VirtualDisplaySettings> = None;
     let mut failed_desktop: Option<airhand_proto::session::VirtualDisplaySettings> = None;
+    // 当物理屏/HDMI诱骗器原生不支持目标分辨率或 HiDPI 时，用 CGVirtualDisplay 做主镜像屏（同 BetterDisplay / UU 远程）
+    let mut mirrored_physical: Vec<CGDirectDisplayID> = Vec::new();
+    let unmirror_physical = |list: &mut Vec<CGDirectDisplayID>| {
+        if list.is_empty() {
+            return;
+        }
+        for id in list.drain(..) {
+            if CGDisplayMirrorsDisplay(id) != 0 {
+                mirror(id, 0);
+            }
+        }
+    };
     loop {
         let now = Instant::now();
         let (
@@ -878,20 +896,45 @@ fn run() {
         if standby.is_none() {
             unmirrored_since = None;
         }
-        // 有会话：预备、补屏；只是开着"不自动睡眠"：预备，合上盖子之后留着系统换上去的那块（合盖之后再建的没有画面，
-        // 不建）
+        if failed_desktop.is_some_and(|f| f != desktop_req) {
+            failed_desktop = None;
+        }
+        let req_desktop_shape = if !extend && has_desktop_ctrl && failed_desktop != Some(desktop_req) {
+            Shape::for_desktop(desktop_req)
+        } else {
+            None
+        };
+        // 若存在物理屏/诱骗器，先检查它是否原生支持目标像素与 HiDPI；不支持（如 1080p 屏/诱骗器要切 2K/Retina）
+        // 则自动启用虚拟屏镜像主屏模式（让物理屏镜像到高分 HiDPI 虚拟屏，突破物理 EDID 限制）。
+        let phys_primary = main.or_else(|| usable.first().copied());
+        let virtual_override = if !fill && !extend && has_desktop_ctrl && sessions && !stopping {
+            if let (Some(want_s), Some(pid)) = (req_desktop_shape, phys_primary) {
+                let (pw, ph) = want_s.pixels();
+                let want_hi: c_int = if want_s.hidpi { 1 } else { 0 };
+                let native_ok = unsafe { ah_display_has_exact_mode(pid, pw, ph, want_hi) != 0 };
+                !native_ok && can_create
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        let standby = if virtual_override { None } else { standby };
+        if !virtual_override && !mirrored_physical.is_empty() {
+            unmirror_physical(&mut mirrored_physical);
+            bump();
+        }
+        // 有会话：预备、补屏、或物理屏虚拟高分覆盖；只是开着"不自动睡眠"：预备，合上盖子之后留着系统换上去的那块
         let wanted = can_create
             && !stopping
             && (extend
+                || virtual_override
                 || (sessions && (fill || standby.is_some()))
                 || (ready && (standby.is_some() || (fill && filling.is_some()))));
         // 预备屏可能已镜像着内建屏。不能在镜像组里原地改模式；有本机屏时才可撤掉重建。
         let custom = size.filter(|_| extend && !fill);
-        if failed_desktop.is_some_and(|f| f != desktop_req) {
-            failed_desktop = None;
-        }
-        let fill_desktop_shape = if fill && !extend && has_desktop_ctrl && failed_desktop != Some(desktop_req) {
-            Shape::for_desktop(desktop_req)
+        let fill_desktop_shape = if (fill || virtual_override) && !extend && has_desktop_ctrl {
+            req_desktop_shape
         } else {
             None
         };
@@ -899,11 +942,11 @@ fn run() {
             .map(Shape::extension)
             .or(fill_desktop_shape)
             .unwrap_or(shape);
-        let needs_recreate = if wanted && !fill {
+        let needs_recreate = if wanted && !fill && !virtual_override {
             filling.as_ref().is_some_and(|f| {
                 (custom.is_some() || f.custom) && f.display.shape.mode() != shape.mode()
             })
-        } else if wanted && fill && !extend && has_desktop_ctrl {
+        } else if wanted && (fill || virtual_override) && !extend && has_desktop_ctrl {
             filling
                 .as_ref()
                 .is_some_and(|f| f.display.shape.mode() != shape.mode())
@@ -911,6 +954,7 @@ fn run() {
             false
         };
         if needs_recreate {
+            unmirror_physical(&mut mirrored_physical);
             filling = None;
             mode_watch = None;
             // 旧屏和新屏使用同一个身份，等 WindowServer 处理完撤屏再建。
@@ -918,6 +962,7 @@ fn run() {
             bump();
         } else if wanted
             && !fill
+            && !virtual_override
             && let Some(f) = &mut filling
         {
             // 尺寸恰好相同，直接复用。交回预备策略后不要再跟着本机分辨率重建镜像。
@@ -942,13 +987,24 @@ fn run() {
                             standby = standby.is_some(),
                             "virtual display created"
                         );
-                        // 预备着：镜像内建的显示器，本机、控制端都看不出来（见模块说明）
-                        if let Some(b) = standby {
+                        // 预备着：镜像内建的显示器；若是物理屏高分虚拟覆盖，则让物理屏反向镜像到高分虚拟屏（虚拟屏作主屏）
+                        if virtual_override {
+                            if CGDisplayMirrorsDisplay(vd.id) != 0 {
+                                mirror(vd.id, 0);
+                            }
+                            for &pid in &usable {
+                                mirror(pid, vd.id);
+                                if !mirrored_physical.contains(&pid) {
+                                    mirrored_physical.push(pid);
+                                }
+                            }
+                            info!(vd = vd.id, mirrored = ?mirrored_physical, "virtual display active as HiDPI mirror master");
+                        } else if let Some(b) = standby {
                             mirror(vd.id, b);
                         }
                         filling = Some(Filling {
                             display: vd,
-                            custom: custom.is_some(),
+                            custom: custom.is_some() || virtual_override,
                             _running: power::keep_running(),
                         });
                         retry_at = None;
@@ -958,9 +1014,10 @@ fn run() {
                         warn!("{e:#}");
                         if extend {
                             super::fail_extension();
-                        } else if fill && has_desktop_ctrl && fill_desktop_shape.is_some() {
+                        } else if (fill || virtual_override) && has_desktop_ctrl && fill_desktop_shape.is_some() {
                             // Never stay stuck in `Applying` or leave a headless Mac mini dark:
-                            // report Failed and fall back to the default virtual display shape.
+                            // report Failed and fall back to the default display.
+                            unmirror_physical(&mut mirrored_physical);
                             failed_desktop = Some(desktop_req);
                             let status = airhand_proto::session::VirtualDisplayStatus {
                                 settings: desktop_req,
@@ -984,9 +1041,30 @@ fn run() {
                 // 本机的显示器回来了（又不用预备，例如用着电池、接上了显示器）：等它稳定了再撤；
                 // 会话都结束了（也等过了重连）、要退出了：马上撤
                 let settled = usable_since.is_some_and(|t| now.duration_since(t) >= SETTLE);
-                if stopping || !(sessions || ready) || settled {
+                if stopping || !(sessions || ready) || settled || !mirrored_physical.is_empty() {
                     info!("removing the virtual display");
+                    unmirror_physical(&mut mirrored_physical);
                     filling = None;
+                    bump();
+                }
+            }
+            // 物理屏虚拟高分覆盖模式下，如果已有虚拟屏（例如此前预备好的镜像屏），解除它的被镜像状态并让物理屏镜像到它
+            (Some(f), true) if virtual_override => {
+                let mut changed = false;
+                if CGDisplayMirrorsDisplay(f.display.id) != 0 {
+                    mirror(f.display.id, 0);
+                    changed = true;
+                }
+                for &pid in &usable {
+                    if CGDisplayMirrorsDisplay(pid) != f.display.id {
+                        mirror(pid, f.display.id);
+                        changed = true;
+                    }
+                    if !mirrored_physical.contains(&pid) {
+                        mirrored_physical.push(pid);
+                    }
+                }
+                if changed {
                     bump();
                 }
             }
@@ -1027,8 +1105,9 @@ fn run() {
                 }
             }
         }
-        // 物理显示器远程分辨率切换 & 虚拟屏状态回写（支持无头 Mac mini 与外接屏 Mac mini）
+        // 物理显示器远程分辨率切换 & 虚拟屏状态回写（支持无头 Mac mini 与外接屏/诱骗器 Mac mini）
         if stopping || !sessions {
+            unmirror_physical(&mut mirrored_physical);
             if let Some((disp_id, orig)) = saved_physical.take() {
                 let r = unsafe {
                     ah_display_restore_mode(
@@ -1045,7 +1124,8 @@ fn run() {
             applied_desktop = None;
             failed_desktop = None;
         } else if !extend && has_desktop_ctrl {
-            if fill {
+            if fill || virtual_override {
+                applied_desktop = Some(desktop_req);
                 if failed_desktop == Some(desktop_req) {
                     // Already reported Failed for this request; keep fallback display alive.
                 } else if let Some(f) = &filling {
@@ -1071,7 +1151,7 @@ fn run() {
                         bump();
                     }
                 }
-            } else if let Some(phys_id) = main.or_else(|| usable.first().copied()) {
+            } else if let Some(phys_id) = phys_primary {
                 let req_changed = applied_desktop != Some(desktop_req) || pending_apply;
                 if req_changed {
                     let mut state = airhand_proto::session::VirtualDisplayState::Ready;
