@@ -23,11 +23,12 @@ use objc2_core_media::{
 use objc2_core_video::{
     CVPixelBuffer, CVPixelBufferGetBaseAddressOfPlane, CVPixelBufferGetBytesPerRowOfPlane,
     CVPixelBufferGetHeightOfPlane, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags,
-    CVPixelBufferPool, CVPixelBufferUnlockBaseAddress, kCVImageBufferColorPrimaries_ITU_R_709_2,
-    kCVImageBufferTransferFunction_ITU_R_709_2, kCVImageBufferYCbCrMatrix_ITU_R_709_2,
-    kCVPixelBufferHeightKey, kCVPixelBufferIOSurfacePropertiesKey,
-    kCVPixelBufferPixelFormatTypeKey, kCVPixelBufferWidthKey,
-    kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+    CVPixelBufferPool, CVPixelBufferUnlockBaseAddress, kCVImageBufferColorPrimaries_ITU_R_2020,
+    kCVImageBufferColorPrimaries_ITU_R_709_2, kCVImageBufferTransferFunction_ITU_R_709_2,
+    kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ, kCVImageBufferYCbCrMatrix_ITU_R_2020,
+    kCVImageBufferYCbCrMatrix_ITU_R_709_2, kCVPixelBufferHeightKey,
+    kCVPixelBufferIOSurfacePropertiesKey, kCVPixelBufferPixelFormatTypeKey,
+    kCVPixelBufferWidthKey, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
 };
 use objc2_video_toolbox::{
     VTCompressionSession, VTCopySupportedPropertyDictionaryForEncoder, VTEncodeInfoFlags,
@@ -289,11 +290,18 @@ impl VtEncoder {
                 )?;
             }
             if hdr {
-                let bt2020 = CFString::from_static_str("ITU_R_2020");
-                let pq = CFString::from_static_str("SMPTE_ST_2084_PQ");
-                me.set(kVTCompressionPropertyKey_ColorPrimaries, &bt2020)?;
-                me.set(kVTCompressionPropertyKey_TransferFunction, &pq)?;
-                me.set(kVTCompressionPropertyKey_YCbCrMatrix, &bt2020)?;
+                me.set(
+                    kVTCompressionPropertyKey_ColorPrimaries,
+                    kCVImageBufferColorPrimaries_ITU_R_2020,
+                )?;
+                me.set(
+                    kVTCompressionPropertyKey_TransferFunction,
+                    kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ,
+                )?;
+                me.set(
+                    kVTCompressionPropertyKey_YCbCrMatrix,
+                    kCVImageBufferYCbCrMatrix_ITU_R_2020,
+                )?;
             } else {
                 // 与软件编码器、Media Foundation 一致：BT.709、有限范围
                 me.set(

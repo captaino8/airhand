@@ -187,9 +187,22 @@ fn open_on_main(title: &str) -> Result<(), String> {
         }
         let gravity = NSString::from_str("AVLayerVideoGravityResizeAspect");
         let _: () = msg_send![layer, setVideoGravity: &*gravity];
+        let bounds: NSRect = msg_send![content_view, bounds];
+        let _: () = msg_send![layer, setFrame: bounds];
+        // kCALayerWidthSizable (2) | kCALayerHeightSizable (16) = 18
+        let _: () = msg_send![layer, setAutoresizingMask: 18u32];
 
-        let _: () = msg_send![content_view, setWantsLayer: Bool::YES];
+        // Set dark window background so it never flashes solid white before first keyframe arrives.
+        if let Some(color_cls) = AnyClass::get(c"NSColor") {
+            let black: *mut AnyObject = msg_send![color_cls, blackColor];
+            if !black.is_null() {
+                let _: () = msg_send![win, setBackgroundColor: black];
+            }
+        }
+
+        // Apple AppKit layer-hosting contract: MUST call setLayer: BEFORE setWantsLayer:YES!
         let _: () = msg_send![content_view, setLayer: layer];
+        let _: () = msg_send![content_view, setWantsLayer: Bool::YES];
         let _: () = msg_send![win, makeKeyAndOrderFront: ptr::null_mut::<AnyObject>()];
 
         info!(
@@ -274,6 +287,11 @@ pub fn submit(header: VideoHeader, color: Option<ColorMeta>, annexb: &[u8]) -> b
 
     unsafe {
         let layer = surf.layer as *mut AnyObject;
+        // Recover cleanly if AVSampleBufferDisplayLayer entered Failed state (status == 2).
+        let status: isize = msg_send![layer, status];
+        if status == 2 {
+            let _: () = msg_send![layer, flush];
+        }
         let sb_ptr = CFRetained::as_ptr(&sample).as_ptr();
         let _: () = msg_send![layer, enqueueSampleBuffer: sb_ptr];
     }

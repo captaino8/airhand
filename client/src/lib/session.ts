@@ -1942,9 +1942,9 @@ export class RemoteSession implements GamepadTarget {
     if (name !== undefined) this.popouts.get(name)?.popout.focus();
   }
 
-  /** Fork Phase 4: expose console binary channel id for native Metal/D3D11 video routing. */
+  /** Fork Phase 4: expose live console binary channel id for native Metal/D3D11 video routing. */
   get mediaChannel(): number {
-    return this.view.id;
+    return (this.sid !== null ? this.link.channelForSid?.(this.sid) : null) ?? this.view.id;
   }
 
   /** Fork Phase 4: request an immediate keyframe (e.g. right after attaching native Metal/D3D11). */

@@ -428,6 +428,14 @@ export class ConsoleLink {
     };
   }
 
+  /** Fork Phase 4: look up the live binary channel `ch` currently bound to `sid`. */
+  channelForSid(sid: number): number | null {
+    for (const [ch, chan] of this.chans) {
+      if (chan.sid === sid) return ch;
+    }
+    return null;
+  }
+
   async connect(
     code: string,
     opts: ConnectOptions,

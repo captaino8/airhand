@@ -354,11 +354,12 @@ export function SessionToolsBar({ s }: { s: RemoteSession }) {
               <button
                 type="button"
                 className={`custom-tools-row ${nativeStatus.active && nativeStatus.channel === s.mediaChannel ? "active" : ""}`}
+                title="打开独立原生 Metal / D3D11 仅画面预览窗（用于 10-bit EDR/HDR10 高亮输出，日常操控请用主窗口）"
                 onClick={() => void handleToggleNativeRenderer()}
               >
-                <span>原生 GPU 渲染</span>
+                <span>原生 HDR 预览窗</span>
                 <span className="custom-tools-meta">
-                  {nativeStatus.active && nativeStatus.channel === s.mediaChannel ? "已开启" : "实验"}
+                  {nativeStatus.active && nativeStatus.channel === s.mediaChannel ? "已开启" : "仅画面"}
                 </span>
               </button>
             )}
