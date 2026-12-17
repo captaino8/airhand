@@ -15,7 +15,7 @@ function findNal(data: Uint8Array, want: (header: number) => boolean): Uint8Arra
 
 const hex2 = (v: number) => v.toString(16).padStart(2, "0");
 
-let probedH265Codec = "hvc1.1.6.L153.B0";
+let probedH265Codec = "hvc1.1.6.L183.B0";
 
 /** 从关键帧推导 codec 字符串（H.264 读取 SPS 的 profile/level，其余使用探测通过的 level） */
 export function codecString(codec: Codec, keyframe: Uint8Array): string {
@@ -34,8 +34,8 @@ export function codecString(codec: Codec, keyframe: Uint8Array): string {
 
 const PROBE_CANDIDATES: Record<Codec, readonly string[]> = {
   h264: ["avc1.640033", "avc1.64002a"],
-  // 按降序尝试标准 HEVC Main 字符串，并记录实际通过探测的字符串供 VideoDecoder.configure 复用
-  h265: ["hvc1.1.6.L153.B0", "hvc1.1.6.L150.B0", "hvc1.1.6.L123.B0"],
+  // 优先探测 HEVC Main@6.1 / 6.0（支持 6K/8K 原生点对点），再降级至 5.1 / 5.0 / 4.1
+  h265: ["hvc1.1.6.L183.B0", "hvc1.1.6.L180.B0", "hvc1.1.6.L153.B0", "hvc1.1.6.L150.B0", "hvc1.1.6.L123.B0"],
   av1: ["av01.0.13M.08", "av01.0.08M.08"],
 };
 

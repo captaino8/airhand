@@ -155,7 +155,14 @@ fn frame_interval(fps: u8) -> CMTime {
 
 impl SckCapturer {
     /// `shows_cursor`：让系统把光标画进画面里（给要带光标的画面的订阅者）
-    pub fn open(index: u8, fps: u8, max_short: u16, shows_cursor: bool) -> Result<Self> {
+    /// `high_res`：H.265 / AV1 时放开 8K（7680×4320）原生采集上限；H.264 保持 4096×2304 安全上限
+    pub fn open(
+        index: u8,
+        fps: u8,
+        max_short: u16,
+        shows_cursor: bool,
+        high_res: bool,
+    ) -> Result<Self> {
         macos::check_screen_permission()?;
         // 显示器睡着了（锁屏之后常见）采集不到：叫醒它，过一会儿再来（见模块说明）。睡着的显示器可能根本列不出来
         let display = match macos::display(index) {
@@ -177,7 +184,12 @@ impl SckCapturer {
         let hdr_gen = crate::custom::hdr::generation();
         let hdr = crate::custom::hdr::is_active();
         let target = sck::shareable_display(display.id, &virtual_display::cover_windows())?;
-        let (w, h) = crate::host::encoder::target_size(display.width, display.height, max_short);
+        let cap_codec = if high_res {
+            airhand_proto::session::Codec::H265
+        } else {
+            airhand_proto::session::Codec::H264
+        };
+        let (w, h) = crate::host::encoder::target_size_for(cap_codec, display.width, display.height, max_short);
         let config = unsafe {
             let c = SCStreamConfiguration::new();
             c.setWidth(w as usize);
@@ -500,7 +512,7 @@ mod tests {
             return;
         }
         for max_short in [0, 720] {
-            let mut cap = SckCapturer::open(0, 30, max_short, false).expect("打开采集");
+            let mut cap = SckCapturer::open(0, 30, max_short, false, false).expect("打开采集");
             let mut pool = FramePool::default();
             let started = Instant::now();
             let frame = loop {
@@ -541,7 +553,7 @@ mod tests {
         let id = macos::display(0).expect("没有显示器").id;
         // 画面不变时 ScreenCaptureKit 不交新的帧：每次重新打开采集，取第一帧的平均亮度
         let brightness = || {
-            let mut cap = SckCapturer::open(0, 30, 360, false).expect("打开采集");
+            let mut cap = SckCapturer::open(0, 30, 360, false, false).expect("打开采集");
             let mut pool = FramePool::default();
             let started = Instant::now();
             let frame = loop {

@@ -14,19 +14,23 @@ export const MIN_VIEW_SHORT = 360;
 /** 画面比显示区域小、但放大比例不到这个值时按 1:1 显示（留一点黑边），不做接近 1 的放大 */
 export const SNAP = 1.04;
 
-// 与被控端 encoder::target_size 相同：覆盖 4K 与 MacBook Pro 16" 原生 Retina（3456×2234），同时保证 WebCodecs H.264 硬解不超限黑屏
+// 与被控端 encoder::target_size / target_size_for 相同：H.264 安全上限 4096×2304；HEVC/AV1 放开至 7680×4320（6K/8K 原生）
 const MAX_LONG = 4096;
 const MAX_SHORT = 2304;
+const HEVC_MAX_LONG = 7680;
+const HEVC_MAX_SHORT = 4320;
 
 /** 被控端（桌面）按短边上限 `maxShort`（0 = 不限）编出来的尺寸，与 encoder::target_size 一致 */
-export function targetSize(w: number, h: number, maxShort: number): [number, number] {
+export function targetSize(w: number, h: number, maxShort: number, highRes = false): [number, number] {
   const short = Math.min(w, h);
   if (maxShort > 0 && short > maxShort) {
     const f = maxShort / short;
     w *= f;
     h *= f;
   }
-  const [mw, mh] = w >= h ? [MAX_LONG, MAX_SHORT] : [MAX_SHORT, MAX_LONG];
+  const capLong = highRes ? HEVC_MAX_LONG : MAX_LONG;
+  const capShort = highRes ? HEVC_MAX_SHORT : MAX_SHORT;
+  const [mw, mh] = w >= h ? [capLong, capShort] : [capShort, capLong];
   const f = Math.min(mw / w, mh / h, 1);
   const even = (v: number) => Math.max(64, Math.round(v * f) & ~1);
   return [even(w), even(h)];
