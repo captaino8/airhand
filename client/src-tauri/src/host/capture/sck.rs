@@ -29,10 +29,11 @@ use objc2_core_graphics::{
 };
 use objc2_core_media::{CMSampleBuffer, CMTime};
 use objc2_core_video::{
-    CVPixelBuffer, CVPixelBufferGetBaseAddressOfPlane, CVPixelBufferGetBytesPerRowOfPlane,
-    CVPixelBufferGetHeight, CVPixelBufferGetHeightOfPlane, CVPixelBufferGetPixelFormatType,
-    CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags,
-    CVPixelBufferUnlockBaseAddress, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+    CVPixelBuffer, CVPixelBufferGetBaseAddress, CVPixelBufferGetBaseAddressOfPlane,
+    CVPixelBufferGetBytesPerRow, CVPixelBufferGetBytesPerRowOfPlane, CVPixelBufferGetHeight,
+    CVPixelBufferGetHeightOfPlane, CVPixelBufferGetPixelFormatType, CVPixelBufferGetWidth,
+    CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
+    kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use objc2_screen_capture_kit::{SCFrameStatus, SCStreamConfiguration, SCStreamOutputType};
@@ -89,20 +90,41 @@ impl GpuFrame {
         if unsafe { CVPixelBufferLockBaseAddress(pb, ro) } != 0 {
             bail!("can't lock the frame");
         }
-        let plane = |i: usize| {
-            let p = CVPixelBufferGetBaseAddressOfPlane(pb, i) as *const u8;
-            let stride = CVPixelBufferGetBytesPerRowOfPlane(pb, i);
-            let rows = CVPixelBufferGetHeightOfPlane(pb, i);
-            (!p.is_null()).then(|| {
-                (
-                    unsafe { std::slice::from_raw_parts(p, stride * rows) },
-                    stride,
-                )
-            })
-        };
-        let r = match (plane(0), plane(1)) {
-            (Some(y), Some(uv)) => super::nv12_to_bgra(self.size(), y, uv, &mut Vec::new(), out),
-            _ => Err(anyhow!("the frame has no pixel data")),
+        let fmt = CVPixelBufferGetPixelFormatType(pb);
+        let r = if fmt == crate::custom::hdr::PIXEL_FORMAT_32BGRA {
+            let base = CVPixelBufferGetBaseAddress(pb) as *const u8;
+            let stride = CVPixelBufferGetBytesPerRow(pb);
+            let (w, h) = self.size();
+            let row_bytes = (w as usize) * 4;
+            if base.is_null() || stride < row_bytes || out.len() < row_bytes * (h as usize) {
+                Err(anyhow!("invalid BGRA pixel buffer layout"))
+            } else {
+                let src = unsafe { std::slice::from_raw_parts(base, stride * (h as usize)) };
+                for (dst_row, src_row) in out
+                    .chunks_exact_mut(row_bytes)
+                    .zip(src.chunks_exact(stride))
+                    .take(h as usize)
+                {
+                    dst_row.copy_from_slice(&src_row[..row_bytes]);
+                }
+                Ok(())
+            }
+        } else {
+            let plane = |i: usize| {
+                let p = CVPixelBufferGetBaseAddressOfPlane(pb, i) as *const u8;
+                let stride = CVPixelBufferGetBytesPerRowOfPlane(pb, i);
+                let rows = CVPixelBufferGetHeightOfPlane(pb, i);
+                (!p.is_null()).then(|| {
+                    (
+                        unsafe { std::slice::from_raw_parts(p, stride * rows) },
+                        stride,
+                    )
+                })
+            };
+            match (plane(0), plane(1)) {
+                (Some(y), Some(uv)) => super::nv12_to_bgra(self.size(), y, uv, &mut Vec::new(), out),
+                _ => Err(anyhow!("the frame has no pixel data")),
+            }
         };
         unsafe { CVPixelBufferUnlockBaseAddress(pb, ro) };
         r
@@ -146,6 +168,7 @@ pub struct SckCapturer {
     vd_mode: Option<u64>,
     /// Fork Phase 4: HDR10 10-bit P010 capture flag & generation counter.
     hdr: bool,
+    chroma444: bool,
     hdr_gen: u64,
 }
 
@@ -183,6 +206,7 @@ impl SckCapturer {
             virtual_display::pixels(display.id).map(|_| virtual_display::mode_generation());
         let hdr_gen = crate::custom::hdr::generation();
         let hdr = crate::custom::hdr::is_active();
+        let chroma444 = !hdr && high_res && crate::custom::hdr::chroma444_is_active();
         let target = sck::shareable_display(display.id, &virtual_display::cover_windows())?;
         let cap_codec = if high_res {
             airhand_proto::session::Codec::H265
@@ -200,6 +224,9 @@ impl SckCapturer {
                 c.setColorSpaceName(&objc2_core_foundation::CFString::from_static_str(
                     "kCGColorSpaceITUR_2100_PQ",
                 ));
+            } else if chroma444 {
+                c.setPixelFormat(crate::custom::hdr::PIXEL_FORMAT_32BGRA);
+                c.setColorSpaceName(kCGColorSpaceSRGB);
             } else {
                 c.setPixelFormat(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
                 c.setColorMatrix(kCGDisplayStreamYCbCrMatrix_ITU_R_709_2);
@@ -268,6 +295,7 @@ impl SckCapturer {
             covers,
             vd_mode,
             hdr,
+            chroma444,
             hdr_gen,
         })
     }
@@ -276,6 +304,8 @@ impl SckCapturer {
         let pb = unsafe { sb.image_buffer() }.ok_or_else(|| anyhow!("the frame has no image"))?;
         let expected_fmt = if self.hdr {
             crate::custom::hdr::PIXEL_FORMAT_P010_VIDEO_RANGE
+        } else if self.chroma444 {
+            crate::custom::hdr::PIXEL_FORMAT_32BGRA
         } else {
             kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         };

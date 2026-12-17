@@ -94,6 +94,13 @@ export interface LockState {
   result?: UnlockResult;
 }
 
+export interface Chroma444Status {
+  supported: boolean;
+  enabled: boolean;
+  active: boolean;
+  detail: string | null;
+}
+
 export function isDesktopCustomAvailable(): boolean {
   return api.kind === "desktop";
 }
@@ -112,6 +119,10 @@ export const phase2Api = {
   accountRegister: (serverUrl: string, username: string, password: string, inviteCode: string) =>
     call<AccountStatus>("custom_account_register", { serverUrl, username, password, inviteCode }),
   accountLogout: () => call<AccountStatus>("custom_account_logout"),
+  accountChangePassword: (currentPassword: string, newPassword: string) =>
+    call<void>("custom_account_change_password", { currentPassword, newPassword }),
+  chroma444Status: () => call<Chroma444Status>("custom_chroma444_status"),
+  chroma444Set: (enabled: boolean) => call<Chroma444Status>("custom_chroma444_set", { enabled }),
   accountDevices: () => call<CloudDevice[]>("custom_account_devices"),
   accountSyncRelays: () =>
     call<{ id: number; name: string; server: string; fingerprint: string; isPrimary: boolean }[]>(

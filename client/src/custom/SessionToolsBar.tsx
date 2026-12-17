@@ -9,6 +9,7 @@ import { useEffect, useRef, useState } from "react";
 import type { RemoteSession } from "../lib/session";
 import { isDesktopCustomAvailable } from "./phase2-api";
 import { FileManagerDrawer } from "./FileManagerDrawer";
+import { UNLOCK_MANAGE_EVENT } from "./SessionUnlockBar";
 import {
   LocalCanvasRecorder,
   bytesToBase64,
@@ -265,80 +266,98 @@ export function SessionToolsBar({ s }: { s: RemoteSession }) {
       )}
 
       {clipToast && (
-        <div role="status" className="custom-stage-pill custom-stage-toast" onClick={() => setClipToast(null)}>
+        <div
+          role="status"
+          className="custom-tools-toast"
+          style={{ position: "absolute", right: 16, bottom: 58, zIndex: 26, cursor: "pointer" }}
+          onClick={() => setClipToast(null)}
+        >
           {clipToast}
         </div>
       )}
 
-      <div className="custom-tools-wrap">
+      <div className="custom-tools-anchor">
         {dockOpen && (
-          <div className="custom-tools-menu" role="menu" aria-label="扩展工具">
+          <div className="custom-tools-popover" role="menu" aria-label="扩展工具">
             {isDesktopCustomAvailable() && !s.viewOnly && (
               <button
                 type="button"
-                className={`custom-tools-item ${fmOpen ? "active" : ""}`}
+                className="custom-tools-row"
+                onClick={() => {
+                  window.dispatchEvent(new CustomEvent(UNLOCK_MANAGE_EVENT, { detail: { sid: s.id } }));
+                  setDockOpen(false);
+                }}
+              >
+                <span>锁屏解锁与密码</span>
+                <span className="custom-tools-meta">{s.lockState?.locked ? "已锁屏" : "管理"}</span>
+              </button>
+            )}
+            {isDesktopCustomAvailable() && !s.viewOnly && (
+              <button
+                type="button"
+                className={`custom-tools-row ${fmOpen ? "active" : ""}`}
                 onClick={() => {
                   setFmOpen((v) => !v);
                   setDockOpen(false);
                 }}
               >
                 <span>文件管理</span>
-                <span style={{ opacity: 0.65, fontSize: "0.75rem" }}>双栏续传</span>
+                <span className="custom-tools-meta">双栏续传</span>
               </button>
             )}
             <button
               type="button"
-              className="custom-tools-item"
+              className="custom-tools-row"
               onClick={() => {
                 handleScreenshot();
                 setDockOpen(false);
               }}
             >
               <span>高清截屏</span>
-              <span style={{ opacity: 0.65, fontSize: "0.75rem" }}>PNG</span>
+              <span className="custom-tools-meta">PNG</span>
             </button>
             <button
               type="button"
-              className={`custom-tools-item ${recording ? "danger" : ""}`}
+              className={`custom-tools-row ${recording ? "active" : ""}`}
               onClick={() => {
                 handleToggleRecord();
                 setDockOpen(false);
               }}
             >
               <span>{recording ? "● 停止录屏" : "开始录屏"}</span>
-              <span style={{ opacity: 0.65, fontSize: "0.75rem" }}>本地保存</span>
+              <span className="custom-tools-meta">本地保存</span>
             </button>
             {isDesktopCustomAvailable() && (
               <>
-                <div className="custom-tools-sep" />
+                <div className="custom-tools-divider" />
                 <button
                   type="button"
-                  className={`custom-tools-item ${clipPaused ? "active" : ""}`}
+                  className={`custom-tools-row ${clipPaused ? "active" : ""}`}
                   onClick={() => void toggleClipboardPause()}
                 >
                   <span>剪贴板同步</span>
-                  <span style={{ opacity: 0.7, fontSize: "0.75rem" }}>{clipPaused ? "已暂停" : "开启"}</span>
+                  <span className="custom-tools-meta">{clipPaused ? "已暂停" : "开启"}</span>
                 </button>
               </>
             )}
             {s.hdrState?.supported && (
               <button
                 type="button"
-                className={`custom-tools-item ${s.hdrState.active ? "active" : ""}`}
+                className={`custom-tools-row ${s.hdrState.active ? "active" : ""}`}
                 onClick={handleToggleHdr}
               >
                 <span>10-bit HDR10</span>
-                <span style={{ opacity: 0.7, fontSize: "0.75rem" }}>{s.hdrState.active ? "开" : "关"}</span>
+                <span className="custom-tools-meta">{s.hdrState.active ? "开" : "关"}</span>
               </button>
             )}
             {isDesktopCustomAvailable() && nativeStatus?.supported && (
               <button
                 type="button"
-                className={`custom-tools-item ${nativeStatus.active && nativeStatus.channel === s.mediaChannel ? "active" : ""}`}
+                className={`custom-tools-row ${nativeStatus.active && nativeStatus.channel === s.mediaChannel ? "active" : ""}`}
                 onClick={() => void handleToggleNativeRenderer()}
               >
                 <span>原生 GPU 渲染</span>
-                <span style={{ opacity: 0.7, fontSize: "0.75rem" }}>
+                <span className="custom-tools-meta">
                   {nativeStatus.active && nativeStatus.channel === s.mediaChannel ? "已开启" : "实验"}
                 </span>
               </button>
@@ -349,7 +368,7 @@ export function SessionToolsBar({ s }: { s: RemoteSession }) {
           type="button"
           className={`custom-tools-trigger ${dockOpen ? "open" : ""} ${recording ? "recording" : ""}`}
           onClick={() => setDockOpen((v) => !v)}
-          title="文件管理、截屏、录屏、剪贴板与 HDR 工具"
+          title="锁屏解锁、文件管理、截屏、录屏、剪贴板与 HDR 工具"
         >
           <span>{recording ? "● 录屏中" : dockOpen ? "收起" : "工具"}</span>
         </button>

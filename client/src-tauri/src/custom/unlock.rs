@@ -15,10 +15,11 @@ use tracing::{info, warn};
 use super::vault::ZeroizingString;
 
 /// How long to poll the OS lock state after injecting credentials before declaring failure.
-const VERIFY_TIMEOUT: Duration = Duration::from_secs(3);
+/// 6s accommodates waking a sleeping macOS display, typing long passwords, and loginwindow unlock.
+const VERIFY_TIMEOUT: Duration = Duration::from_secs(6);
 const VERIFY_POLL: Duration = Duration::from_millis(100);
-/// Consecutive failures before tripping the circuit breaker.
-const MAX_CONSECUTIVE_FAILURES: u32 = 2;
+/// Consecutive failures before tripping the circuit breaker (leaves room for user typo after stale auto-unlock).
+const MAX_CONSECUTIVE_FAILURES: u32 = 4;
 /// Cooldown duration after tripping the circuit breaker.
 const CIRCUIT_COOLDOWN: Duration = Duration::from_secs(5 * 60);
 
@@ -180,14 +181,16 @@ mod tests {
         let t0 = Instant::now();
         let mut cb = CircuitBreaker::default();
         assert!(!cb.is_open(t0));
-        assert!(!cb.record_failure(t0));
-        assert!(!cb.is_open(t0));
-        assert!(cb.record_failure(t0 + Duration::from_secs(1)));
+        for i in 0..(MAX_CONSECUTIVE_FAILURES - 1) {
+            assert!(!cb.record_failure(t0 + Duration::from_secs(i as u64)));
+            assert!(!cb.is_open(t0 + Duration::from_secs(i as u64)));
+        }
+        assert!(cb.record_failure(t0 + Duration::from_secs(MAX_CONSECUTIVE_FAILURES as u64)));
         assert!(cb.is_open(t0 + Duration::from_secs(10)));
-        assert!(!cb.is_open(t0 + CIRCUIT_COOLDOWN + Duration::from_secs(2)));
+        assert!(!cb.is_open(t0 + CIRCUIT_COOLDOWN + Duration::from_secs(10)));
         // Success resets counter.
-        assert!(!cb.record_failure(t0 + CIRCUIT_COOLDOWN + Duration::from_secs(3)));
+        assert!(!cb.record_failure(t0 + CIRCUIT_COOLDOWN + Duration::from_secs(12)));
         cb.record_success();
-        assert!(!cb.record_failure(t0 + CIRCUIT_COOLDOWN + Duration::from_secs(4)));
+        assert!(!cb.record_failure(t0 + CIRCUIT_COOLDOWN + Duration::from_secs(14)));
     }
 }

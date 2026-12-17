@@ -64,7 +64,6 @@ function AccountDevicesPanelInner() {
   const [inviteCode, setInviteCode] = useState("");
 
   const [vaultTarget, setVaultTarget] = useState<CloudDevice | null>(null);
-  const [vaultPass, setVaultPass] = useState("");
   const [vaultAuto, setVaultAuto] = useState(true);
   const [vaultBio, setVaultBio] = useState(false);
 
@@ -202,10 +201,10 @@ function AccountDevicesPanelInner() {
 
   const openVaultModal = (d: CloudDevice) => {
     const existing = vaultMap.get(d.hostKey);
+    if (!existing) return;
     setVaultTarget(d);
-    setVaultPass("");
-    setVaultAuto(existing?.autoUnlock ?? true);
-    setVaultBio(existing?.requireBiometric ?? false);
+    setVaultAuto(existing.autoUnlock);
+    setVaultBio(existing.requireBiometric);
   };
 
   const handleVaultSave = async (e: React.FormEvent) => {
@@ -214,14 +213,9 @@ function AccountDevicesPanelInner() {
     setBusy(true);
     setMsg(null);
     try {
-      if (vaultPass.length > 0) {
-        await phase2Api.vaultSave(vaultTarget.hostKey, vaultPass, vaultAuto, vaultBio);
-      } else {
-        await phase2Api.vaultUpdateFlags(vaultTarget.hostKey, vaultAuto, vaultBio);
-      }
-      setVaultPass("");
+      await phase2Api.vaultUpdateFlags(vaultTarget.hostKey, vaultAuto, vaultBio);
       setVaultTarget(null);
-      setMsg({ tone: "good", text: "已加密保存到本机安全库（零弹窗自动解锁，绝不上传服务器）" });
+      setMsg({ tone: "good", text: "已更新该设备的自动解锁设置" });
       await refreshAll();
     } catch (err) {
       setMsg({ tone: "bad", text: String(err) });
@@ -485,9 +479,13 @@ function AccountDevicesPanelInner() {
                               <div className="uu-badges">
                                 {d.locked && <span className="custom-pill-tag warn">🔒 锁屏</span>}
                                 {savedVault && (
-                                  <span className="custom-pill-tag good">
+                                  <button
+                                    type="button"
+                                    className="custom-pill-tag good clickable"
+                                    onClick={() => openVaultModal(d)}
+                                  >
                                     ⚡ {savedVault.autoUnlock ? "自动解锁" : "已存密码"}
-                                  </span>
+                                  </button>
                                 )}
                               </div>
                             )}
@@ -515,13 +513,6 @@ function AccountDevicesPanelInner() {
                             <span className="uu-device-sub">离线</span>
                           )}
                           <div className="uu-icon-actions">
-                            <button
-                              type="button"
-                              className="uu-mini-btn"
-                              onClick={() => openVaultModal(d)}
-                            >
-                              {savedVault ? "解锁已设" : "解锁密码"}
-                            </button>
                             {d.online && (
                               <button
                                 type="button"
@@ -660,23 +651,10 @@ function AccountDevicesPanelInner() {
             onClick={(e) => e.stopPropagation()}
             onSubmit={(e) => void handleVaultSave(e)}
           >
-            <h3>锁屏自动解锁密码 · {vaultTarget.alias || vaultTarget.name}</h3>
+            <h3>自动解锁设置 · {vaultTarget.alias || vaultTarget.name}</h3>
             <p className="field-hint" style={{ margin: 0 }}>
-              密码使用本机硬件密钥 AES-256-GCM 加密保存在本地（绑定设备 Noise 公钥，绝不上传服务器，不弹系统钥匙串弹窗）。
+              解锁密码在连上锁屏电脑时自动录入并加密保存在本机（绝不上传服务器）。
             </p>
-            <input
-              className="custom-input"
-              type="password"
-              autoFocus
-              value={vaultPass}
-              onChange={(e) => setVaultPass(e.currentTarget.value)}
-              placeholder={
-                vaultMap.has(vaultTarget.hostKey)
-                  ? "留空保留现有密码，仅更新下方开关"
-                  : "输入该被控端的系统登录密码"
-              }
-              autoComplete="off"
-            />
             <div style={{ display: "grid", gap: 8 }}>
               <label className="custom-form-row" style={{ fontSize: "0.9rem" }}>
                 <input type="checkbox" checked={vaultAuto} onChange={(e) => setVaultAuto(e.currentTarget.checked)} />
@@ -699,7 +677,7 @@ function AccountDevicesPanelInner() {
               <button
                 type="submit"
                 className="primary-btn small"
-                disabled={busy || (!vaultPass && !vaultMap.has(vaultTarget.hostKey))}
+                disabled={busy}
               >
                 保存
               </button>

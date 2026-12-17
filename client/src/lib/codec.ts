@@ -16,8 +16,10 @@ function findNal(data: Uint8Array, want: (header: number) => boolean): Uint8Arra
 const hex2 = (v: number) => v.toString(16).padStart(2, "0");
 
 let probedH265Codec = "hvc1.1.6.L183.B0";
+let probedH265Main10Codec = "hvc1.2.4.L183.B0";
+let probedH265Main444Codec = "hvc1.4.10.L183.90";
 
-/** 从关键帧推导 codec 字符串（H.264 读取 SPS 的 profile/level，其余使用探测通过的 level） */
+/** 从关键帧推导 codec 字符串（H.264/H.265 读取 SPS 的 profile，支持 Main / Main10 HDR / Main 4:4:4） */
 export function codecString(codec: Codec, keyframe: Uint8Array): string {
   switch (codec) {
     case "h264": {
@@ -25,8 +27,16 @@ export function codecString(codec: Codec, keyframe: Uint8Array): string {
       if (sps && sps.length >= 4) return `avc1.${hex2(sps[1])}${hex2(sps[2])}${hex2(sps[3])}`;
       return "avc1.640033"; // High@5.1
     }
-    case "h265":
+    case "h265": {
+      // HEVC SPS NAL unit type = 33; byte 3 low 5 bits = general_profile_idc (1=Main, 2=Main10, 4=RExt/4:4:4)
+      const sps = findNal(keyframe, (h) => ((h >> 1) & 0x3f) === 33);
+      if (sps && sps.length >= 4) {
+        const profileIdc = sps[3] & 0x1f;
+        if (profileIdc === 4) return probedH265Main444Codec;
+        if (profileIdc === 2) return probedH265Main10Codec;
+      }
       return probedH265Codec;
+    }
     case "av1":
       return "av01.0.13M.08"; // Main@5.1, 8bit
   }
@@ -38,6 +48,15 @@ const PROBE_CANDIDATES: Record<Codec, readonly string[]> = {
   h265: ["hvc1.1.6.L183.B0", "hvc1.1.6.L180.B0", "hvc1.1.6.L153.B0", "hvc1.1.6.L150.B0", "hvc1.1.6.L123.B0"],
   av1: ["av01.0.13M.08", "av01.0.08M.08"],
 };
+
+const H265_MAIN10_CANDIDATES = ["hvc1.2.4.L183.B0", "hvc1.2.4.L180.B0", "hvc1.2.4.L153.B0", "hvc1.2.4.L150.B0"] as const;
+const H265_MAIN444_CANDIDATES = [
+  "hvc1.4.10.L183.90",
+  "hev1.4.10.L183.90",
+  "hvc1.4.10.L180.90",
+  "hvc1.4.10.L153.90",
+  "hev1.4.10.L153.90",
+] as const;
 
 // ───────────────────── Annex-B → AVC（长度前缀）─────────────────────
 //
@@ -157,6 +176,42 @@ export function supportedDecoders(): Promise<Codec[]> {
           }
         } catch {
           /* 不支持当前 candidate，继续尝试下一级 */
+        }
+      }
+    }
+    if (out.includes("h265")) {
+      for (const candidate of H265_MAIN10_CANDIDATES) {
+        try {
+          const r = await VideoDecoder.isConfigSupported({
+            codec: candidate,
+            codedWidth: 1920,
+            codedHeight: 1080,
+            hardwareAcceleration: "prefer-hardware",
+            optimizeForLatency: true,
+          });
+          if (r.supported) {
+            probedH265Main10Codec = candidate;
+            break;
+          }
+        } catch {
+          /* continue */
+        }
+      }
+      for (const candidate of H265_MAIN444_CANDIDATES) {
+        try {
+          const r = await VideoDecoder.isConfigSupported({
+            codec: candidate,
+            codedWidth: 1920,
+            codedHeight: 1080,
+            hardwareAcceleration: "prefer-hardware",
+            optimizeForLatency: true,
+          });
+          if (r.supported) {
+            probedH265Main444Codec = candidate;
+            break;
+          }
+        } catch {
+          /* continue */
         }
       }
     }

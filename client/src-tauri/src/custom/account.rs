@@ -5,7 +5,7 @@
 //! Never uploads any host OS unlock passwords.
 
 use std::path::PathBuf;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
@@ -102,6 +102,29 @@ struct HeartbeatReply {
 }
 
 static SESSION: LazyLock<Mutex<Option<AccountSession>>> = LazyLock::new(|| Mutex::new(load_file()));
+static HEARTBEAT_WAKE: LazyLock<(Mutex<bool>, Condvar)> =
+    LazyLock::new(|| (Mutex::new(false), Condvar::new()));
+
+fn wake_heartbeat() {
+    let (lock, cvar) = &*HEARTBEAT_WAKE;
+    if let Ok(mut pending) = lock.lock() {
+        *pending = true;
+        cvar.notify_all();
+    }
+}
+
+fn wait_for_heartbeat(timeout: Duration) {
+    let (lock, cvar) = &*HEARTBEAT_WAKE;
+    if let Ok(mut pending) = lock.lock() {
+        if !*pending {
+            let (guard, _) = cvar.wait_timeout(pending, timeout).unwrap();
+            pending = guard;
+        }
+        *pending = false;
+    } else {
+        std::thread::sleep(timeout);
+    }
+}
 
 fn session_path() -> PathBuf {
     let base = crate::config::path()
@@ -318,6 +341,8 @@ fn save_auth_response(base: &str, res: &Value) -> Result<AccountStatus> {
     *SESSION.lock().unwrap() = Some(sess);
     // Best-effort pull of dynamic relay config managed in `/admin`.
     let _ = sync_cloud_relays_to_local();
+    // Wake background heartbeat thread immediately so this machine appears in cloud devices within ~1s.
+    wake_heartbeat();
     Ok(status())
 }
 
@@ -380,6 +405,21 @@ pub fn logout() -> Result<AccountStatus> {
         let _ = api_call("POST", &s.server_url, "/api/v1/auth/logout", Some(&s.token), None);
     }
     Ok(status())
+}
+
+pub fn change_password(current_password: &str, new_password: &str) -> Result<()> {
+    let sess = current_session()?;
+    api_call(
+        "POST",
+        &sess.server_url,
+        "/api/v1/auth/password",
+        Some(&sess.token),
+        Some(&json!({
+            "currentPassword": current_password,
+            "newPassword": new_password,
+        })),
+    )?;
+    Ok(())
 }
 
 fn current_session() -> Result<AccountSession> {
@@ -505,8 +545,14 @@ pub fn start_background_sync(hub: StatusHub, on_kick: Arc<dyn Fn() + Send + Sync
             } else {
                 "linux"
             };
+            let mut first = true;
             loop {
-                std::thread::sleep(HEARTBEAT_EVERY);
+                wait_for_heartbeat(if first {
+                    Duration::from_millis(1200)
+                } else {
+                    HEARTBEAT_EVERY
+                });
+                first = false;
                 let Some(sess) = SESSION.lock().unwrap().clone() else {
                     continue;
                 };
