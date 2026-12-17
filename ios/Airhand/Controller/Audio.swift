@@ -121,7 +121,12 @@ final class AudioIO {
             return
         }
         if mic != nil {
-            try s.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP, .allowBluetoothA2DP])
+            #if compiler(>=6.2)
+            let btOption: AVAudioSession.CategoryOptions = .allowBluetoothHFP
+            #else
+            let btOption: AVAudioSession.CategoryOptions = .allowBluetooth
+            #endif
+            try s.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, btOption, .allowBluetoothA2DP])
         } else {
             try s.setCategory(.playback, mode: .default, options: [])
         }
