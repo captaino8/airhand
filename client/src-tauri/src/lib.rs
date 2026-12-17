@@ -300,11 +300,13 @@ fn show_console_window(app: &AppHandle) {
                 .push(dir.clone());
             builder.data_directory(dir)
         };
+        let quality_prefs_json =
+            serde_json::to_string(&custom::hdr::load_quality_prefs()).unwrap_or_else(|_| "{}".into());
         let builder = builder
             .title(console_title())
-            // WebView 数据目录是临时的，建窗时注入当前语言、外观和软件光标偏好。
+            // WebView 数据目录是临时的，建窗时注入当前语言、外观、软件光标和画质增强偏好。
             .initialization_script(format!(
-                "window.__AIRHAND_LANG__ = {:?}; window.__AIRHAND_THEME__ = {:?}; window.__AIRHAND_SOFTWARE_CURSOR__ = {software_cursor};",
+                "window.__AIRHAND_LANG__ = {:?}; window.__AIRHAND_THEME__ = {:?}; window.__AIRHAND_SOFTWARE_CURSOR__ = {software_cursor}; window.__AIRHAND_QUALITY_PREFS__ = {quality_prefs_json};",
                 i18n::current().code(),
                 theme.code()
             ))
@@ -1259,6 +1261,8 @@ pub fn run() {
             custom::commands::custom_account_change_password,
             custom::commands::custom_chroma444_status,
             custom::commands::custom_chroma444_set,
+            custom::commands::custom_quality_prefs_get,
+            custom::commands::custom_quality_prefs_save,
             custom::commands::custom_account_devices,
             custom::commands::custom_account_sync_relays,
             custom::commands::custom_account_patch_device,

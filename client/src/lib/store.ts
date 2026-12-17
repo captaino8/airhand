@@ -4,11 +4,12 @@
 import { useCallback, useSyncExternalStore } from "react";
 import { api } from "./api";
 import type { AppInfo, Codec, HostState, Problem, QualitySettings, Relay, RoutePolicy, SavedDevice, ServerConfig, ServerState, SessionLink, UpdateStatus } from "./api";
+import { bestCodec } from "./codec";
 import type { ExtensionChoice, ResolutionDraft } from "./connection-form";
 import { fmtCode, sameDevice } from "./devices";
 import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
 import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
-import { DEFAULT_PRESET, type PresetId } from "./presets";
+import { DEFAULT_PRESET, presetSettings, type PresetId } from "./presets";
 import type { DesktopMode, RemoteSession } from "./session";
 import type { TerminalSession } from "./terminal";
 import { TOOLBAR_EDGES, type ToolbarEdge } from "./toolbar";
@@ -111,6 +112,8 @@ interface State {
   route: RoutePolicy;
   /** 画面增强（所有会话通用，见 enhance.ts） */
   enhance: EnhanceLevel;
+  /** 上次调整过的默认画质（用于首次连接新设备或通过控制码连接时沿用全部画质选项） */
+  defaultQuality: QualitySettings | null;
   /**
    * 对方把光标画进了画面里时（拖动、缩放窗口等）也显示本机的光标：跟手，只是和画面里的那个一起有两个。
    * 关掉时只看画面里的。所有会话通用，默认打开（见 session.ts 的 applyCursor）
@@ -124,6 +127,7 @@ interface State {
 
 const MAX_RECENT = 8;
 const ENHANCE_KEY = "airhand.enhance";
+const DEFAULT_QUALITY_KEY = "airhand.defaultQuality";
 const LOCAL_CURSOR_KEY = "airhand.localCursor";
 const SOFTWARE_CURSOR_KEY = "airhand.softwareCursor";
 const SCROLL_STYLE_KEY = "airhand.scrollStyle";
@@ -149,14 +153,71 @@ function loadToolbarEdge(): ToolbarEdge {
   }
 }
 
-/** 上次选的画面增强（读不到就是关） */
+type InjectedQualityPrefs = {
+  enhance?: string | null;
+  defaultQuality?: Partial<QualitySettings> | null;
+};
+
+function injectedQualityPrefs(): InjectedQualityPrefs | undefined {
+  return (globalThis as { __AIRHAND_QUALITY_PREFS__?: InjectedQualityPrefs }).__AIRHAND_QUALITY_PREFS__;
+}
+
+function sanitizeQuality(raw: Partial<QualitySettings> | null | undefined): QualitySettings | null {
+  if (!raw || typeof raw !== "object") return null;
+  const fps = typeof raw.fps === "number" && raw.fps >= 1 && raw.fps <= 240 ? raw.fps : null;
+  const bitrateKbps =
+    typeof raw.bitrateKbps === "number" && raw.bitrateKbps >= 500 && raw.bitrateKbps <= 100000
+      ? raw.bitrateKbps
+      : null;
+  const maxShort =
+    typeof raw.maxShort === "number" && raw.maxShort >= 0 && raw.maxShort <= 8192 ? raw.maxShort : null;
+  const adaptive = typeof raw.adaptive === "boolean" ? raw.adaptive : null;
+  const codec = raw.codec === "h264" || raw.codec === "h265" || raw.codec === "av1" ? raw.codec : null;
+  if (fps === null || bitrateKbps === null || maxShort === null || adaptive === null || codec === null) {
+    return null;
+  }
+  return { fps, bitrateKbps, maxShort, adaptive, codec };
+}
+
+/** 上次选的画面增强（桌面版优先读 Rust 持久化注入，读不到回退 localStorage） */
 export function loadEnhance(): EnhanceLevel {
+  const injected = injectedQualityPrefs()?.enhance;
+  if (injected) {
+    const hit = ENHANCE_LEVELS.find((l) => l === injected);
+    if (hit) return hit;
+  }
   try {
     const v = globalThis.localStorage?.getItem(ENHANCE_KEY);
     return ENHANCE_LEVELS.find((l) => l === v) ?? "off";
   } catch {
     return "off";
   }
+}
+
+export function loadDefaultQuality(): QualitySettings | null {
+  const injected = sanitizeQuality(injectedQualityPrefs()?.defaultQuality);
+  if (injected) return injected;
+  try {
+    const raw = globalThis.localStorage?.getItem(DEFAULT_QUALITY_KEY);
+    if (!raw) return null;
+    return sanitizeQuality(JSON.parse(raw) as Partial<QualitySettings>);
+  } catch {
+    return null;
+  }
+}
+
+/** 选出连接设备时应使用的画质：优先该设备上次记住的画质，其次全局上次调好的画质，最后才是预设 */
+export function resolveInitialQuality(
+  existing: QualitySettings | null | undefined,
+  preset: PresetId,
+  decoders: Codec[],
+): QualitySettings {
+  const base = existing ?? state.defaultQuality;
+  if (base) {
+    const codec = decoders.includes(base.codec) ? base.codec : bestCodec(decoders);
+    return { ...base, codec };
+  }
+  return presetSettings(preset, bestCodec(decoders));
 }
 
 /** 本地光标的设置（读不到就是打开） */
@@ -232,6 +293,7 @@ let state: State = {
   toolbarEdge: loadToolbarEdge(),
   route: loadRoute(),
   enhance: loadEnhance(),
+  defaultQuality: loadDefaultQuality(),
   localCursor: loadLocalCursor(),
   softwareCursor: loadSoftwareCursor(),
   scrollStyle: loadScrollStyle(),
@@ -393,6 +455,17 @@ export const store = {
     saveLocal(ENHANCE_KEY, enhance);
     set({ enhance });
     for (const s of state.sessions.filter(isDesktop)) s.refreshLayout();
+  },
+  setDefaultQuality: (defaultQuality: QualitySettings) => {
+    const clean: QualitySettings = {
+      fps: defaultQuality.fps,
+      bitrateKbps: defaultQuality.bitrateKbps,
+      maxShort: defaultQuality.maxShort,
+      adaptive: defaultQuality.adaptive,
+      codec: defaultQuality.codec,
+    };
+    saveLocal(DEFAULT_QUALITY_KEY, JSON.stringify(clean));
+    set({ defaultQuality: clean });
   },
   /** 画面里有光标时显不显示本机的光标：记下来，所有会话马上换指针 */
   setLocalCursor: (localCursor: boolean) => {

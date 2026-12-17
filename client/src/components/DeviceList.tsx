@@ -1,13 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import { forgetDevice, openSession, openTerminal, renameDevice, restoreDevice } from "../lib/actions";
 import { api, type SavedDevice } from "../lib/api";
-import { bestCodec } from "../lib/codec";
 import { deviceTitle, fmtCode, matchDevice, relativeTime } from "../lib/devices";
 import { getLang, useT } from "../lib/i18n";
 import { sessionStateText } from "../lib/messages";
-import { matchPreset, presetName, presetSettings } from "../lib/presets";
+import { matchPreset, presetName } from "../lib/presets";
 import type { DesktopMode, RemoteSession } from "../lib/session";
-import { isDesktop, selectedRelay, useSession, useStore } from "../lib/store";
+import { isDesktop, resolveInitialQuality, selectedRelay, useSession, useStore } from "../lib/store";
 import { markFilesOnlyLaunch } from "../custom/phase3-api";
 import devicesIllustration from "./devices.svg";
 import { IconAppWindow, IconExtension, IconEye, IconHistory, IconMonitor, IconPencil, IconSearch, IconTerminal, IconTrash } from "./Icons";
@@ -22,7 +21,7 @@ export function DeviceList() {
   const disabled = useStore((s) => s.draft.busy || s.savingServers) || relay.status.state !== "connected";
   const preset = useStore((s) => s.draft.preset);
   const mode = useStore((s) => s.draft.mode === "terminal" ? "desktop" : s.draft.mode);
-  const codec = bestCodec(useStore((s) => s.decoders));
+  const decoders = useStore((s) => s.decoders);
   const [query, setQuery] = useState("");
   const [removed, setRemoved] = useState<SavedDevice | null>(null);
   const search = useRef<HTMLInputElement>(null);
@@ -69,13 +68,13 @@ export function DeviceList() {
           {shown.map((d) => (
             <DeviceItem key={`${d.server}/${d.code}`} device={d} session={mode === "application" ? undefined : open.get(d.code)} disabled={disabled}
               mode={mode}
-              onOpen={() => void openSession(d.code, d.quality ?? presetSettings(preset, codec), { mode })}
+              onOpen={() => void openSession(d.code, resolveInitialQuality(d.quality, preset, decoders), { mode })}
               onFiles={() => {
                 markFilesOnlyLaunch(d.code);
-                const q = d.quality ?? presetSettings(preset, codec);
+                const q = resolveInitialQuality(d.quality, preset, decoders);
                 void openSession(d.code, { ...q, videoPaused: true }, { mode: "desktop" });
               }}
-              onApp={() => void openSession(d.code, d.quality ?? presetSettings(preset, codec), { mode: "application" })}
+              onApp={() => void openSession(d.code, resolveInitialQuality(d.quality, preset, decoders), { mode: "application" })}
               onForget={() => {
                 forgetDevice(d);
                 setRemoved(d);

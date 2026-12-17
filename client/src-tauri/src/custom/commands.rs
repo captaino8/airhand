@@ -78,6 +78,19 @@ pub async fn custom_chroma444_set(enabled: bool) -> super::hdr::Chroma444Status 
 }
 
 #[tauri::command]
+pub async fn custom_quality_prefs_get() -> super::hdr::QualityPrefs {
+    super::hdr::load_quality_prefs()
+}
+
+#[tauri::command]
+pub async fn custom_quality_prefs_save(
+    enhance: Option<String>,
+    default_quality: Option<super::hdr::SavedQualityPref>,
+) -> super::hdr::QualityPrefs {
+    super::hdr::save_quality_prefs(enhance, default_quality)
+}
+
+#[tauri::command]
 pub async fn custom_account_devices() -> Result<Vec<CloudDevice>, String> {
     tokio::task::spawn_blocking(super::account::list_devices)
         .await

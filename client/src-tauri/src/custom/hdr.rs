@@ -4,7 +4,65 @@ use std::path::PathBuf;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+
+/// Persistent controller-side display & quality preferences (stored on disk alongside `config.toml`,
+/// because the desktop Tauri WebView runs in ephemeral/incognito mode where `localStorage` is wiped on restart).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedQualityPref {
+    pub fps: u8,
+    pub bitrate_kbps: u32,
+    pub max_short: u32,
+    pub adaptive: bool,
+    pub codec: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QualityPrefs {
+    #[serde(default)]
+    pub enhance: Option<String>,
+    #[serde(default)]
+    pub default_quality: Option<SavedQualityPref>,
+}
+
+fn quality_prefs_path() -> PathBuf {
+    let base = crate::config::path()
+        .and_then(|p| p.parent().map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("custom-quality-prefs.json")
+}
+
+pub fn load_quality_prefs() -> QualityPrefs {
+    std::fs::read_to_string(quality_prefs_path())
+        .ok()
+        .and_then(|s| serde_json::from_str::<QualityPrefs>(&s).ok())
+        .unwrap_or_default()
+}
+
+pub fn save_quality_prefs(
+    enhance: Option<String>,
+    default_quality: Option<SavedQualityPref>,
+) -> QualityPrefs {
+    let mut prefs = load_quality_prefs();
+    if let Some(e) = enhance {
+        if matches!(e.as_str(), "off" | "low" | "medium" | "high") {
+            prefs.enhance = Some(e);
+        }
+    }
+    if let Some(q) = default_quality {
+        prefs.default_quality = Some(q);
+    }
+    let path = quality_prefs_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(json) = serde_json::to_string_pretty(&prefs) {
+        let _ = std::fs::write(&path, json);
+    }
+    prefs
+}
 
 /// `kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange` (`'x420'`, 10-bit P010 video range).
 pub const PIXEL_FORMAT_P010_VIDEO_RANGE: u32 = 0x7834_3230;

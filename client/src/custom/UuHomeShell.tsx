@@ -7,7 +7,7 @@ import { bestCodec } from "../lib/codec";
 import { requestsPairing } from "../lib/connection-form";
 import { problemText } from "../lib/messages";
 import { presetSettings } from "../lib/presets";
-import { store, useStore } from "../lib/store";
+import { resolveInitialQuality, store, useStore } from "../lib/store";
 import { markFilesOnlyLaunch } from "./phase3-api";
 import {
   isDesktopCustomAvailable,
@@ -124,7 +124,8 @@ export function UuHomeShell({
   const draftBusy = useStore((s) => s.draft.busy);
   const draftCode = useStore((s) => s.draft.code);
   const draftError = useStore((s) => s.draft.error);
-  const codec = bestCodec(useStore((s) => s.decoders));
+  const decoders = useStore((s) => s.decoders);
+  const codec = bestCodec(decoders);
   const localDevicesCount = useStore((s) => s.devices.length);
   const lastHandledErrorRef = useRef<typeof draftError>(null);
 
@@ -261,11 +262,17 @@ export function UuHomeShell({
     setMsg(null);
     const server = resolveKnownRelay(relayServer);
     const relay = server || store.get().selectedServer || store.get().servers[0]?.server || "";
-    const existing = store.get().devices.find((d) => d.code === code && d.server === relay);
+    const existing = store
+      .get()
+      .devices.find(
+        (d) =>
+          d.server === relay &&
+          (d.code === code || (!!hostKey && hostKey.length === 64 && d.hostKey === hostKey)),
+      );
     if (hostKey && hostKey.length === 64 && existing && !existing.hostKey) {
       existing.hostKey = hostKey;
     }
-    const q = existing?.quality ?? presetSettings(preset, codec);
+    const q = resolveInitialQuality(existing?.quality, preset, decoders);
     if (filesOnly) {
       markFilesOnlyLaunch(code);
       void openSession(code, { ...q, videoPaused: true }, { server, mode: "desktop" });
