@@ -210,6 +210,35 @@ int ah_vd_mirror(uint32_t display, uint32_t of) {
     return CGCompleteDisplayConfiguration(config, kCGConfigureForSession);
 }
 
+// Check whether `display` natively exposes a usable desktop GUI mode matching (`req_pw` x `req_ph` pixels, `want_hidpi`).
+// Returns 1 if an exact/close native mode exists, 0 otherwise (so the caller can seamlessly create a HiDPI CGVirtualDisplay mirror master).
+int ah_display_has_exact_mode(uint32_t display, uint32_t req_pw, uint32_t req_ph, int want_hidpi) {
+    @autoreleasepool {
+        NSDictionary *options = @{(__bridge NSString *)kCGDisplayShowDuplicateLowResolutionModes : @YES};
+        CFArrayRef modes = CGDisplayCopyAllDisplayModes(display, (__bridge CFDictionaryRef)options);
+        if (!modes) return 0;
+        int found = 0;
+        for (CFIndex i = 0; i < CFArrayGetCount(modes); i++) {
+            CGDisplayModeRef mode = (CGDisplayModeRef)CFArrayGetValueAtIndex(modes, i);
+            if (!CGDisplayModeIsUsableForDesktopGUI(mode)) continue;
+            uint32_t pw = (uint32_t)CGDisplayModeGetPixelWidth(mode);
+            uint32_t ph = (uint32_t)CGDisplayModeGetPixelHeight(mode);
+            uint32_t lw = (uint32_t)CGDisplayModeGetWidth(mode);
+            uint32_t lh = (uint32_t)CGDisplayModeGetHeight(mode);
+            int is_hidpi = (pw > lw && ph > lh) ? 1 : 0;
+            if (want_hidpi >= 0 && is_hidpi != want_hidpi) continue;
+            int64_t dw = llabs((int64_t)pw - (int64_t)req_pw);
+            int64_t dh = llabs((int64_t)ph - (int64_t)req_ph);
+            if (dw <= (int64_t)(req_pw / 20 + 8) && dh <= (int64_t)(req_ph / 20 + 8)) {
+                found = 1;
+                break;
+            }
+        }
+        CFRelease(modes);
+        return found;
+    }
+}
+
 // Switch a physical display to the best matching desktop GUI mode for (`req_w`, `req_h`, `want_hidpi`):
 // `want_hidpi` > 0 prefers 2x HiDPI modes, == 0 prefers 1x modes, < 0 auto-prefers HiDPI when available.
 // Uses `kCGConfigureForSession` so rebooting always restores the user's normal macOS monitor settings.
