@@ -329,7 +329,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
               )}
             </>
           )}
-          {s.virtualDisplay && (
+          {s.virtualDisplay && s.extension && (
             <div className="menu-anchor">
               <button className="tb-btn" title={t("virtual.title")} aria-expanded={menu === "virtualDisplay"}
                 disabled={!live} onClick={() => toggleMenu("virtualDisplay")}>

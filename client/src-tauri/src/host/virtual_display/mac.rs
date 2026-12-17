@@ -250,6 +250,8 @@ impl Default for Shape {
 impl Shape {
     /// Resolve controller-requested desktop resolution & scaling (`VirtualDisplaySettings`) into a macOS
     /// `CGVirtualDisplay` `Shape` (for headless Mac mini / fill-in virtual display).
+    /// Caps 2x HiDPI framebuffer proportionally to <= 5120x3200 so Apple Silicon CGVirtualDisplay
+    /// always accepts the descriptor (e.g. a 6K 6112x3438 controller scales cleanly to 5120x2880 2x).
     fn for_desktop(settings: airhand_proto::session::VirtualDisplaySettings) -> Option<Self> {
         let per_mm = 110.0 / 25.4;
         let even = |v: u32| (v & !1).max(320);
@@ -274,19 +276,20 @@ impl Shape {
             _ => long >= 2400 && short >= 1350,
         };
         if hidpi {
-            // High-pixel targets (e.g. 2560x1440, 2880x1800, 3840x2160, 5120x2880):
-            // split points by 2 so the 2x Retina framebuffer equals the requested pixel size.
-            // Lower-pixel targets with explicit 200% HiDPI (e.g. 1920x1080 @ 200%):
-            // treat as logical points so macOS renders a crisp 2x Retina 3840x2160 desktop!
-            let (lw, lh) = if long >= 2400 && short >= 1350 {
+            let (mut lw, mut lh) = if long >= 2400 && short >= 1350 {
                 (even(w / 2), even(h / 2))
             } else {
                 (w, h)
             };
-            let max_lw = 3840;
-            let max_lh = 2160;
-            let lw = lw.min(max_lw);
-            let lh = lh.min(max_lh);
+            // Proportionally cap logical points so 2x HiDPI framebuffer never exceeds 5120x3200
+            // (CGVirtualDisplay on Apple Silicon rejects oversized >6016px descriptors).
+            const MAX_HI_W: f64 = 2560.0;
+            const MAX_HI_H: f64 = 1600.0;
+            if lw as f64 > MAX_HI_W || lh as f64 > MAX_HI_H {
+                let ratio = (MAX_HI_W / lw as f64).min(MAX_HI_H / lh as f64);
+                lw = even((lw as f64 * ratio).round() as u32);
+                lh = even((lh as f64 * ratio).round() as u32);
+            }
             Some(Self {
                 width: lw,
                 height: lh,
@@ -294,11 +297,20 @@ impl Shape {
                 mm: (lw as f64 / per_mm, lh as f64 / per_mm),
             })
         } else {
+            let mut pw = w;
+            let mut ph = h;
+            const MAX_1X_W: f64 = 3840.0;
+            const MAX_1X_H: f64 = 2400.0;
+            if pw as f64 > MAX_1X_W || ph as f64 > MAX_1X_H {
+                let ratio = (MAX_1X_W / pw as f64).min(MAX_1X_H / ph as f64);
+                pw = even((pw as f64 * ratio).round() as u32);
+                ph = even((ph as f64 * ratio).round() as u32);
+            }
             Some(Self {
-                width: w,
-                height: h,
+                width: pw,
+                height: ph,
                 hidpi: false,
-                mm: (w as f64 / per_mm, h as f64 / per_mm),
+                mm: (pw as f64 / per_mm, ph as f64 / per_mm),
             })
         }
     }
@@ -413,6 +425,14 @@ unsafe impl Send for VirtualDisplay {}
 
 impl VirtualDisplay {
     fn create(shape: Shape) -> Result<Self> {
+        Self::create_with_serial(shape, SERIAL)
+            .or_else(|first_err| {
+                warn!("CGVirtualDisplay create failed with serial {SERIAL} ({first_err:#}); retrying alternate serial");
+                Self::create_with_serial(shape, SERIAL.wrapping_add(1))
+            })
+    }
+
+    fn create_with_serial(shape: Shape, serial: u32) -> Result<Self> {
         let mut id = 0;
         let mut error = [0 as c_char; 256];
         let handle = unsafe {
@@ -425,7 +445,7 @@ impl VirtualDisplay {
                 shape.mm.1,
                 VENDOR,
                 PRODUCT,
-                SERIAL,
+                serial,
                 c"Airhand".as_ptr(),
                 &mut id,
                 error.as_mut_ptr(),
@@ -761,9 +781,20 @@ fn run() {
     // 物理显示器切分辨率前记住原始模式，会话结束或用户选"跟随被控端"时自动恢复
     let mut saved_physical: Option<(CGDirectDisplayID, Mode)> = None;
     let mut applied_desktop: Option<airhand_proto::session::VirtualDisplaySettings> = None;
+    let mut failed_desktop: Option<airhand_proto::session::VirtualDisplaySettings> = None;
     loop {
         let now = Instant::now();
-        let (sessions, ready, stopping, privacy, extend, size, desktop_req, has_desktop_ctrl) = {
+        let (
+            sessions,
+            ready,
+            stopping,
+            privacy,
+            extend,
+            size,
+            desktop_req,
+            has_desktop_ctrl,
+            pending_apply,
+        ) = {
             let mut w = HUB.wants.lock().unwrap();
             // "辅助功能"权限可能在会话中途给了、收回了
             let can = curtain::usable();
@@ -772,6 +803,9 @@ fn run() {
                 super::publish(&w);
             }
             let privacy = w.privacy(now) && !w.stopping;
+            let pending_apply = w.controls.result.as_ref().is_some_and(|(ext, st)| {
+                !*ext && st.state == airhand_proto::session::VirtualDisplayState::Applying
+            });
             (
                 w.sessions(now),
                 w.ready,
@@ -781,6 +815,7 @@ fn run() {
                 w.extension_size,
                 w.controls.desktop,
                 !w.controls.desktops.is_empty(),
+                pending_apply,
             )
         };
         follow_privacy(&mut curtain, privacy, now);
@@ -852,7 +887,10 @@ fn run() {
                 || (ready && (standby.is_some() || (fill && filling.is_some()))));
         // 预备屏可能已镜像着内建屏。不能在镜像组里原地改模式；有本机屏时才可撤掉重建。
         let custom = size.filter(|_| extend && !fill);
-        let fill_desktop_shape = if fill && !extend && has_desktop_ctrl {
+        if failed_desktop.is_some_and(|f| f != desktop_req) {
+            failed_desktop = None;
+        }
+        let fill_desktop_shape = if fill && !extend && has_desktop_ctrl && failed_desktop != Some(desktop_req) {
             Shape::for_desktop(desktop_req)
         } else {
             None
@@ -920,6 +958,23 @@ fn run() {
                         warn!("{e:#}");
                         if extend {
                             super::fail_extension();
+                        } else if fill && has_desktop_ctrl && fill_desktop_shape.is_some() {
+                            // Never stay stuck in `Applying` or leave a headless Mac mini dark:
+                            // report Failed and fall back to the default virtual display shape.
+                            failed_desktop = Some(desktop_req);
+                            let status = airhand_proto::session::VirtualDisplayStatus {
+                                settings: desktop_req,
+                                state: airhand_proto::session::VirtualDisplayState::Failed,
+                                width: 0,
+                                height: 0,
+                                scale: 0,
+                            };
+                            let mut w = HUB.wants.lock().unwrap();
+                            w.controls.result = Some((false, status));
+                            drop(w);
+                            bump();
+                            retry_at = Some(now + WATCH);
+                            continue;
                         }
                         retry_at = Some(now + RETRY);
                     }
@@ -988,9 +1043,12 @@ fn run() {
                 bump();
             }
             applied_desktop = None;
+            failed_desktop = None;
         } else if !extend && has_desktop_ctrl {
             if fill {
-                if let Some(f) = &filling {
+                if failed_desktop == Some(desktop_req) {
+                    // Already reported Failed for this request; keep fallback display alive.
+                } else if let Some(f) = &filling {
                     let (pw, ph) = pixels(f.display.id).unwrap_or_else(|| f.display.shape.pixels());
                     let scale = if f.display.shape.hidpi { 200 } else { 100 };
                     let state = if f.display.shape.mode() == shape.mode() {
@@ -1014,7 +1072,7 @@ fn run() {
                     }
                 }
             } else if let Some(phys_id) = main.or_else(|| usable.first().copied()) {
-                let req_changed = applied_desktop != Some(desktop_req);
+                let req_changed = applied_desktop != Some(desktop_req) || pending_apply;
                 if req_changed {
                     let mut state = airhand_proto::session::VirtualDisplayState::Ready;
                     let mut applied_mode: Option<Mode> = None;
@@ -1483,5 +1541,45 @@ mod tests {
         assert_eq!(before, want, "系统没记住换回来的");
         drop(vd);
         std::thread::sleep(Duration::from_millis(500));
+    }
+
+    #[test]
+    fn for_desktop_caps_6k_and_maps_curated_presets() {
+        use airhand_proto::session::VirtualDisplaySettings as S;
+        // 6K controller follow-screen -> proportionally capped to <= 5120x3200 2x HiDPI
+        let six_k = Shape::for_desktop(S {
+            width: 6112,
+            height: 3438,
+            scale: 1,
+            follow: true,
+        })
+        .unwrap();
+        assert!(six_k.hidpi);
+        let (pw, ph) = six_k.pixels();
+        assert_eq!(pw, 5120);
+        assert!((2872..=2884).contains(&ph), "unexpected height {ph}");
+
+        // 2K Retina preset (5120x2880 @ 200%)
+        let qhd = Shape::for_desktop(S {
+            width: 5120,
+            height: 2880,
+            scale: 200,
+            follow: false,
+        })
+        .unwrap();
+        assert!(qhd.hidpi);
+        assert_eq!((qhd.width, qhd.height), (2560, 1440));
+        assert_eq!(qhd.pixels(), (5120, 2880));
+
+        // 1080p standard 1x preset
+        let fhd = Shape::for_desktop(S {
+            width: 1920,
+            height: 1080,
+            scale: 100,
+            follow: false,
+        })
+        .unwrap();
+        assert!(!fhd.hidpi);
+        assert_eq!(fhd.pixels(), (1920, 1080));
     }
 }

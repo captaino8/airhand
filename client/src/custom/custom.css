@@ -1404,6 +1404,104 @@
   }
 }
 
+/* ───────────────── Unified UU-style Host Resolution Grid inside QualityPanel ───────────────── */
+
+.qp-host-res {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  margin: 10px 0 4px;
+}
+
+.qp-section-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.qp-section-label {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.qp-res-status {
+  font-size: 0.74rem;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.qp-res-status.applying {
+  color: #4c5fda;
+  font-weight: 600;
+}
+
+.qp-res-status.failed {
+  color: #ef4444;
+  font-weight: 500;
+}
+
+.qp-res-modes {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.qp-res-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.qp-res-chip {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1px;
+  padding: 6px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease;
+}
+
+.qp-res-chip:hover:not(:disabled) {
+  border-color: var(--border-2);
+  background: var(--surface-2);
+}
+
+.qp-res-chip.active {
+  border-color: #4c5fda;
+  background: var(--accent-soft);
+}
+
+.qp-res-chip:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.qp-res-main {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+}
+
+.qp-res-sub {
+  font-size: 0.68rem;
+  color: var(--text-3);
+  line-height: 1.2;
+}
+
 /* ───────────────── UU-Remote–style Account-First Home Shell ───────────────── */
 
 .main > .home.uu-home-root {

@@ -1,17 +1,40 @@
 import { useEffect, useId, useRef, useState } from "react";
-import type { Codec, QualitySettings } from "../lib/api";
+import { watchLocalScreen } from "../lib/actions";
+import type { Codec, QualitySettings, VirtualDisplaySettings } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { CODEC_PRIORITY, codecUsable } from "../lib/codec";
+import { screenResolution } from "../lib/connection-form";
 import { ENHANCE_LEVELS } from "../lib/enhance";
-import { CODEC_LABEL, PRESETS, codecHint, matchPreset, presetDesc, presetName, presetSettings } from "../lib/presets";
+import { CODEC_LABEL, PRESETS, codecHint, matchPreset, presetDesc, presetName, presetSettings, type PresetId } from "../lib/presets";
 import type { RemoteSession } from "../lib/session";
 import { store, useSession, useStore } from "../lib/store";
 import { isDesktopCustomAvailable, phase2Api } from "../custom/phase2-api";
 import { IconInfo } from "./Icons";
 import { Popover } from "./Popover";
 
-const FPS = [15, 24, 30, 60, 90, 120, 144];
-const QUICK_BITRATES = [4000, 8000, 14000, 30000, 50000, 80000];
+const FPS = [30, 60, 90, 120, 144];
+const QUICK_BITRATES = [8000, 14000, 30000, 50000];
+const DISPLAY_PRESET_IDS: PresetId[] = ["saver", "balanced", "smooth", "hd", "native"];
+
+interface HostResOption {
+  id: string;
+  label: string;
+  sub: string;
+  width: number;
+  height: number;
+  scale: number;
+}
+
+/** 参考 UU 远程精选的被控端分辨率（macOS 自动按 2× Retina HiDPI 渲染，Windows 自动按 200%/100% DPI 适配） */
+const HOST_RES_OPTIONS: HostResOption[] = [
+  { id: "2k-hi", label: "2560 × 1440", sub: "2K · Retina", width: 5120, height: 2880, scale: 200 },
+  { id: "1080-hi", label: "1920 × 1080", sub: "1080p · Retina", width: 3840, height: 2160, scale: 200 },
+  { id: "1680-hi", label: "1680 × 1050", sub: "16:10 · Retina", width: 3360, height: 2100, scale: 200 },
+  { id: "1440-hi", label: "1440 × 900", sub: "16:10 · Retina", width: 2880, height: 1800, scale: 200 },
+  { id: "2k-1x", label: "2560 × 1440", sub: "标准 1×", width: 2560, height: 1440, scale: 100 },
+  { id: "1080-1x", label: "1920 × 1080", sub: "标准 1×", width: 1920, height: 1080, scale: 100 },
+];
+
 /** 没有 label 的是"原始分辨率"（文字随界面语言） */
 const RES: { v: number; label?: string }[] = [
   { v: 720, label: "720p" },
@@ -56,12 +79,16 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
   const decoders = useStore((st) => st.decoders);
   const enhance = useStore((st) => st.enhance);
   const [draftKbps, setDraftKbps] = useState(s.settings.bitrateKbps);
+  const [localScreenSize, setLocalScreenSize] = useState(screenResolution);
   const timer = useRef<number | undefined>(undefined);
   const pendingKbps = useRef<number | null>(null);
   const adaptiveId = useId();
   const cur = s.settings;
   const preset = matchPreset(cur);
+  const vd = !s.extension ? s.virtualDisplay : null;
+  const vdBusy = vd?.state === "applying" || vd?.state === "shared";
 
+  useEffect(() => watchLocalScreen(setLocalScreenSize), []);
   useEffect(() => setDraftKbps(cur.bitrateKbps), [cur.bitrateKbps]);
 
   const flushBitrate = () => {
@@ -76,6 +103,15 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
   useEffect(() => () => flushBitrate(), [s]);
 
   const apply = (patch: Partial<QualitySettings>) => s.updateSettings({ ...s.settings, ...patch });
+  const applyHostResolution = (next: VirtualDisplaySettings) => {
+    if (!vd || vdBusy) return;
+    // 切换被控端真实分辨率时取消串流短边压制，确保 Retina / 2K 画面点对点不发糊
+    if (s.settings.maxShort !== 0) {
+      s.updateSettings({ ...s.settings, maxShort: 0 });
+    }
+    s.configureVirtualDisplay(next);
+  };
+  const visiblePresets = PRESETS.filter((p) => DISPLAY_PRESET_IDS.includes(p.id));
   const codecOk = (c: Codec) => codecUsable(c, decoders, s.hostCodecs);
   // 高亮对方实际在用的格式（与工具栏一致）：请求的格式对方建不起来时会回退到 H.264
   const activeCodec = s.encoder?.codec ?? cur.codec;
@@ -89,11 +125,11 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
 
   return (
     <Popover className="quality-panel" onClose={onClose}>
-      <div className="qp-head pop-title">{t("quality.title")}</div>
+      <div className="qp-head pop-title">画质与分辨率</div>
 
       <div className="qp-body">
         <div className="segmented wrap" role="group" aria-label={t("quality.preset")}>
-          {PRESETS.map((p) => (
+          {visiblePresets.map((p) => (
             <button
               key={p.id}
               className={preset === p.id ? "active" : ""}
@@ -103,20 +139,102 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
               {presetName(p.id)}
             </button>
           ))}
-          <button className={preset === null ? "active" : ""} disabled>
+          <button className={preset === null || !DISPLAY_PRESET_IDS.includes(preset) ? "active" : ""} disabled>
             {t("quality.custom")}
           </button>
         </div>
 
-        <div className="qp-grid">
-          <Label text={t("quality.resolution")} />
-          <div className="segmented">
-            {RES.map((r) => (
-              <button key={r.v} className={cur.maxShort === r.v ? "active" : ""} onClick={() => apply({ maxShort: r.v })}>
-                {r.label ?? t("quality.native")}
+        {vd && (
+          <div className="qp-host-res">
+            <div className="qp-section-row">
+              <span className="qp-section-label">被控端分辨率</span>
+              <span className={`qp-res-status ${vd.state}`}>
+                {vd.state === "applying"
+                  ? "切换中…"
+                  : vd.state === "failed"
+                    ? "当前显示器不支持该尺寸"
+                    : vd.state === "shared"
+                      ? "多人共用不可切换"
+                      : vd.width > 0
+                        ? `当前 ${vd.width}×${vd.height}${vd.scale >= 150 ? " · 2× Retina" : vd.scale === 100 ? " · 1×" : ""}`
+                        : "点击即生效"}
+              </span>
+            </div>
+
+            <div className="qp-res-modes">
+              <button
+                type="button"
+                className={`qp-res-chip mode ${vd.settings.follow ? "active" : ""}`}
+                disabled={vdBusy}
+                onClick={() =>
+                  applyHostResolution({
+                    width: localScreenSize.width,
+                    height: localScreenSize.height,
+                    scale: 1,
+                    follow: true,
+                  })
+                }
+              >
+                <span className="qp-res-main">跟随本机屏幕</span>
+                <span className="qp-res-sub">自动匹配比例 · Retina</span>
               </button>
-            ))}
+              <button
+                type="button"
+                className={`qp-res-chip mode ${!vd.settings.follow && vd.settings.width === 0 ? "active" : ""}`}
+                disabled={vdBusy}
+                onClick={() =>
+                  applyHostResolution({ width: 0, height: 0, scale: 0, follow: false })
+                }
+              >
+                <span className="qp-res-main">跟随被控端默认</span>
+                <span className="qp-res-sub">还原默认分辨率</span>
+              </button>
+            </div>
+
+            <div className="qp-res-grid">
+              {HOST_RES_OPTIONS.map((opt) => {
+                const active =
+                  !vd.settings.follow &&
+                  vd.settings.width === opt.width &&
+                  vd.settings.height === opt.height &&
+                  vd.settings.scale === opt.scale;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className={`qp-res-chip ${active ? "active" : ""}`}
+                    disabled={vdBusy}
+                    onClick={() =>
+                      applyHostResolution({
+                        width: opt.width,
+                        height: opt.height,
+                        scale: opt.scale,
+                        follow: false,
+                      })
+                    }
+                  >
+                    <span className="qp-res-main">{opt.label}</span>
+                    <span className="qp-res-sub">{opt.sub}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
+        )}
+
+        <div className="qp-grid">
+          {!vd && (
+            <>
+              <Label text={t("quality.resolution")} />
+              <div className="segmented">
+                {RES.map((r) => (
+                  <button key={r.v} className={cur.maxShort === r.v ? "active" : ""} onClick={() => apply({ maxShort: r.v })}>
+                    {r.label ?? t("quality.native")}
+                  </button>
+                ))}
+              </div>
+            </>
+          )}
 
           <Label text={t("quality.fps")} />
           <div className="segmented">
