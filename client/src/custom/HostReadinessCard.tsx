@@ -1,7 +1,7 @@
 // Isolated Phase 2 Host Settings panel: One-click Unattended Readiness Self-Check & UU-style macOS Root Unlock Daemon.
 import { useCallback, useEffect, useState } from "react";
 import { hostAction } from "../lib/actions";
-import { isDesktopCustomAvailable, phase2Api, type ReadinessReport } from "./phase2-api";
+import { isDesktopCustomAvailable, phase2Api, type Chroma444Status, type ReadinessReport } from "./phase2-api";
 
 const LABELS: Record<string, string> = {
   screenPermission: "屏幕与系统录音权限",
@@ -39,13 +39,19 @@ export function HostReadinessCard() {
 
 function HostReadinessCardInner() {
   const [report, setReport] = useState<ReadinessReport | null>(null);
+  const [chroma444, setChroma444] = useState<Chroma444Status | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     try {
       setError(null);
-      setReport(await phase2Api.readinessCheck());
+      const [rep, c444] = await Promise.all([
+        phase2Api.readinessCheck(),
+        phase2Api.chroma444Status().catch(() => null),
+      ]);
+      setReport(rep);
+      setChroma444(c444);
     } catch (e) {
       setError(String(e));
     }
@@ -75,6 +81,19 @@ function HostReadinessCardInner() {
     }
   };
 
+  const toggleChroma444 = async (on: boolean) => {
+    setBusy(true);
+    setError(null);
+    try {
+      const next = await phase2Api.chroma444Set(on);
+      setChroma444(next);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   if (!report) return null;
 
   const isMac = report.platform === "mac";
@@ -90,8 +109,8 @@ function HostReadinessCardInner() {
         {macPermMissing && (
           <div className="alert warn" role="alert" style={{ margin: "4px 0 8px" }}>
             <span className="alert-text">
-              macOS 覆盖安装无签名新版本后，系统设置里的旧开关可能失效。若开关已打开仍提示未授权，请在「系统设置 → 隐私与安全性」选中
-              Airhand 点下方 <strong>“−”</strong> 删除，再点 <strong>“+”</strong> 重新添加并完全退出重开。
+              请在「系统设置 → 隐私与安全性」开启屏幕录制与辅助功能权限；若从旧版无签名包升级后开关失效，请选中 Airhand 点下方{" "}
+              <strong>“−”</strong> 删除再重新 <strong>“+”</strong> 添加并重启（此后固定证书覆盖更新将永久保留权限）。
             </span>
           </div>
         )}
@@ -138,6 +157,32 @@ function HostReadinessCardInner() {
             </div>
           );
         })}
+        {chroma444?.supported && (
+          <div className="row">
+            <div className="row-text">
+              <div className="row-title">HEVC 4:4:4 无色度抽样（超清文字）</div>
+              <div className="row-desc">
+                {chroma444.active
+                  ? "已启用：保留完整 RGB 彩色像素细节（红/蓝小字无彩边模糊，带宽约增 30%；仅需控制端支持 HEVC 4:4:4 解码）"
+                  : "关闭时使用高兼容 4:2:0；开启后在 H.265 原始画质下消除彩色小字边缘发虚"}
+              </div>
+            </div>
+            <div className="row-control custom-form-row">
+              <button
+                type="button"
+                className={chroma444.enabled ? "ghost-btn small" : "primary-btn small"}
+                disabled={busy}
+                onClick={() => void toggleChroma444(!chroma444.enabled)}
+              >
+                {chroma444.enabled ? "关闭 4:4:4" : "开启 4:4:4"}
+              </button>
+              <span className={`status-pill ${chroma444.active ? "good" : "muted"}`}>
+                <span className="dot" />
+                {chroma444.active ? "4:4:4" : "4:2:0"}
+              </span>
+            </div>
+          </div>
+        )}
         {report.lanIps.length > 0 && (
           <div className="row">
             <div className="row-text">

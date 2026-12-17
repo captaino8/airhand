@@ -8,6 +8,8 @@ import { store, useStore } from "../lib/store";
 import { ConnectCard } from "./ConnectCard";
 import { DeviceList } from "./DeviceList";
 import { AccountDevicesPanel } from "../custom/AccountDevicesPanel";
+import { UuHomeShell } from "../custom/UuHomeShell";
+import { isDesktopCustomAvailable } from "../custom/phase2-api";
 import { IconCheck, IconCopy, IconInfo, IconMonitor, IconRefresh, IconShieldCheck, IconTerminal, IconWarn } from "./Icons";
 import { PairingCode } from "./PairingCode";
 
@@ -16,6 +18,19 @@ const LocalTerminals = lazy(() => import("./LocalTerminals"));
 export function HomeView() {
   const host = useStore((s) => s.host);
   const showHost = !!api.host && (host === null || host.available);
+  if (isDesktopCustomAvailable()) {
+    return (
+      <div className="home uu-home-root">
+        <UuHomeShell
+          host={host}
+          showHost={showHost}
+          connectNode={<ConnectCard />}
+          thisDeviceNode={showHost ? <ThisDevice host={host} /> : null}
+          recentNode={<DeviceList />}
+        />
+      </div>
+    );
+  }
   return (
     <div className="home">
       <div className={`home-inner ${showHost ? "with-host" : "controller-only"}`}>

@@ -155,10 +155,14 @@ impl VtEncoder {
             bail!("VideoToolbox can't encode AV1");
         }
         let hdr = codec == Codec::H265 && crate::custom::hdr::is_active();
+        let chroma444 =
+            codec == Codec::H265 && !hdr && gpu.is_some() && crate::custom::hdr::chroma444_is_active();
         let out = Box::new((Mutex::new(None), codec));
         let source = {
             let pix_fmt = if hdr {
                 crate::custom::hdr::PIXEL_FORMAT_P010_VIDEO_RANGE as i32
+            } else if chroma444 {
+                crate::custom::hdr::PIXEL_FORMAT_32BGRA as i32
             } else {
                 kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange as i32
             };
@@ -222,7 +226,15 @@ impl VtEncoder {
                     "VideoToolbox {}",
                     match codec {
                         Codec::H264 | Codec::Unknown(_) => "H.264",
-                        Codec::H265 => if hdr { "HEVC Main10 (HDR10)" } else { "HEVC" },
+                        Codec::H265 => {
+                            if hdr {
+                                "HEVC Main10 (HDR10)"
+                            } else if chroma444 {
+                                "HEVC 4:4:4"
+                            } else {
+                                "HEVC"
+                            }
+                        }
                         Codec::AV1 => "AV1",
                     }
                 ),
@@ -241,8 +253,10 @@ impl VtEncoder {
         let yes: &CFType = CFBoolean::new(true);
         let no: &CFType = CFBoolean::new(false);
         let hevc_main10 = CFString::from_static_str("HEVC_Main10_AutoLevel");
+        let hevc_main444 = CFString::from_static_str("HEVC_Main444_AutoLevel");
         let profile: &CFType = match codec {
             Codec::H265 if hdr => &hevc_main10,
+            Codec::H265 if chroma444 => &hevc_main444,
             Codec::H265 => unsafe { kVTProfileLevel_HEVC_Main_AutoLevel },
             _ => unsafe { kVTProfileLevel_H264_High_AutoLevel },
         };
@@ -252,7 +266,18 @@ impl VtEncoder {
         unsafe {
             me.set(kVTCompressionPropertyKey_RealTime, yes)?;
             me.set(kVTCompressionPropertyKey_AllowFrameReordering, no)?;
-            me.set(kVTCompressionPropertyKey_ProfileLevel, profile)?;
+            if let Err(e) = me.set(kVTCompressionPropertyKey_ProfileLevel, profile) {
+                if chroma444 {
+                    tracing::warn!("VideoToolbox rejected HEVC_Main444_AutoLevel ({e:#}), falling back to HEVC Main");
+                    me.set(
+                        kVTCompressionPropertyKey_ProfileLevel,
+                        kVTProfileLevel_HEVC_Main_AutoLevel,
+                    )?;
+                    me.info.name = "VideoToolbox HEVC".into();
+                } else {
+                    return Err(e);
+                }
+            }
             me.set(kVTCompressionPropertyKey_ExpectedFrameRate, &fps_num)?;
             if me
                 .set(kVTCompressionPropertyKey_MaxKeyFrameInterval, &gop)

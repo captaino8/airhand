@@ -55,6 +55,29 @@ pub async fn custom_account_logout() -> Result<AccountStatus, String> {
 }
 
 #[tauri::command]
+pub async fn custom_account_change_password(
+    current_password: String,
+    new_password: String,
+) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        super::account::change_password(&current_password, &new_password)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn custom_chroma444_status() -> super::hdr::Chroma444Status {
+    super::hdr::chroma444_status()
+}
+
+#[tauri::command]
+pub async fn custom_chroma444_set(enabled: bool) -> super::hdr::Chroma444Status {
+    super::hdr::set_chroma444(enabled)
+}
+
+#[tauri::command]
 pub async fn custom_account_devices() -> Result<Vec<CloudDevice>, String> {
     tokio::task::spawn_blocking(super::account::list_devices)
         .await
