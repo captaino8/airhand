@@ -1,11 +1,12 @@
 // Isolated SwiftUI card rendered in ConnectView for Cloud Account login, live device list,
 // cross-subnet WoL wake, and dynamic relay sync from `account-server`.
 
+import CryptoKit
 import SwiftUI
 
 struct CloudDevicesCard: View {
     let serverFallback: String
-    let onConnect: (String) -> Void
+    let onConnect: (String, String?) -> Void
     let onSyncRelay: (String, String) -> Void
 
     @State private var serverURL: String = ""
@@ -121,7 +122,7 @@ struct CloudDevicesCard: View {
                             }
                             Spacer()
                             if d.online && d.controlCode.count == 6 {
-                                Button("连接") { onConnect(d.controlCode) }
+                                Button("连接") { onConnect(d.controlCode, d.hostKey) }
                                     .buttonStyle(.borderedProminent)
                                     .controlSize(.small)
                             } else if !d.macAddrs.isEmpty {
@@ -148,22 +149,33 @@ struct CloudDevicesCard: View {
         AccountSidecarClient(serverURL: serverURL.isEmpty ? defaultAccountURL : serverURL, token: token.isEmpty ? nil : token)
     }
 
+    private func ensureControllerPublicKeyHex() -> String? {
+        if let pub = AccountSidecarClient.deriveX25519PublicKeyHex(fromPrivateHex: IdentityStore.load()) {
+            return pub
+        }
+        let priv = Curve25519.KeyAgreement.PrivateKey()
+        let privHex = priv.rawRepresentation.map { String(format: "%02x", $0) }.joined()
+        IdentityStore.save(privHex)
+        return AccountSidecarClient.deriveX25519PublicKeyHex(fromPrivateHex: IdentityStore.load() ?? privHex)
+    }
+
     private func authenticate() async {
         busy = true
         statusText = nil
         defer { busy = false }
         let client = makeClient()
+        let ck = ensureControllerPublicKeyHex()
         do {
             let reply = registerMode
-                ? try await client.register(username: username, password: password, inviteCode: inviteCode, deviceLabel: UIDevice.current.name)
-                : try await client.login(username: username, password: password, deviceLabel: UIDevice.current.name)
+                ? try await client.register(username: username, password: password, inviteCode: inviteCode, deviceLabel: UIDevice.current.name, controllerKey: ck)
+                : try await client.login(username: username, password: password, deviceLabel: UIDevice.current.name, controllerKey: ck)
             token = reply.token
             username = reply.user.username
             password = ""
             UserDefaults.standard.set(token, forKey: "airhand.custom.jwt")
             UserDefaults.standard.set(username, forKey: "airhand.custom.username")
             UserDefaults.standard.set(serverURL, forKey: "airhand.custom.accountUrl")
-            statusText = "已登录 @\(username)"
+            statusText = "已登录 @\(username)（同账号免协助码直连已启用）"
             await syncRelays()
             await loadDevices()
         } catch {
@@ -182,8 +194,12 @@ struct CloudDevicesCard: View {
     private func loadDevices() async {
         busy = true
         defer { busy = false }
+        let client = makeClient()
+        if let ck = ensureControllerPublicKeyHex() {
+            try? await client.registerControllerKey(ck, deviceLabel: UIDevice.current.name)
+        }
         do {
-            devices = try await makeClient().listDevices()
+            devices = try await client.listDevices()
         } catch {
             statusText = error.localizedDescription
         }

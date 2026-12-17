@@ -8,17 +8,17 @@ export interface Preset {
   settings: Omit<QualitySettings, "codec">;
 }
 
-/** 预设：从省流到原画。码率是上限，画面静止时几乎不占带宽。名称与说明见 i18n.ts 的 preset.* */
+/** 预设：参考 UU 远程清晰度档位（含码率标注），从省流到原画；码率是上限，画面静止时几乎不占带宽。 */
 export const PRESETS: Preset[] = [
-  { id: "saver", settings: { fps: 24, bitrateKbps: 1200, maxShort: 720, adaptive: true } },
+  { id: "saver", settings: { fps: 24, bitrateKbps: 1500, maxShort: 720, adaptive: true } },
   { id: "text", settings: { fps: 15, bitrateKbps: 2000, maxShort: 0, adaptive: true } },
   { id: "balanced", settings: { fps: 30, bitrateKbps: 4000, maxShort: 1080, adaptive: true } },
   { id: "smooth", settings: { fps: 60, bitrateKbps: 8000, maxShort: 1080, adaptive: true } },
-  { id: "hd", settings: { fps: 60, bitrateKbps: 16000, maxShort: 1440, adaptive: true } },
-  { id: "native", settings: { fps: 60, bitrateKbps: 50000, maxShort: 0, adaptive: true } },
+  { id: "hd", settings: { fps: 60, bitrateKbps: 14000, maxShort: 1440, adaptive: true } },
+  { id: "native", settings: { fps: 60, bitrateKbps: 30000, maxShort: 0, adaptive: true } },
 ];
 
-// 默认使用原画（原始分辨率 + 60fps + 50Mbps + 自适应码控）：Retina/4K/6K 开箱即超清，弱网与静止画面自动降速节能
+// 默认使用原画 30M（原始分辨率 + 60fps + 30Mbps + 自适应码控）：Retina/4K/6K 开箱即清晰，弱网与静止画面自动降速节能
 export const DEFAULT_PRESET: PresetId = "native";
 
 export const presetName = (id: PresetId) => t(`preset.${id}`);

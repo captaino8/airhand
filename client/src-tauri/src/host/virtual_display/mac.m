@@ -209,3 +209,100 @@ int ah_vd_mirror(uint32_t display, uint32_t of) {
     }
     return CGCompleteDisplayConfiguration(config, kCGConfigureForSession);
 }
+
+// Switch a physical display to the best matching desktop GUI mode for (`req_w`, `req_h`, `want_hidpi`):
+// `want_hidpi` > 0 prefers 2x HiDPI modes, == 0 prefers 1x modes, < 0 auto-prefers HiDPI when available.
+// Uses `kCGConfigureForSession` so rebooting always restores the user's normal macOS monitor settings.
+// On success returns 0 and writes the applied (points_w, points_h, pixel_w, pixel_h) into `out`.
+int ah_display_set_best_mode(uint32_t display, uint32_t req_w, uint32_t req_h, int want_hidpi, uint32_t out[4]) {
+    @autoreleasepool {
+        NSDictionary *options = @{(__bridge NSString *)kCGDisplayShowDuplicateLowResolutionModes : @YES};
+        CFArrayRef modes = CGDisplayCopyAllDisplayModes(display, (__bridge CFDictionaryRef)options);
+        if (!modes) return kCGErrorIllegalArgument;
+
+        CGDisplayModeRef best = NULL;
+        double best_score = -1e18;
+        double req_aspect = (req_h > 0) ? ((double)req_w / (double)req_h) : (16.0 / 9.0);
+
+        for (CFIndex i = 0; i < CFArrayGetCount(modes); i++) {
+            CGDisplayModeRef mode = (CGDisplayModeRef)CFArrayGetValueAtIndex(modes, i);
+            if (!CGDisplayModeIsUsableForDesktopGUI(mode)) continue;
+            uint32_t pw = (uint32_t)CGDisplayModeGetPixelWidth(mode);
+            uint32_t ph = (uint32_t)CGDisplayModeGetPixelHeight(mode);
+            uint32_t lw = (uint32_t)CGDisplayModeGetWidth(mode);
+            uint32_t lh = (uint32_t)CGDisplayModeGetHeight(mode);
+            if (pw < 320 || ph < 200 || lw < 320 || lh < 200) continue;
+
+            int is_hidpi = (pw > lw && ph > lh) ? 1 : 0;
+            double score = 0.0;
+
+            // Exact pixel match or exact logical-point match (e.g. 1920x1080 HiDPI -> 3840x2160 px).
+            if (pw == req_w && ph == req_h) {
+                score += 100000.0;
+            } else if (lw == req_w && lh == req_h) {
+                score += (want_hidpi > 0 && is_hidpi) ? 120000.0 : 85000.0;
+            } else if (want_hidpi > 0 && is_hidpi && lw * 2 == req_w && lh * 2 == req_h) {
+                score += 110000.0;
+            } else {
+                double dx = (double)pw - (double)req_w;
+                double dy = (double)ph - (double)req_h;
+                double dist = sqrt(dx * dx + dy * dy);
+                double aspect = (double)pw / (double)ph;
+                double aspect_pen = fabs(aspect - req_aspect) * 8000.0;
+                score -= (dist + aspect_pen);
+            }
+
+            if (want_hidpi > 0) {
+                score += is_hidpi ? 25000.0 : -15000.0;
+            } else if (want_hidpi == 0) {
+                score += is_hidpi ? -15000.0 : 25000.0;
+            } else {
+                // Auto: prefer HiDPI modes when available for crisp Retina text.
+                score += is_hidpi ? 12000.0 : 0.0;
+            }
+
+            double hz = CGDisplayModeGetRefreshRate(mode);
+            if (hz >= 59.0) score += 500.0 + (hz > 144.0 ? 144.0 : hz);
+
+            if (score > best_score) {
+                best_score = score;
+                best = mode;
+            }
+        }
+
+        CGError error = kCGErrorIllegalArgument;
+        if (best) {
+            error = configure_mode(display, best, kCGConfigureForSession);
+            if (error == 0) {
+                out[0] = (uint32_t)CGDisplayModeGetWidth(best);
+                out[1] = (uint32_t)CGDisplayModeGetHeight(best);
+                out[2] = (uint32_t)CGDisplayModeGetPixelWidth(best);
+                out[3] = (uint32_t)CGDisplayModeGetPixelHeight(best);
+            }
+        }
+        CFRelease(modes);
+        return error;
+    }
+}
+
+// Restore a physical display back to a previously saved mode (for this login session only).
+int ah_display_restore_mode(uint32_t display, uint32_t width, uint32_t height, uint32_t pixel_width,
+                            uint32_t pixel_height) {
+    @autoreleasepool {
+        NSDictionary *options = @{(__bridge NSString *)kCGDisplayShowDuplicateLowResolutionModes : @YES};
+        CFArrayRef modes = CGDisplayCopyAllDisplayModes(display, (__bridge CFDictionaryRef)options);
+        if (!modes) return kCGErrorIllegalArgument;
+        CGDisplayModeRef wanted = NULL;
+        for (CFIndex i = 0; i < CFArrayGetCount(modes); i++) {
+            CGDisplayModeRef mode = (CGDisplayModeRef)CFArrayGetValueAtIndex(modes, i);
+            if (!CGDisplayModeIsUsableForDesktopGUI(mode)) continue;
+            if (is_mode(mode, width, height, pixel_width, pixel_height)) {
+                wanted = mode;
+                break;
+            }
+        }
+        CGError error = wanted ? configure_mode(display, wanted, kCGConfigureForSession) : kCGErrorIllegalArgument;
+        CFRelease(modes);
+        return error;
+    }
+}

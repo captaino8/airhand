@@ -19,6 +19,17 @@ export function useVirtualDisplayFollow(s: RemoteSession) {
   }, [s, status]);
 }
 
+const STANDARD_RESOLUTIONS = [
+  { width: 3840, height: 2160, tag: "4K" },
+  { width: 2880, height: 1800, tag: "16:10 Retina" },
+  { width: 2560, height: 1600, tag: "16:10 2.5K" },
+  { width: 2560, height: 1440, tag: "2K QHD" },
+  { width: 1920, height: 1200, tag: "16:10 FHD+" },
+  { width: 1920, height: 1080, tag: "1080p" },
+  { width: 1680, height: 1050, tag: "16:10" },
+  { width: 1440, height: 900, tag: "16:10" },
+];
+
 export function VirtualDisplayPanel({ s, status }: { s: RemoteSession; status: VirtualDisplayStatus }) {
   const id = useId();
   const initial = status.settings;
@@ -29,7 +40,18 @@ export function VirtualDisplayPanel({ s, status }: { s: RemoteSession; status: V
   const [height, setHeight] = useState(String(initial.height || status.height || screen.height));
   const [scale, setScale] = useState(initial.scale);
   const [invalid, setInvalid] = useState(false);
-  const sizes = resolutionPresets(screen);
+  const sizes = (() => {
+    const merged: { width: number; height: number; tag?: string }[] = [...STANDARD_RESOLUTIONS];
+    const seen = new Set(merged.map((p) => `${p.width}x${p.height}`));
+    for (const p of resolutionPresets(screen)) {
+      const k = `${p.width}x${p.height}`;
+      if (!seen.has(k)) {
+        seen.add(k);
+        merged.push(p);
+      }
+    }
+    return merged;
+  })();
   const busy = status.state === "applying" || status.state === "shared";
   return (
     <form className="virtual-panel" aria-label={t("virtual.title")} onChange={() => setInvalid(false)}
@@ -61,7 +83,11 @@ export function VirtualDisplayPanel({ s, status }: { s: RemoteSession; status: V
           <option value="local">{t("virtual.follow")} · {screen.width} × {screen.height}</option>
           <option value="custom">{t("extension.custom")}</option>
           <optgroup label={t("extension.presets")}>
-            {sizes.map((p, i) => <option key={i} value={i}>{p.width} × {p.height}</option>)}
+            {sizes.map((p, i) => (
+              <option key={i} value={i}>
+                {p.width} × {p.height}{p.tag ? ` (${p.tag})` : ""}
+              </option>
+            ))}
           </optgroup>
         </select>
         {mode === "custom" && <div className="virtual-size">
@@ -83,7 +109,11 @@ export function VirtualDisplayPanel({ s, status }: { s: RemoteSession; status: V
         onChange={(e) => setScale(Number(e.currentTarget.value))}>
         <option value={0}>{t("virtual.primary")}</option>
         <option value={1}>{t("virtual.recommended")}</option>
-        {[100, 125, 150, 175, 200].map((n) => <option value={n} key={n}>{n}%</option>)}
+        {[100, 125, 150, 175, 200].map((n) => (
+          <option value={n} key={n}>
+            {n === 200 ? "200%（HiDPI 视网膜）" : n === 100 ? "100%（标准 1×）" : `${n}%`}
+          </option>
+        ))}
       </select>
       <div className="field-hint" role="status">
         {status.width > 0 && <div>{status.width} × {status.height}{status.scale ? ` · ${status.scale}%` : ""}</div>}

@@ -10,7 +10,8 @@ import { isDesktopCustomAvailable, phase2Api } from "../custom/phase2-api";
 import { IconInfo } from "./Icons";
 import { Popover } from "./Popover";
 
-const FPS = [15, 24, 30, 60, 90, 120];
+const FPS = [15, 24, 30, 60, 90, 120, 144];
+const QUICK_BITRATES = [4000, 8000, 14000, 30000, 50000, 80000];
 /** 没有 label 的是"原始分辨率"（文字随界面语言） */
 const RES: { v: number; label?: string }[] = [
   { v: 720, label: "720p" },
@@ -127,25 +128,44 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
           </div>
 
           <Label text={t("quality.bitrate")} hint={`0.5 ~ 100 Mbps · ${t("quality.idleHint")}`} />
-          <div className="qp-bitrate">
-            <input
-              type="range"
-              min={0}
-              max={100}
-              step={0.5}
-              value={toSlider(draftKbps)}
-              aria-label={t("quality.bitrate")}
-              onChange={(e) => {
-                const k = fromSlider(Number(e.target.value));
-                setDraftKbps(k);
-                pendingKbps.current = k;
-                clearTimeout(timer.current);
-                timer.current = window.setTimeout(flushBitrate, 250);
-              }}
-              onPointerUp={flushBitrate}
-              onKeyUp={flushBitrate}
-            />
-            <span className="qp-value">{fmtKbps(draftKbps)}</span>
+          <div style={{ display: "grid", gap: 6 }}>
+            <div className="qp-bitrate">
+              <input
+                type="range"
+                min={0}
+                max={100}
+                step={0.5}
+                value={toSlider(draftKbps)}
+                aria-label={t("quality.bitrate")}
+                onChange={(e) => {
+                  const k = fromSlider(Number(e.target.value));
+                  setDraftKbps(k);
+                  pendingKbps.current = k;
+                  clearTimeout(timer.current);
+                  timer.current = window.setTimeout(flushBitrate, 250);
+                }}
+                onPointerUp={flushBitrate}
+                onKeyUp={flushBitrate}
+              />
+              <span className="qp-value">{fmtKbps(draftKbps)}</span>
+            </div>
+            <div className="segmented">
+              {QUICK_BITRATES.map((k) => (
+                <button
+                  key={k}
+                  type="button"
+                  className={draftKbps === k ? "active" : ""}
+                  onClick={() => {
+                    pendingKbps.current = null;
+                    clearTimeout(timer.current);
+                    setDraftKbps(k);
+                    apply({ bitrateKbps: k });
+                  }}
+                >
+                  {k / 1000}M
+                </button>
+              ))}
+            </div>
           </div>
 
           <Label text={t("quality.adaptive")} hint={t("quality.adaptiveHint")} htmlFor={adaptiveId} />

@@ -47,7 +47,7 @@
 
 #[cfg(windows)]
 mod block;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod controls;
 #[cfg(windows)]
 pub(crate) use block::blocking_input;
@@ -146,7 +146,7 @@ struct CaptureReport {
 
 #[derive(Default)]
 struct Wanted {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     controls: controls::Controls,
     /// 有哪些会话
     sessions: HashSet<u64>,
@@ -273,7 +273,7 @@ impl Wanted {
 
     fn leave(&mut self, id: u64, now: Instant) {
         self.sessions.remove(&id);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if self.controls.desktops.remove(&id) {
             displays_changed();
         }
@@ -633,7 +633,7 @@ impl Lease {
     pub(super) fn confirm_desktop(&self, presence: &ending::Slot, requested: bool) {
         let mut w = HUB.wants.lock().unwrap();
         let first = presence.confirmed(self.session_id, true);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             w.controls.desktops.insert(self.session_id);
             if first {
@@ -653,7 +653,7 @@ impl Lease {
         let mut w = HUB.wants.lock().unwrap();
         w.holders.remove(&self.session_id);
         w.extensions.remove(&self.session_id);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         w.controls.desktops.remove(&self.session_id);
         publish(&w);
         w.poke();
@@ -756,7 +756,7 @@ impl Drop for Lease {
 /// 防窥马上关掉。还有会话开着它（例如断线的控制端带着它重连上了）时什么也不做
 pub fn release_privacy() {
     let mut w = HUB.wants.lock().unwrap();
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if w.controls.desktops.is_empty() {
         w.controls.desktop = Default::default();
     }

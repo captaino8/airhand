@@ -2,7 +2,7 @@
 // Keeps upstream ConnectCard / DeviceList / ThisDevice intact to minimize rebase conflicts.
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, type HostState } from "../lib/api";
-import { cancelConnect, fmtCode, openSession, openTerminal } from "../lib/actions";
+import { cancelConnect, fmtCode, hostAction, openSession, openTerminal } from "../lib/actions";
 import { bestCodec } from "../lib/codec";
 import { requestsPairing } from "../lib/connection-form";
 import { problemText } from "../lib/messages";
@@ -119,6 +119,32 @@ export function UuHomeShell({
   const [guestCreated, setGuestCreated] = useState<GuestCodeInfo | null>(null);
   const [guestRedeemCode, setGuestRedeemCode] = useState("");
   const [guestRedeemServer, setGuestRedeemServer] = useState("");
+  const [showHostAssistCode, setShowHostAssistCode] = useState(false);
+
+  // In-page Assist Code modal (UU-Remote style: never kicks user away from My Devices / LAN!)
+  const [assistPrompt, setAssistPrompt] = useState<{
+    code: string;
+    name: string;
+    hostKey?: string;
+    relayServer?: string;
+    filesOnly: boolean;
+    terminal: boolean;
+    sameAccount: boolean;
+    reason: string;
+  } | null>(null);
+  const [assistCodeInput, setAssistCodeInput] = useState("");
+
+  const lastAttemptRef = useRef<{
+    code: string;
+    name: string;
+    hostKey?: string;
+    relayServer?: string;
+    filesOnly: boolean;
+    terminal: boolean;
+    sameAccount: boolean;
+    retried: boolean;
+  } | null>(null);
+  const retryTimerRef = useRef<number | null>(null);
 
   const preset = useStore((s) => s.draft.preset);
   const draftBusy = useStore((s) => s.draft.busy);
@@ -129,25 +155,86 @@ export function UuHomeShell({
   const localDevicesCount = useStore((s) => s.devices.length);
   const lastHandledErrorRef = useRef<typeof draftError>(null);
 
-  // P0 #1: Never drop connection errors / pairing prompts silently when connecting from My Devices or LAN!
+  useEffect(() => {
+    return () => {
+      if (retryTimerRef.current !== null) window.clearTimeout(retryTimerRef.current);
+    };
+  }, []);
+
+  // Same-account direct connect: auto-retry once if target host hasn't synced the latest login heartbeat yet;
+  // otherwise open an in-page Assist Code modal (e.g. older host build or cross-account LAN device) without leaving the page.
   useEffect(() => {
     if (!draftError || draftError === lastHandledErrorRef.current) return;
     lastHandledErrorRef.current = draftError;
     if (nav === "code") return;
 
+    const attempt = lastAttemptRef.current;
     if (requestsPairing(draftError.kind)) {
-      setNav("code");
-      setMsg({
-        tone: "muted",
-        text:
-          draftError.kind === "hostKeyChanged"
-            ? "目标设备身份公钥已变更，请在下方确认或输入配对码完成连接"
-            : "首次连接该设备需要配对码，请在下方输入配对码继续",
+      if (
+        draftError.kind === "pairingRequired" &&
+        attempt &&
+        attempt.sameAccount &&
+        !attempt.retried &&
+        attempt.code === draftCode
+      ) {
+        attempt.retried = true;
+        setMsg({ tone: "muted", text: "正在同步同账号信任凭证，自动重试连接…" });
+        if (retryTimerRef.current !== null) window.clearTimeout(retryTimerRef.current);
+        retryTimerRef.current = window.setTimeout(() => {
+          retryTimerRef.current = null;
+          if (attempt.terminal) {
+            void openTerminal(attempt.code, {
+              server: resolveKnownRelay(attempt.relayServer),
+              hostKey: attempt.hostKey,
+            });
+          } else {
+            const server = resolveKnownRelay(attempt.relayServer);
+            const relay = server || store.get().selectedServer || store.get().servers[0]?.server || "";
+            const existing = store
+              .get()
+              .devices.find(
+                (d) =>
+                  d.server === relay &&
+                  (d.code === attempt.code ||
+                    (!!attempt.hostKey && attempt.hostKey.length === 64 && d.hostKey === attempt.hostKey)),
+              );
+            const q = resolveInitialQuality(existing?.quality, store.get().draft.preset, store.get().decoders);
+            if (attempt.filesOnly) {
+              markFilesOnlyLaunch(attempt.code);
+              void openSession(attempt.code, { ...q, videoPaused: true }, { server, hostKey: attempt.hostKey, mode: "desktop" });
+            } else {
+              void openSession(attempt.code, q, { server, hostKey: attempt.hostKey, mode: "desktop" });
+            }
+          }
+        }, 2200);
+        return;
+      }
+
+      const reason =
+        draftError.kind === "hostKeyChanged"
+          ? "对方设备重装或身份已变化，请输入对方的 6 位协助码重新确认"
+          : draftError.kind === "pairingFailed"
+            ? "协助码不正确，请核对对方屏幕上的 6 位协助码后重试"
+            : attempt?.sameAccount
+              ? "对方客户端版本较旧，尚未升级同账号免协助码直连；升级后即可直接连，现在可先输入对方的 6 位协助码连接"
+              : "连接非同账号设备需要输入对方的 6 位协助码";
+
+      setAssistCodeInput("");
+      setAssistPrompt({
+        code: attempt?.code ?? draftCode,
+        name: attempt?.name ?? fmtCode(draftCode),
+        hostKey: draftError.kind === "hostKeyChanged" ? undefined : attempt?.hostKey,
+        relayServer: attempt?.relayServer,
+        filesOnly: attempt?.filesOnly ?? false,
+        terminal: attempt?.terminal ?? false,
+        sameAccount: attempt?.sameAccount ?? false,
+        reason,
       });
+      setMsg(null);
     } else {
       setMsg({ tone: "bad", text: problemText(draftError) });
     }
-  }, [draftError, nav]);
+  }, [draftError, draftCode, nav]);
 
   const syncStoreServers = useCallback(async () => {
     if (!api.serverSettings) return;
@@ -251,15 +338,39 @@ export function UuHomeShell({
   }, [devices, searchQuery, isSelfDevice]);
 
   const onlineCloudCount = useMemo(() => devices.filter((d) => d.online).length, [devices]);
+  const cloudHostKeys = useMemo(() => new Set(devices.map((d) => d.hostKey.toLowerCase())), [devices]);
 
-  // P1 #7: Pass matched relayServer into openSession/openTerminal so multi-relay targets route accurately,
-  // and preserve the device's previously saved quality preset (matching DeviceList behavior).
-  const connectDevice = (code: string, hostKey?: string, relayServer?: string, filesOnly = false) => {
+  // Connect to a cloud or LAN device, forwarding `hostKey` so same-account devices authenticate via 1-RTT Noise_IK
+  // with zero pairing/assist code prompt, while preserving each device's saved quality settings.
+  const connectDevice = (
+    code: string,
+    hostKey?: string,
+    relayServer?: string,
+    filesOnly = false,
+    meta?: { name?: string; sameAccount?: boolean; pairing?: string | null },
+  ) => {
     if (!code || code.length !== 6) {
       setMsg({ tone: "bad", text: "该设备暂无有效 6 位控制码（可能离线）" });
       return;
     }
+    if (retryTimerRef.current !== null) {
+      window.clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
     setMsg(null);
+    const sameAccount =
+      meta?.sameAccount ??
+      Boolean(status?.signedIn && hostKey && cloudHostKeys.has(hostKey.toLowerCase()));
+    lastAttemptRef.current = {
+      code,
+      name: meta?.name || fmtCode(code),
+      hostKey,
+      relayServer,
+      filesOnly,
+      terminal: false,
+      sameAccount,
+      retried: false,
+    };
     const server = resolveKnownRelay(relayServer);
     const relay = server || store.get().selectedServer || store.get().servers[0]?.server || "";
     const existing = store
@@ -275,9 +386,70 @@ export function UuHomeShell({
     const q = resolveInitialQuality(existing?.quality, preset, decoders);
     if (filesOnly) {
       markFilesOnlyLaunch(code);
-      void openSession(code, { ...q, videoPaused: true }, { server, mode: "desktop" });
+      void openSession(
+        code,
+        { ...q, videoPaused: true },
+        { server, hostKey, pairing: meta?.pairing, mode: "desktop" },
+      );
     } else {
-      void openSession(code, q, { server, mode: "desktop" });
+      void openSession(code, q, { server, hostKey, pairing: meta?.pairing, mode: "desktop" });
+    }
+  };
+
+  const connectTerminalDevice = (
+    code: string,
+    hostKey?: string,
+    relayServer?: string,
+    meta?: { name?: string; sameAccount?: boolean; pairing?: string | null },
+  ) => {
+    if (!code || code.length !== 6) {
+      setMsg({ tone: "bad", text: "该设备暂无有效 6 位控制码（可能离线）" });
+      return;
+    }
+    setMsg(null);
+    const sameAccount =
+      meta?.sameAccount ??
+      Boolean(status?.signedIn && hostKey && cloudHostKeys.has(hostKey.toLowerCase()));
+    lastAttemptRef.current = {
+      code,
+      name: meta?.name || fmtCode(code),
+      hostKey,
+      relayServer,
+      filesOnly: false,
+      terminal: true,
+      sameAccount,
+      retried: false,
+    };
+    void openTerminal(code, {
+      server: resolveKnownRelay(relayServer),
+      hostKey,
+      pairing: meta?.pairing,
+    });
+  };
+
+  const handleSubmitAssistCode = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!assistPrompt) return;
+    const digits = assistCodeInput.replace(/\D/g, "");
+    if (digits.length !== 6) {
+      setMsg({ tone: "bad", text: "请输入完整的 6 位数字协助码" });
+      return;
+    }
+    const target = assistPrompt;
+    setAssistPrompt(null);
+    setAssistCodeInput("");
+    if (target.terminal) {
+      connectTerminalDevice(target.code, undefined, target.relayServer, {
+        name: target.name,
+        sameAccount: false,
+        pairing: digits,
+      });
+    } else {
+      connectDevice(target.code, undefined, target.relayServer, target.filesOnly, {
+        name: target.name,
+        sameAccount: false,
+        pairing: digits,
+      });
     }
   };
 
@@ -625,7 +797,7 @@ export function UuHomeShell({
               <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
               <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
             </svg>
-            <span>控制码连接</span>
+            <span>远程协助</span>
           </button>
 
           <button
@@ -654,7 +826,7 @@ export function UuHomeShell({
               <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10" />
               </svg>
-              <span>本机被控</span>
+              <span>本机与安全</span>
               {controlledCount > 0 ? (
                 <span className="uu-nav-badge live">{controlledCount}</span>
               ) : hostHasIssue ? (
@@ -833,7 +1005,7 @@ export function UuHomeShell({
                   className="text-btn"
                   onClick={() => setNav("code")}
                 >
-                  暂不登录，使用控制码连接 →
+                  暂不登录，使用远程协助（控制码）→
                 </button>
               </div>
             </form>
@@ -846,7 +1018,7 @@ export function UuHomeShell({
               <div>
                 <h1 className="uu-pane-title">我的设备</h1>
                 <p className="uu-pane-desc">
-                  同账号设备每 15 秒自动同步状态；锁屏电脑在连接解锁时可直接记住并更新密码
+                  同账号设备免协助码一键直连 · 在线 {onlineCloudCount} / 共 {devices.length} 台 · 锁屏可在连接后自动记住解锁
                 </p>
               </div>
               <div className="custom-form-row">
@@ -865,7 +1037,7 @@ export function UuHomeShell({
                   </search>
                 )}
                 <button type="button" className="ghost-btn small" onClick={() => setNav("code")}>
-                  + 控制码
+                  + 远程协助
                 </button>
                 <button type="button" className="ghost-btn small" onClick={() => void refreshAll()}>
                   刷新
@@ -953,7 +1125,12 @@ export function UuHomeShell({
                                   type="button"
                                   className={self ? "uu-mini-btn" : "uu-connect-btn"}
                                   disabled={draftBusy}
-                                  onClick={() => connectDevice(d.controlCode, d.hostKey, d.relayServer)}
+                                  onClick={() =>
+                                    connectDevice(d.controlCode, d.hostKey, d.relayServer, false, {
+                                      name: d.alias || d.name,
+                                      sameAccount: true,
+                                    })
+                                  }
                                 >
                                   {connectingThis ? "连接中…" : self ? "远程本机" : "远程桌面"}
                                 </button>
@@ -978,7 +1155,10 @@ export function UuHomeShell({
                                       disabled={draftBusy}
                                       title="纯文件传输（不拉取视频流）"
                                       onClick={() =>
-                                        connectDevice(d.controlCode, d.hostKey, d.relayServer, true)
+                                        connectDevice(d.controlCode, d.hostKey, d.relayServer, true, {
+                                          name: d.alias || d.name,
+                                          sameAccount: true,
+                                        })
                                       }
                                     >
                                       文件
@@ -989,8 +1169,9 @@ export function UuHomeShell({
                                       disabled={draftBusy}
                                       title="打开远程终端"
                                       onClick={() =>
-                                        void openTerminal(d.controlCode, {
-                                          server: resolveKnownRelay(d.relayServer),
+                                        connectTerminalDevice(d.controlCode, d.hostKey, d.relayServer, {
+                                          name: d.alias || d.name,
+                                          sameAccount: true,
                                         })
                                       }
                                     >
@@ -1048,16 +1229,75 @@ export function UuHomeShell({
           <div className="uu-pane">
             <header className="uu-pane-head">
               <div>
-                <h1 className="uu-pane-title">控制码连接</h1>
-                <p className="uu-pane-desc">通过 6 位控制码或一次性访客协助码连接任意电脑</p>
+                <h1 className="uu-pane-title">远程协助</h1>
+                <p className="uu-pane-desc">
+                  远控其他账号或临时伙伴的电脑（同账号设备请在「我的设备」中直接点击连接，无需协助码）
+                </p>
               </div>
             </header>
 
             <div className="uu-embedded-card">{connectNode}</div>
 
+            {showHost && host?.runtime === "running" && host.code && (
+              <div className="custom-well">
+                <div className="custom-group-title" style={{ marginBottom: 4 }}>
+                  <span>让他人协助本机</span>
+                </div>
+                <div className="custom-form-row" style={{ justifyContent: "space-between", flexWrap: "wrap", gap: 10 }}>
+                  <div style={{ display: "flex", gap: 18, alignItems: "center", flexWrap: "wrap" }}>
+                    <div>
+                      <div className="field-hint" style={{ margin: 0 }}>本机控制码</div>
+                      <strong style={{ fontSize: "1.12rem", letterSpacing: "0.06em" }}>{fmtCode(host.code)}</strong>
+                    </div>
+                    {host.pairing && (
+                      <div>
+                        <div className="field-hint" style={{ margin: 0 }}>本机协助码</div>
+                        <strong style={{ fontSize: "1.12rem", letterSpacing: "0.06em" }}>
+                          {showHostAssistCode ? host.pairing : "••••••"}
+                        </strong>
+                      </div>
+                    )}
+                  </div>
+                  <div className="custom-form-row">
+                    {host.pairing && (
+                      <>
+                        <button
+                          type="button"
+                          className="ghost-btn small"
+                          onClick={() => setShowHostAssistCode((v) => !v)}
+                        >
+                          {showHostAssistCode ? "隐藏" : "显示"}
+                        </button>
+                        <button
+                          type="button"
+                          className="ghost-btn small"
+                          onClick={() => {
+                            const text = `控制码：${host.code}\n协助码：${host.pairing}`;
+                            void navigator.clipboard.writeText(text).then(
+                              () => setMsg({ tone: "good", text: "已复制本机控制码与协助码" }),
+                              () => setMsg({ tone: "bad", text: "复制失败" }),
+                            );
+                          }}
+                        >
+                          复制控制码+协助码
+                        </button>
+                        <button
+                          type="button"
+                          className="ghost-btn small"
+                          onClick={() => hostAction({ cmd: "newPairing" })}
+                        >
+                          刷新协助码
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
             <div className="custom-well">
               <div className="custom-group-title" style={{ marginBottom: 0 }}>
-                <span>一次性访客协助码</span>
+                <span>一次性访客协助码（15 分钟自动失效）</span>
               </div>
               {status?.signedIn && (
                 <div className="custom-form-row">
@@ -1146,61 +1386,76 @@ export function UuHomeShell({
               </div>
             ) : (
               <ul className="uu-device-grid" role="list">
-                {lanPeers.map((p) => (
-                  <li key={p.hostKey} className="uu-device-card">
-                    <div className="uu-device-top">
-                      <div className="uu-os-icon">
-                        <OsGlyph platform={p.platform} os={p.os} />
-                        <span className="uu-os-dot live" />
-                      </div>
-                      <div className="uu-device-info">
-                        <div className="uu-device-name-row">
-                          <span className="uu-device-name">{p.name}</span>
+                {lanPeers.map((p) => {
+                  const isSame = Boolean(status?.signedIn && cloudHostKeys.has(p.hostKey.toLowerCase()));
+                  return (
+                    <li key={p.hostKey} className="uu-device-card">
+                      <div className="uu-device-top">
+                        <div className="uu-os-icon">
+                          <OsGlyph platform={p.platform} os={p.os} />
+                          <span className="uu-os-dot live" />
                         </div>
-                        <span className="uu-device-sub">
-                          {fmtCode(p.controlCode)} · {p.sourceIp}
-                        </span>
-                        {p.locked && (
-                          <div className="uu-badges">
-                            <span className="custom-pill-tag warn">🔒 已锁屏</span>
+                        <div className="uu-device-info">
+                          <div className="uu-device-name-row">
+                            <span className="uu-device-name">{p.name}</span>
+                            {isSame && <span className="custom-pill-tag good">同账号 · 免密</span>}
                           </div>
-                        )}
+                          <span className="uu-device-sub">
+                            {fmtCode(p.controlCode)} · {p.sourceIp}
+                          </span>
+                          {p.locked && (
+                            <div className="uu-badges">
+                              <span className="custom-pill-tag warn">🔒 已锁屏</span>
+                            </div>
+                          )}
+                        </div>
                       </div>
-                    </div>
-                    <div className="uu-device-foot">
-                      <button
-                        type="button"
-                        className="uu-connect-btn"
-                        disabled={draftBusy}
-                        onClick={() => connectDevice(p.controlCode, p.hostKey, p.relayServer)}
-                      >
-                        直连桌面
-                      </button>
-                      <div className="uu-icon-actions">
+                      <div className="uu-device-foot">
                         <button
                           type="button"
-                          className="uu-mini-btn"
-                          disabled={draftBusy}
-                          onClick={() => connectDevice(p.controlCode, p.hostKey, p.relayServer, true)}
-                        >
-                          文件
-                        </button>
-                        <button
-                          type="button"
-                          className="uu-mini-btn"
+                          className="uu-connect-btn"
                           disabled={draftBusy}
                           onClick={() =>
-                            void openTerminal(p.controlCode, {
-                              server: resolveKnownRelay(p.relayServer),
+                            connectDevice(p.controlCode, p.hostKey, p.relayServer, false, {
+                              name: p.name,
+                              sameAccount: isSame,
                             })
                           }
                         >
-                          终端
+                          直连桌面
                         </button>
+                        <div className="uu-icon-actions">
+                          <button
+                            type="button"
+                            className="uu-mini-btn"
+                            disabled={draftBusy}
+                            onClick={() =>
+                              connectDevice(p.controlCode, p.hostKey, p.relayServer, true, {
+                                name: p.name,
+                                sameAccount: isSame,
+                              })
+                            }
+                          >
+                            文件
+                          </button>
+                          <button
+                            type="button"
+                            className="uu-mini-btn"
+                            disabled={draftBusy}
+                            onClick={() =>
+                              connectTerminalDevice(p.controlCode, p.hostKey, p.relayServer, {
+                                name: p.name,
+                                sameAccount: isSame,
+                              })
+                            }
+                          >
+                            终端
+                          </button>
+                        </div>
                       </div>
-                    </div>
-                  </li>
-                ))}
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </div>
@@ -1210,17 +1465,76 @@ export function UuHomeShell({
           <div className="uu-pane">
             <header className="uu-pane-head">
               <div>
-                <h1 className="uu-pane-title">本机被控</h1>
-                <p className="uu-pane-desc">查看本机控制码、配对码、当前控制者以及被控权限状态</p>
+                <h1 className="uu-pane-title">本机与安全</h1>
+                <p className="uu-pane-desc">查看同账号直连状态、当前控制者、被控安全项及系统权限</p>
               </div>
               <button
                 type="button"
                 className="ghost-btn small"
                 onClick={() => store.openSettings("host")}
               >
-                无人值守与锁屏设置 →
+                全部本机设置 →
               </button>
             </header>
+
+            <div className="custom-well" style={{ display: "grid", gap: 10 }}>
+              <div className="custom-form-row" style={{ justifyContent: "space-between", flexWrap: "wrap" }}>
+                <div>
+                  <div style={{ fontWeight: 600 }}>同账号设备免协助码直连</div>
+                  <div className="field-hint" style={{ margin: 0 }}>
+                    {status?.signedIn
+                      ? `已自动生效 · 当前账号已同步 ${status.trustedControllerCount ?? 0} 台可信设备（退出登录或移除设备将立即失效）`
+                      : "登录账号后，名下所有 Mac / Windows / iOS 设备自动互信，点击即连无需协助码"}
+                  </div>
+                </div>
+                <span className={`status-pill ${status?.signedIn ? "good" : "muted"}`}>
+                  <span className="dot" />
+                  {status?.signedIn ? "已生效" : "未登录"}
+                </span>
+              </div>
+
+              {host?.runtime === "running" && (
+                <div className="custom-form-row" style={{ flexWrap: "wrap", gap: 8, paddingTop: 4 }}>
+                  {host.viewOnly != null && (
+                    <button
+                      type="button"
+                      className="ghost-btn small"
+                      onClick={() => hostAction({ cmd: "setViewOnly", on: !host.viewOnly })}
+                    >
+                      {host.viewOnly ? "当前：仅允许观看（点此允许操作）" : "当前：允许键鼠控制（点此切换仅观看）"}
+                    </button>
+                  )}
+                  {host.lockOnEnd != null && (
+                    <button
+                      type="button"
+                      className="ghost-btn small"
+                      onClick={() => hostAction({ cmd: "setLockOnEnd", on: !host.lockOnEnd })}
+                    >
+                      结束远程后自动锁屏：{host.lockOnEnd ? "开" : "关"}
+                    </button>
+                  )}
+                  {host.remoteTerminal != null && (
+                    <button
+                      type="button"
+                      className="ghost-btn small"
+                      onClick={() => hostAction({ cmd: "setRemoteTerminal", on: !host.remoteTerminal })}
+                    >
+                      允许远程终端：{host.remoteTerminal ? "开" : "关"}
+                    </button>
+                  )}
+                  {(host.paired ?? 0) > 0 && (
+                    <button
+                      type="button"
+                      className="ghost-btn small"
+                      onClick={() => hostAction({ cmd: "forgetPaired" })}
+                    >
+                      清空已授权外部设备（{host.paired}）
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
             <div className="uu-embedded-card">{thisDeviceNode}</div>
           </div>
         )}
@@ -1338,6 +1652,43 @@ export function UuHomeShell({
                   保存
                 </button>
               </div>
+            </div>
+          </form>
+        </div>
+      )}
+      {assistPrompt && (
+        <div className="custom-modal-backdrop" onClick={() => setAssistPrompt(null)}>
+          <form
+            className="custom-modal"
+            onClick={(e) => e.stopPropagation()}
+            onSubmit={handleSubmitAssistCode}
+          >
+            <h3>输入协助码 · {assistPrompt.name}</h3>
+            <p className="field-hint" style={{ margin: 0 }}>
+              {assistPrompt.reason}
+            </p>
+            <label className="field">
+              <span className="field-label">对方的 6 位协助码</span>
+              <input
+                className="custom-input"
+                type="text"
+                inputMode="numeric"
+                maxLength={6}
+                required
+                autoFocus
+                value={assistCodeInput}
+                onChange={(e) => setAssistCodeInput(e.currentTarget.value.replace(/\D/g, "").slice(0, 6))}
+                placeholder="请输入 6 位数字协助码"
+                autoComplete="off"
+              />
+            </label>
+            <div className="custom-form-row" style={{ justifyContent: "flex-end", marginTop: 4 }}>
+              <button type="button" className="ghost-btn small" onClick={() => setAssistPrompt(null)}>
+                取消
+              </button>
+              <button type="submit" className="primary-btn small" disabled={assistCodeInput.length !== 6}>
+                立即连接
+              </button>
             </div>
           </form>
         </div>

@@ -4,8 +4,9 @@
 //! remote kick, one-time guest assist codes, and background host heartbeat + WoL relay execution.
 //! Never uploads any host OS unlock passwords.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::{Arc, Condvar, LazyLock, Mutex};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, RwLock};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
@@ -35,6 +36,7 @@ pub struct AccountStatus {
     pub server_url: String,
     pub username: Option<String>,
     pub device_id: Option<String>,
+    pub trusted_controller_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -99,11 +101,144 @@ struct HeartbeatReply {
     kick_requested: bool,
     #[serde(default)]
     pending_wol: Vec<WolJob>,
+    #[serde(default)]
+    trusted_controller_keys: Vec<String>,
 }
 
+#[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TrustedKeysFile {
+    #[serde(default)]
+    keys: Vec<String>,
+}
+
+type TrustSyncCallback = Arc<dyn Fn(Vec<String>) + Send + Sync>;
+
 static SESSION: LazyLock<Mutex<Option<AccountSession>>> = LazyLock::new(|| Mutex::new(load_file()));
+static TRUSTED_KEYS: LazyLock<RwLock<HashSet<[u8; 32]>>> =
+    LazyLock::new(|| RwLock::new(load_trusted_keys_file()));
+static ON_TRUST_SYNC: LazyLock<Mutex<Option<TrustSyncCallback>>> = LazyLock::new(|| Mutex::new(None));
 static HEARTBEAT_WAKE: LazyLock<(Mutex<bool>, Condvar)> =
     LazyLock::new(|| (Mutex::new(false), Condvar::new()));
+
+fn current_platform() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "mac"
+    } else if cfg!(windows) {
+        "windows"
+    } else {
+        "linux"
+    }
+}
+
+fn trusted_keys_path() -> PathBuf {
+    let base = crate::config::path()
+        .and_then(|p| p.parent().map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from("."));
+    base.join("custom-account-trust.json")
+}
+
+fn load_trusted_keys_file() -> HashSet<[u8; 32]> {
+    let Ok(text) = std::fs::read_to_string(trusted_keys_path()) else {
+        return HashSet::new();
+    };
+    let Ok(file) = serde_json::from_str::<TrustedKeysFile>(&text) else {
+        return HashSet::new();
+    };
+    file.keys
+        .iter()
+        .filter_map(|h| airhand_link::secure::unhex32(h.trim()))
+        .collect()
+}
+
+fn save_trusted_keys_file(keys: &[String]) {
+    let path = trusted_keys_path();
+    if keys.is_empty() {
+        let _ = std::fs::remove_file(&path);
+        return;
+    }
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let payload = TrustedKeysFile {
+        keys: keys.to_vec(),
+    };
+    if let Ok(json) = serde_json::to_string_pretty(&payload) {
+        let _ = std::fs::write(&path, json);
+    }
+}
+
+/// Check if an incoming controller's E2E public key belongs to the currently signed-in account.
+pub fn is_trusted_controller_key(key: &[u8; 32]) -> bool {
+    TRUSTED_KEYS.read().unwrap().contains(key)
+}
+
+/// Number of currently cached same-account controller public keys.
+pub fn trusted_controller_count() -> usize {
+    TRUSTED_KEYS.read().unwrap().len()
+}
+
+/// Replace the in-memory & on-disk same-account trusted controller public keys.
+/// Also forwards to the Windows SYSTEM host service via IPC when registered.
+pub fn replace_trusted_keys(hex_keys: &[String]) {
+    let mut normalized = Vec::with_capacity(hex_keys.len());
+    let mut parsed = HashSet::with_capacity(hex_keys.len());
+    for raw in hex_keys {
+        let clean = raw.trim().to_ascii_lowercase();
+        if let Some(bytes) = airhand_link::secure::unhex32(&clean) {
+            if parsed.insert(bytes) {
+                normalized.push(clean);
+            }
+        }
+    }
+    {
+        let mut guard = TRUSTED_KEYS.write().unwrap();
+        if *guard == parsed {
+            return;
+        }
+        *guard = parsed;
+    }
+    save_trusted_keys_file(&normalized);
+    if let Some(cb) = ON_TRUST_SYNC.lock().unwrap().clone() {
+        cb(normalized);
+    }
+}
+
+/// Return this device's persistent controller X25519 public key (64 hex chars).
+/// Persists a newly generated key best-effort when invoked before the console opens.
+pub fn local_controller_public_key_hex() -> String {
+    let (id, new_sealed) = crate::config::controller_identity();
+    if let Some(sealed) = new_sealed {
+        let _ = crate::config::save_controller_key(&sealed);
+    }
+    airhand_link::secure::hex(id.public())
+}
+
+fn register_controller_with_server(sess: &AccountSession) {
+    let ck = local_controller_public_key_hex();
+    let (device_label, _) = crate::sysinfo::host_identity();
+    let body = json!({
+        "controllerKey": ck,
+        "deviceLabel": device_label,
+        "platform": current_platform(),
+    });
+    if let Ok(val) = api_call(
+        "POST",
+        &sess.server_url,
+        "/api/v1/controllers/register",
+        Some(&sess.token),
+        Some(&body),
+    ) {
+        if let Some(arr) = val.get("trustedControllerKeys").and_then(Value::as_array) {
+            let keys: Vec<String> = arr
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            replace_trusted_keys(&keys);
+        }
+    }
+}
 
 fn wake_heartbeat() {
     let (lock, cvar) = &*HEARTBEAT_WAKE;
@@ -243,18 +378,21 @@ fn api_call(
 
 pub fn status() -> AccountStatus {
     let guard = SESSION.lock().unwrap();
+    let trusted_controller_count = trusted_controller_count();
     match guard.as_ref() {
         Some(s) => AccountStatus {
             signed_in: true,
             server_url: s.server_url.clone(),
             username: Some(s.username.clone()),
             device_id: s.device_id.clone(),
+            trusted_controller_count,
         },
         None => AccountStatus {
             signed_in: false,
             server_url: default_account_server_url(),
             username: None,
             device_id: None,
+            trusted_controller_count: 0,
         },
     }
 }
@@ -282,6 +420,7 @@ pub fn default_account_server_url() -> String {
 pub fn login(server_url: &str, username: &str, password: &str) -> Result<AccountStatus> {
     let base = normalize_url(server_url)?;
     let (device_label, _) = crate::sysinfo::host_identity();
+    let controller_key = local_controller_public_key_hex();
     let res = api_call(
         "POST",
         &base,
@@ -291,6 +430,8 @@ pub fn login(server_url: &str, username: &str, password: &str) -> Result<Account
             "username": username.trim(),
             "password": password,
             "deviceLabel": device_label,
+            "controllerKey": controller_key,
+            "platform": current_platform(),
         })),
     )?;
     save_auth_response(&base, &res)
@@ -304,6 +445,7 @@ pub fn register(
 ) -> Result<AccountStatus> {
     let base = normalize_url(server_url)?;
     let (device_label, _) = crate::sysinfo::host_identity();
+    let controller_key = local_controller_public_key_hex();
     let res = api_call(
         "POST",
         &base,
@@ -314,6 +456,8 @@ pub fn register(
             "password": password,
             "inviteCode": invite_code.trim(),
             "deviceLabel": device_label,
+            "controllerKey": controller_key,
+            "platform": current_platform(),
         })),
     )?;
     save_auth_response(&base, &res)
@@ -338,7 +482,10 @@ fn save_auth_response(base: &str, res: &Value) -> Result<AccountStatus> {
         device_id: None,
     };
     save_file(Some(&sess))?;
-    *SESSION.lock().unwrap() = Some(sess);
+    *SESSION.lock().unwrap() = Some(sess.clone());
+    // Immediately register this controller key & pull the account's trusted keys so same-account
+    // direct connect works right away without waiting for the next 15s heartbeat.
+    register_controller_with_server(&sess);
     // Best-effort pull of dynamic relay config managed in `/admin`.
     let _ = sync_cloud_relays_to_local();
     // Wake background heartbeat thread immediately so this machine appears in cloud devices within ~1s.
@@ -401,6 +548,7 @@ pub fn sync_cloud_relays_to_local() -> Result<Vec<CloudRelay>> {
 pub fn logout() -> Result<AccountStatus> {
     let old = SESSION.lock().unwrap().take();
     save_file(None)?;
+    replace_trusted_keys(&[]);
     if let Some(s) = old {
         let _ = api_call("POST", &s.server_url, "/api/v1/auth/logout", Some(&s.token), None);
     }
@@ -533,18 +681,30 @@ pub fn redeem_guest_code(server_url: &str, code: &str) -> Result<GuestCodeInfo> 
     Ok(serde_json::from_value(val)?)
 }
 
-/// Spawn background thread that sends periodic host heartbeats and executes pending WoL/kick jobs.
-pub fn start_background_sync(hub: StatusHub, on_kick: Arc<dyn Fn() + Send + Sync>) {
+/// Spawn background thread that sends periodic host heartbeats, syncs same-account trusted keys,
+/// and executes pending WoL/kick jobs.
+pub fn start_background_sync(
+    hub: StatusHub,
+    on_kick: Arc<dyn Fn() + Send + Sync>,
+    on_trust_sync: TrustSyncCallback,
+) {
+    *ON_TRUST_SYNC.lock().unwrap() = Some(on_trust_sync.clone());
+    // Push any already-cached keys immediately (so Windows SYSTEM service stays in sync on startup).
+    {
+        let initial: Vec<String> = TRUSTED_KEYS
+            .read()
+            .unwrap()
+            .iter()
+            .map(|k| airhand_link::secure::hex(k))
+            .collect();
+        if !initial.is_empty() {
+            on_trust_sync(initial);
+        }
+    }
     let _ = std::thread::Builder::new()
         .name("airhand-account-sync".into())
         .spawn(move || {
-            let platform = if cfg!(target_os = "macos") {
-                "mac"
-            } else if cfg!(windows) {
-                "windows"
-            } else {
-                "linux"
-            };
+            let platform = current_platform();
             let mut first = true;
             loop {
                 wait_for_heartbeat(if first {
@@ -556,7 +716,10 @@ pub fn start_background_sync(hub: StatusHub, on_kick: Arc<dyn Fn() + Send + Sync
                 let Some(sess) = SESSION.lock().unwrap().clone() else {
                     continue;
                 };
+                let controller_key = local_controller_public_key_hex();
                 let Some(host_priv) = crate::config::host_security().key else {
+                    // Even on controller-only setups without a host key, register our controller key.
+                    register_controller_with_server(&sess);
                     continue;
                 };
                 let host_id = airhand_link::secure::Identity::from_private(host_priv);
@@ -578,6 +741,7 @@ pub fn start_background_sync(hub: StatusHub, on_kick: Arc<dyn Fn() + Send + Sync
                 let body = json!({
                     "deviceId": sess.device_id,
                     "hostKey": host_key,
+                    "controllerKey": controller_key,
                     "relayServer": relay_server,
                     "controlCode": control_code,
                     "name": name,
@@ -604,6 +768,7 @@ pub fn start_background_sync(hub: StatusHub, on_kick: Arc<dyn Fn() + Send + Sync
                                     let _ = save_file(Some(cur));
                                 }
                             }
+                            replace_trusted_keys(&reply.trusted_controller_keys);
                             if reply.kick_requested {
                                 info!("remote kick received from account-server");
                                 on_kick();

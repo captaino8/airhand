@@ -94,7 +94,8 @@ fn load_chroma444_pref() -> bool {
         .ok()
         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
         .and_then(|v| v.get("enabled").and_then(|b| b.as_bool()))
-        .unwrap_or(false)
+        // Default ON on Apple Silicon macOS so text & small UI elements are crisp out of the box.
+        .unwrap_or(cfg!(all(target_os = "macos", target_arch = "aarch64")))
 }
 
 fn save_chroma444_pref(enabled: bool) {

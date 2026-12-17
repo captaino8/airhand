@@ -101,6 +101,10 @@ pub enum ToAgent {
     SaveControllerKey {
         key: String,
     },
+    /// 同步当前已登录账号的可信控制端公钥（同账号免协助码直连；退出登录时传空列表）
+    SyncAccountTrust {
+        keys: Vec<String>,
+    },
     /// 托盘菜单、控制台里选的界面语言：写进 config.toml，被控端自己也换成它（它写进配置文件的说明按这个语言写）
     SetLanguage {
         lang: crate::i18n::Lang,
@@ -334,6 +338,12 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) -> Option<FromAgen
                 Ok(Err(e)) => warn!("can't save the console identity: {e:#}"),
                 Err(e) => warn!("can't save the console identity: {e}"),
             }
+        }
+        ToAgent::SyncAccountTrust { keys } => {
+            let _ = tokio::task::spawn_blocking(move || {
+                crate::custom::account::replace_trusted_keys(&keys);
+            })
+            .await;
         }
         ToAgent::SetLanguage { lang } => {
             crate::i18n::set(lang);

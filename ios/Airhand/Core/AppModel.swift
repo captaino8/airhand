@@ -115,7 +115,7 @@ final class AppModel {
 
     /// 连接一台设备（首页输入的控制码、我的设备、配对码对话框）。连接过程留在首页，连上了才进入远程画面
     func connect(code: String, pairing: String? = nil, forgetKey: Bool = false, viewOnly: Bool? = nil,
-                 extensionSize: ExtensionResolution? = nil) {
+                 extensionSize: ExtensionResolution? = nil, hostKey: String? = nil) {
         let only = extensionSize == nil && (viewOnly ?? settings.preferViewOnly)
         if let s = session {
             if s.code == code, s.requestedViewOnly == only, s.extensionSize == extensionSize, pairing == nil, s.phase.isActive {
@@ -126,8 +126,9 @@ final class AppModel {
             session = nil
         }
         let saved = devices.get(code)
+        let resolvedHostKey = forgetKey ? nil : (saved?.hostKey ?? hostKey)
         let s = RemoteSession(app: self, code: code, resume: saved?.resume.isEmpty == false ? saved?.resume : nil,
-                              hostKey: forgetKey ? nil : saved?.hostKey, pairing: pairing, viewOnly: only, extensionSize: extensionSize)
+                              hostKey: resolvedHostKey, pairing: pairing, viewOnly: only, extensionSize: extensionSize)
         session = s
         connectingCode = code
         connectError = nil
