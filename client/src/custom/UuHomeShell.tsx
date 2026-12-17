@@ -251,7 +251,8 @@ export function UuHomeShell({
 
   const onlineCloudCount = useMemo(() => devices.filter((d) => d.online).length, [devices]);
 
-  // P1 #7: Pass matched relayServer into openSession/openTerminal so multi-relay targets route accurately.
+  // P1 #7: Pass matched relayServer into openSession/openTerminal so multi-relay targets route accurately,
+  // and preserve the device's previously saved quality preset (matching DeviceList behavior).
   const connectDevice = (code: string, hostKey?: string, relayServer?: string, filesOnly = false) => {
     if (!code || code.length !== 6) {
       setMsg({ tone: "bad", text: "该设备暂无有效 6 位控制码（可能离线）" });
@@ -259,14 +260,12 @@ export function UuHomeShell({
     }
     setMsg(null);
     const server = resolveKnownRelay(relayServer);
-    if (hostKey && hostKey.length === 64) {
-      const relay = server || store.get().selectedServer || store.get().servers[0]?.server || "";
-      const existing = store.get().devices.find((d) => d.code === code && d.server === relay);
-      if (existing && !existing.hostKey) {
-        existing.hostKey = hostKey;
-      }
+    const relay = server || store.get().selectedServer || store.get().servers[0]?.server || "";
+    const existing = store.get().devices.find((d) => d.code === code && d.server === relay);
+    if (hostKey && hostKey.length === 64 && existing && !existing.hostKey) {
+      existing.hostKey = hostKey;
     }
-    const q = presetSettings(preset, codec);
+    const q = existing?.quality ?? presetSettings(preset, codec);
     if (filesOnly) {
       markFilesOnlyLaunch(code);
       void openSession(code, { ...q, videoPaused: true }, { server, mode: "desktop" });

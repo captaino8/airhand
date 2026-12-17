@@ -18,7 +18,8 @@ export const PRESETS: Preset[] = [
   { id: "native", settings: { fps: 60, bitrateKbps: 50000, maxShort: 0, adaptive: true } },
 ];
 
-export const DEFAULT_PRESET: PresetId = "balanced";
+// 默认使用原画（原始分辨率 + 60fps + 50Mbps + 自适应码控）：Retina/4K/6K 开箱即超清，弱网与静止画面自动降速节能
+export const DEFAULT_PRESET: PresetId = "native";
 
 export const presetName = (id: PresetId) => t(`preset.${id}`);
 export const presetDesc = (id: PresetId) => t(`preset.${id}.desc`);

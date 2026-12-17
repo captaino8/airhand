@@ -132,14 +132,12 @@ function AccountDevicesPanelInner() {
       setMsg({ tone: "bad", text: "该设备暂无有效 6 位控制码（可能离线）" });
       return;
     }
-    if (hostKey && hostKey.length === 64) {
-      const relay = store.get().selectedServer || store.get().servers[0]?.server || "";
-      const existing = store.get().devices.find((d) => d.code === code && d.server === relay);
-      if (existing && !existing.hostKey) {
-        existing.hostKey = hostKey;
-      }
+    const relay = store.get().selectedServer || store.get().servers[0]?.server || "";
+    const existing = store.get().devices.find((d) => d.code === code && d.server === relay);
+    if (hostKey && hostKey.length === 64 && existing && !existing.hostKey) {
+      existing.hostKey = hostKey;
     }
-    void openSession(code, presetSettings(preset, codec), { mode: "desktop" });
+    void openSession(code, existing?.quality ?? presetSettings(preset, codec), { mode: "desktop" });
   };
 
   const handleAuth = async (e: React.FormEvent) => {
