@@ -4,6 +4,7 @@ mod annotation;
 #[cfg(windows)]
 mod application;
 pub(crate) mod audio;
+pub(crate) mod camera;
 pub mod capture;
 pub(crate) mod clock;
 mod cursor;

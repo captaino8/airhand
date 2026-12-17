@@ -30,6 +30,8 @@ interface VideoOptions {
   recovered(): void;
   /** 画面的大小（像素）变了 */
   resized(w: number, h: number): void;
+  /** 一帧解码完成（不包括布局变化导致的重画） */
+  presented?(): void;
   /** 增强（默认用 enhance.ts 的；测试里换掉）：返回画好的 canvas，null 时照原来的方法画 */
   enhance?: typeof enhanceFrame;
 }
@@ -410,6 +412,8 @@ export class VideoPlayer {
     this.last = frame;
     this.presented = true;
     this.render(frame);
+    this.presented = true;
+    this.options.presented?.();
   }
 
   private render(frame: VideoImage) {

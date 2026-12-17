@@ -158,7 +158,7 @@ class ProtocolTest {
         // Android 不用的：画面确认走 Native.ctlAck，剪贴板由自己同步，
         // 只看对方的一个显示器（同时看几个是 view），手机的剪贴板换成文字时不用撤回分享的文件（分享不是复制）
         assertEquals(
-            setOf("ack", "annotate", "application", "clipboardSync", "clipboardCleared", "view"),
+            setOf("ack", "annotate", "application", "camera", "clipboardSync", "clipboardCleared", "view"),
             want.keys - setOf(
                 "input", "settings", "keyframe", "display", "audio", "mic", "hostMute", "viewOnly", "clipboard", "privacy", "extend", "orientExtension", "positionExtension", "virtualDisplay", "disconnect",
                 "terminalOpen", "terminalInput", "terminalResize", "terminalAck", "terminalClose",

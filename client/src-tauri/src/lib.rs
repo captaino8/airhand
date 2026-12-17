@@ -305,10 +305,12 @@ fn show_console_window(app: &AppHandle) {
         let min = window_size::MIN.cast::<f64>();
         let builder =
             WebviewWindowBuilder::new(&app, CONSOLE, WebviewUrl::App("index.html".into()))
-                // 控制台用临时数据目录，WebView 记不住授权。用户在连接里主动打开麦克风后，
+                // 控制台用临时数据目录，WebView 记不住授权。用户在连接里主动打开转发后，
                 // 只对控制台页面免去 WebView 的重复询问，系统的隐私权限仍然生效。
                 .on_permission_request(|view, kind| {
-                    if matches!(kind, PermissionKind::Microphone) && console::is_console_page(&view) {
+                    if matches!(kind, PermissionKind::Microphone | PermissionKind::Camera)
+                        && console::is_console_page(&view)
+                    {
                         PermissionResponse::Allow
                     } else {
                         PermissionResponse::Default
