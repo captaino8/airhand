@@ -1,0 +1,47 @@
+{
+  "name": "Airhand",
+  "subtitle": "高速低延迟远程控制（同账号免密直连）",
+  "description": "Airhand 自托管定制版 iOS 订阅源。添加到 AltStore / SideStore 后即可一键安装、自动续签并接收后续版本更新。",
+  "identifier": "app.airhand.ios.source",
+  "iconURL": "https://raw.githubusercontent.com/captaino8/airhand/dev/ios/Airhand/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
+  "website": "https://github.com/captaino8/airhand",
+  "tintColor": "#4C7DFF",
+  "featuredApps": [
+    "app.airhand.ios"
+  ],
+  "apps": [
+    {
+      "name": "Airhand",
+      "bundleIdentifier": "app.airhand.ios",
+      "developerName": "captaino8",
+      "subtitle": "高速低延迟远程桌面与终端",
+      "localizedDescription": "支持同账号免协助码一键直连、竖屏/横屏自由切换与底部快捷栏、统一画质与远端分辨率切换、本机钥匙串 Face ID 锁屏解锁及远程终端。",
+      "iconURL": "https://raw.githubusercontent.com/captaino8/airhand/dev/ios/Airhand/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
+      "tintColor": "#4C7DFF",
+      "category": "utilities",
+      "versions": [
+        {
+          "version": "0.5.0",
+          "buildVersion": "19",
+          "date": "2026-12-18T01:55:46Z",
+          "localizedDescription": "Airhand v0.5.0-rc.1 (Build 19)\n• 同账号设备免协助码直连（含桌面端即时信任同步）\n• 支持竖屏查看电脑 + 竖屏底部快捷控制栏 & 一键横竖屏切换\n• 统一「画质与分辨率」面板（精选分辨率 + 清晰度档位 + 按设备记忆）\n• 本机钥匙串 Face ID / 触控 ID 一键锁屏解锁",
+          "downloadURL": "https://github.com/captaino8/airhand/releases/download/v0.5.0-rc.1/Airhand_0.5.0-rc.1_ios-unsigned.ipa",
+          "size": 8085268,
+          "minOSVersion": "17.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [
+          "com.apple.security.application-groups"
+        ],
+        "privacy": {
+          "NSLocalNetworkUsageDescription": "Airhand 会尝试在局域网里和对方设备直连，画面和声音不再绕道服务器，延迟更低。",
+          "NSMicrophoneUsageDescription": "只在你打开“麦克风”时把声音转发给正在控制的电脑，供那里的会议软件和语音输入使用。",
+          "NSFaceIDUsageDescription": "用于验证机主身份，安全读取本机钥匙串中保存的远端电脑锁屏解锁密码。",
+          "NSPhotoLibraryAddUsageDescription": "用于把远端电脑传送过来的图片和视频保存到本机相册。"
+        }
+      }
+    }
+  ],
+  "news": []
+}
