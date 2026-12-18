@@ -52,6 +52,8 @@ final class RemoteSession {
     }
 
     let code: String
+    let sameAccount: Bool
+    private(set) var activeHostKey: String?
     private(set) var phase: Phase = .connecting
     var hostName: String
     private(set) var hostOs: String
@@ -157,7 +159,9 @@ final class RemoteSession {
     @ObservationIgnored var onClipboardFiles: ((Int64, [JSON]) -> Void)?
 
     init(app: AppModel, code: String, resume: String?, hostKey: String?, pairing: String?, viewOnly: Bool,
-         extensionSize: ExtensionResolution?) {
+         extensionSize: ExtensionResolution?, sameAccount: Bool = false) {
+        self.sameAccount = sameAccount
+        self.activeHostKey = hostKey
         requestedViewOnly = viewOnly
         self.extensionSize = extensionSize
         self.app = app
@@ -167,13 +171,18 @@ final class RemoteSession {
         self.hostKey = hostKey
         self.pairing = pairing
         saved = app.devices.get(code)
-        hostName = saved?.title ?? Code.format(code)
-        hostOs = saved?.hostOs ?? ""
+        hostName = saved?.title ?? app.account.matchesCloudDevice(code: code)?.displayName ?? Code.format(code)
+        hostOs = saved?.hostOs ?? app.account.matchesCloudDevice(code: code)?.os ?? ""
         audioOn = app.settings.audio
         avSyncOn = app.settings.avSync
-        // 握手和 Hello 后使用同一套偏好，避免先按 H.264 启动再马上重建编解码器。
+        // 握手和 Hello 后使用同一套偏好，优先恢复该设备上次记住的画质。
         let codec = Self.preferredCodec(local: VideoDecoder.decodable, preferred: Codec.fromWire(app.settings.codec))
-        quality = Preset.of(app.settings.preset).quality(codec)
+        if var remembered = DeviceQualityStore.load(code: code, hostKey: hostKey) {
+            if !VideoDecoder.decodable.contains(remembered.codec) { remembered.codec = codec }
+            quality = remembered
+        } else {
+            quality = Preset.of(app.settings.preset).quality(codec)
+        }
         decoder = VideoDecoder(sync: sync, requestKeyframe: { [weak self] in
             self?.command { Commands.keyframe($0) }
         }, onTooLarge: { [weak self] c, w, h in self?.onTooLarge(c, w, h) })
@@ -331,11 +340,13 @@ final class RemoteSession {
         cursorSlots.removeAll()
         resume = Resume.fromJson(ok.arr("resume")) ?? resume
         if let k = ok.str("hostKey"), !k.isEmpty { hostKey = k }
+        let confirmedHostKey = hostKey
         let safety = ok.str("safety")
         pairing = nil
         grantName = ok.str("hostName") ?? ""
         grantOs = ok.str("hostOs") ?? ""
         main {
+            self.activeHostKey = confirmedHostKey
             self.safety = safety?.isEmpty == false ? safety : nil
             self.viewOnlyLocked = nil
             self.viewOnlyPending = false
@@ -659,6 +670,7 @@ final class RemoteSession {
 
     func setQuality(_ q: Quality) {
         quality = q
+        DeviceQualityStore.save(q, code: code, hostKey: activeHostKey)
         sendSettings()
     }
 

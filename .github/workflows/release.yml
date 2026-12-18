@@ -45,6 +45,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       version: ${{ steps.meta.outputs.version }}
+      build_number: ${{ steps.meta.outputs.build_number }}
       prerelease: ${{ steps.meta.outputs.prerelease }}
       registry: ${{ steps.meta.outputs.registry }}
     steps:
@@ -73,6 +74,7 @@ jobs:
 
           registry="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "build_number=$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
           echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
           echo "registry=$registry" >> "$GITHUB_OUTPUT"
           {
@@ -142,6 +144,7 @@ jobs:
     timeout-minutes: 120
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
+      BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
     steps:
       - uses: actions/checkout@v6
 
@@ -159,7 +162,7 @@ jobs:
           targets: aarch64-apple-darwin,aarch64-apple-ios
 
       - name: Set version
-        run: node .github/scripts/set-version.mjs "$VERSION"
+        run: node .github/scripts/set-version.mjs "$VERSION" "$BUILD_NUMBER"
 
       - name: Setup macOS fixed signing certificate (optional)
         id: macos_sign
@@ -305,17 +308,36 @@ jobs:
       contents: write
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
+      BUILD_NUMBER: ${{ needs.prepare.outputs.build_number }}
       PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
       REGISTRY: ${{ needs.prepare.outputs.registry }}
       TAG: ${{ github.ref_name }}
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
+      - uses: actions/checkout@v6
+
       - uses: actions/download-artifact@v8
         with:
           path: dist
           pattern: "!*.dockerbuild"
           merge-multiple: true
+
+      - name: Generate AltStore / SideStore Source
+        run: |
+          set -euo pipefail
+          EXISTING_SRC=""
+          if curl -fsSL "https://raw.githubusercontent.com/$GH_REPO/altstore/altstore-source.json" -o prev-altstore-source.json 2>/dev/null; then
+            EXISTING_SRC="--existing prev-altstore-source.json"
+          fi
+          node .github/scripts/gen-altstore-source.mjs \
+            --repo "$GH_REPO" \
+            --tag "$TAG" \
+            --version "$VERSION" \
+            --build "$BUILD_NUMBER" \
+            --ipa "dist/Airhand_${VERSION}_ios-unsigned.ipa" \
+            --out "dist/altstore-source.json" \
+            $EXISTING_SRC
 
       - name: Checksums
         working-directory: dist
@@ -327,6 +349,7 @@ jobs:
         run: |
           v="$VERSION"
           url="https://github.com/$GH_REPO/releases/download/$TAG"
+          altsource="https://raw.githubusercontent.com/$GH_REPO/altstore/altstore-source.json"
           link() { echo "[$1]($url/$1)"; }
           cat > notes.md <<EOF
           ## Downloads
@@ -338,7 +361,7 @@ jobs:
           | iOS / iPadOS 17+ (unsigned) | $(link "Airhand_${v}_ios-unsigned.ipa") |
 
           - **macOS**: 首次拖进「应用程序」后在终端运行一次：\`xattr -dr com.apple.quarantine /Applications/Airhand.app\`
-          - **iOS**: 未正式签名，请使用 Sideloadly / AltStore / 自签证书重签安装
+          - **iOS (AltStore / SideStore 一键订阅更新源)**：\`$altsource\`
           - **Account Sidecar Docker 镜像**：\`$REGISTRY/airhand-account-server:$v\`（linux/amd64；中继服务直接沿用官方 \`ghcr.io/sqlpxc/airhand-server\`）
           - Checksums: $(link SHA256SUMS.txt)
           EOF
@@ -354,4 +377,19 @@ jobs:
           fi
           gh release upload "$TAG" dist/* --clobber
           if [ "$PRERELEASE" = true ]; then latest=false; else latest=true; fi
-          gh release edit "$TAG" --draft=false --prerelease="$PRERELEASE" --latest="$latest"
+          gh release edit "$TAG" --draft=false --prerelease="$PRERELEASE" --latest="$latest" --notes-file notes.md
+
+      - name: Publish AltSource branch
+        run: |
+          set -euo pipefail
+          STAGE="$(mktemp -d)"
+          cp dist/altstore-source.json "$STAGE/altstore-source.json"
+          cd "$STAGE"
+          git init -b altstore
+          git config user.name "${GITHUB_REPOSITORY_OWNER}"
+          git config user.email "${GITHUB_REPOSITORY_OWNER}@users.noreply.github.com"
+          git add altstore-source.json
+          git commit -m "chore(altstore): publish Airhand ${TAG} (build ${BUILD_NUMBER})"
+          git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GH_REPO}.git"
+          git push --force origin altstore
+          rm -rf "$STAGE"

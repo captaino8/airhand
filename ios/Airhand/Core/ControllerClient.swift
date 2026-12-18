@@ -103,7 +103,7 @@ final class ControllerClient {
         }
         let cfg: JSON = [
             "server": s.server, "fingerprint": s.fingerprint, "trust": s.trustJson,
-            "name": AppModel.deviceName(s), "os": AppModel.osName, "identity": IdentityStore.load() ?? NSNull(),
+            "name": AppModel.deviceName(s), "os": AppModel.osName, "identity": IdentityStore.ensurePrivateKeyHex(),
         ]
         do {
             let h = try Native.ctlStart(Json.string(cfg))

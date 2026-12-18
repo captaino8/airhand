@@ -164,6 +164,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private var overlayHost: UIHostingController<SessionOverlay>!
     private var bannerHost: UIHostingController<SessionBanner>!
     private var navHost: UIHostingController<NavKeysBar>?
+    private var portraitDockHost: UIHostingController<PortraitControlDock>?
     private var accessory: UIHostingController<KeyBar>!
     private var shortcutsInput: UIHostingController<ShortcutInputPanel>!
     private var shortcutsInputView: UIInputView!
@@ -489,6 +490,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         updateMode()
         updateOrientation()
         updateNavBar()
+        updatePortraitDock()
         updateOverlay()
         view.setNeedsLayout()
         if session.phase != .live || session.viewOnly {
@@ -512,9 +514,18 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         menuButton.isHidden = !live
     }
 
+    private var showsPortraitDock: Bool {
+        UIDevice.current.userInterfaceIdiom == .phone
+            && view.bounds.height > view.bounds.width
+            && session.phase == .live
+            && !session.os.isPhone
+            && keyboardHeight == 0
+    }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         followDisplayOrientation()
+        updatePortraitDock()
         let b = view.bounds
         overlayHost.view.frame = b
         game.frame = availableRect()
@@ -529,14 +540,20 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             let h: CGFloat = 52 + view.safeAreaInsets.bottom
             nav.view.frame = CGRect(x: 0, y: b.height - h - keyboardHeight, width: b.width, height: h)
         }
+        if let dock = portraitDockHost {
+            let h: CGFloat = 60 + view.safeAreaInsets.bottom
+            dock.view.frame = CGRect(x: 0, y: b.height - h, width: b.width, height: h)
+            dock.view.isHidden = !showsPortraitDock
+        }
         layoutVideo()
     }
 
-    /// 画面能用的区域：去掉键盘和导航键
+    /// 画面能用的区域：去掉键盘、手机导航键或竖屏底部快捷栏
     private func availableRect() -> CGRect {
         var r = view.bounds
         r.size.height -= keyboardHeight
         if let nav = navHost, !nav.view.isHidden { r.size.height -= 52 + (keyboardHeight > 0 ? 0 : view.safeAreaInsets.bottom) }
+        if showsPortraitDock { r.size.height -= 60 + view.safeAreaInsets.bottom }
         return r
     }
 
@@ -697,6 +714,31 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             h.removeFromParent()
             navHost = nil
         }
+    }
+
+    private func updatePortraitDock() {
+        let shouldExist = UIDevice.current.userInterfaceIdiom == .phone && !session.os.isPhone
+        if shouldExist, portraitDockHost == nil {
+            let h = UIHostingController(rootView: PortraitControlDock(
+                session: session,
+                ui: ui,
+                onToggleMode: { [weak self] in
+                    guard let self else { return }
+                    self.setMode(self.ui.effectiveMode == "touch" ? "trackpad" : "touch")
+                },
+                onKeyboard: { [weak self] in self?.setKeyboard(true) },
+                onUnlock: { [weak self] in self?.openUnlockSheet() },
+                onQuality: { [weak self] in self?.openQualitySheet() },
+                onRotate: { [weak self] in self?.rotate() },
+                onMenu: { [weak self] in self?.openMenu() }
+            ))
+            h.view.backgroundColor = .clear
+            addChild(h)
+            view.insertSubview(h.view, belowSubview: overlayHost.view)
+            h.didMove(toParent: self)
+            portraitDockHost = h
+        }
+        portraitDockHost?.view.isHidden = !showsPortraitDock
     }
 
     // ───────────────────────────── 光标 ─────────────────────────────
@@ -1163,6 +1205,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         let menu = SessionMenu(app: app, session: session, ui: ui, actions: SessionMenuActions(
             closeMenu: { [weak self] in self?.dismissThen() },
             keyboard: { [weak self] in self?.dismissThen { self?.setKeyboard(true) } },
+            unlock: !session.os.isPhone && !session.viewOnly ? { [weak self] in self?.dismissThen { self?.openUnlockSheet() } } : nil,
             fit: { [weak self] in self?.dismissThen { self?.fitScreen() } },
             rotate: UIDevice.current.userInterfaceIdiom == .phone ? { [weak self] in self?.dismissThen { self?.rotate() } } : nil,
             files: { [weak self] in self?.dismissThen { self?.pickFiles() } },
@@ -1172,11 +1215,43 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             disconnect: { [weak self] in self?.dismissThen { self?.close() } },
             minimize: { [weak self] in self?.dismissThen { self?.app.showingSession = false } }
         ))
-        let host = UIHostingController(rootView: menu)
+        presentSheet(menu, detents: [.medium(), .large()])
+    }
+
+    private func openQualitySheet() {
+        game.releaseAll()
+        releaseKeys()
+        menuButton.menuOpen = true
+        let page = NavigationStack {
+            QualityPage(app: app, session: session)
+                .toolbar {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button { [weak self] in self?.dismissThen() } label: {
+                            Image(systemName: "xmark")
+                        }
+                    }
+                }
+        }
+        .preferredColorScheme(.dark)
+        presentSheet(page, detents: [.medium(), .large()])
+    }
+
+    private func openUnlockSheet() {
+        game.releaseAll()
+        releaseKeys()
+        menuButton.menuOpen = true
+        let sheet = UnlockSheet(app: app, session: session) { [weak self] in
+            self?.dismissThen()
+        }
+        presentSheet(sheet, detents: [.medium(), .large()])
+    }
+
+    private func presentSheet<V: View>(_ rootView: V, detents: [UISheetPresentationController.Detent]) {
+        let host = UIHostingController(rootView: rootView)
         host.view.backgroundColor = UIColor(Theme.bg)
         host.overrideUserInterfaceStyle = .dark
         if let sheet = host.sheetPresentationController {
-            sheet.detents = [.medium(), .large()]
+            sheet.detents = detents
             sheet.prefersGrabberVisible = true
             sheet.prefersScrollingExpandsWhenScrolledToEdge = true
             sheet.preferredCornerRadius = 24
@@ -1347,7 +1422,7 @@ final class FloatingMenuButton: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let width: CGFloat = collapsed ? 4 : Self.size
+        let width: CGFloat = collapsed ? 6 : Self.size
         let gap = collapsed ? 0 : Self.gap
         let x = right ? bounds.width - gap - width : gap
         gradient.frame = CGRect(x: x, y: 0, width: width, height: Self.size)

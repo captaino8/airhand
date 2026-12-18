@@ -74,3 +74,23 @@ final class DeviceStore {
         SharedStore.write(file, list)
     }
 }
+
+/// 按设备记住上次使用的画质设置（以 hostKey 优先，退回控制码），重连自动恢复。
+enum DeviceQualityStore {
+    private static let file = "device-quality.json"
+
+    static func load(code: String, hostKey: String?) -> Quality? {
+        let map = SharedStore.read(file, as: [String: Quality].self) ?? [:]
+        if let hk = hostKey?.lowercased(), !hk.isEmpty, let q = map["hk:\(hk)"] { return q }
+        return map["code:\(code)"]
+    }
+
+    static func save(_ quality: Quality, code: String, hostKey: String?) {
+        var map = SharedStore.read(file, as: [String: Quality].self) ?? [:]
+        map["code:\(code)"] = quality
+        if let hk = hostKey?.lowercased(), !hk.isEmpty {
+            map["hk:\(hk)"] = quality
+        }
+        SharedStore.write(file, map)
+    }
+}

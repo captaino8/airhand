@@ -7,7 +7,7 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, LazyLock, Mutex, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
@@ -117,6 +117,8 @@ type TrustSyncCallback = Arc<dyn Fn(Vec<String>) + Send + Sync>;
 static SESSION: LazyLock<Mutex<Option<AccountSession>>> = LazyLock::new(|| Mutex::new(load_file()));
 static TRUSTED_KEYS: LazyLock<RwLock<HashSet<[u8; 32]>>> =
     LazyLock::new(|| RwLock::new(load_trusted_keys_file()));
+static LAST_ON_DEMAND_TRUST_SYNC: LazyLock<Mutex<Option<Instant>>> =
+    LazyLock::new(|| Mutex::new(None));
 static ON_TRUST_SYNC: LazyLock<Mutex<Option<TrustSyncCallback>>> = LazyLock::new(|| Mutex::new(None));
 static HEARTBEAT_WAKE: LazyLock<(Mutex<bool>, Condvar)> =
     LazyLock::new(|| (Mutex::new(false), Condvar::new()));
@@ -171,6 +173,60 @@ fn save_trusted_keys_file(keys: &[String]) {
 /// Check if an incoming controller's E2E public key belongs to the currently signed-in account.
 pub fn is_trusted_controller_key(key: &[u8; 32]) -> bool {
     TRUSTED_KEYS.read().unwrap().contains(key)
+}
+
+/// Perform a fast, rate-limited (2s cooldown, 2.5s HTTP timeout) trusted-key sync against
+/// `account-server` when an unknown controller knocks on a signed-in host.
+/// Eliminates the 15-second heartbeat race right after signing in on a new phone/computer.
+pub fn refresh_trusted_keys_on_demand() -> bool {
+    let sess = {
+        let guard = SESSION.lock().unwrap();
+        match guard.as_ref() {
+            Some(s) if !s.server_url.is_empty() && !s.token.is_empty() => s.clone(),
+            _ => return false,
+        }
+    };
+    {
+        let mut last = LAST_ON_DEMAND_TRUST_SYNC.lock().unwrap();
+        if let Some(prev) = *last {
+            if prev.elapsed() < Duration::from_secs(2) {
+                return false;
+            }
+        }
+        *last = Some(Instant::now());
+    }
+    let cfg = ureq::Agent::config_builder()
+        .timeout_global(Some(Duration::from_millis(2500)))
+        .http_status_as_error(false)
+        .build();
+    let agent: ureq::Agent = cfg.into();
+    let url = format!("{}/api/v1/controllers/trusted", sess.server_url);
+    let Ok(mut resp) = agent
+        .get(&url)
+        .header("Authorization", &format!("Bearer {}", sess.token))
+        .call()
+    else {
+        return false;
+    };
+    if !resp.status().is_success() {
+        return false;
+    }
+    let Ok(text) = resp.body_mut().read_to_string() else {
+        return false;
+    };
+    let Ok(val) = serde_json::from_str::<Value>(&text) else {
+        return false;
+    };
+    let Some(arr) = val.get("trustedControllerKeys").and_then(Value::as_array) else {
+        return false;
+    };
+    let keys: Vec<String> = arr
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    replace_trusted_keys(&keys);
+    true
 }
 
 /// Number of currently cached same-account controller public keys.

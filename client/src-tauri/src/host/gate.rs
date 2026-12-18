@@ -155,7 +155,13 @@ impl Gate for DesktopGate {
     }
 
     fn is_known(&self, key: &PublicKey) -> bool {
-        self.pairing.is_known(key) || crate::custom::account::is_trusted_controller_key(key)
+        if self.pairing.is_known(key) || crate::custom::account::is_trusted_controller_key(key) {
+            return true;
+        }
+        if crate::custom::account::refresh_trusted_keys_on_demand() {
+            return crate::custom::account::is_trusted_controller_key(key);
+        }
+        false
     }
 
     /// 远程终端：本机用户没关掉就提供（见 `host::terminal`）

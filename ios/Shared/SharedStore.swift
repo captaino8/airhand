@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// App 和屏幕广播扩展共用的存储：都在 App Group 的共享目录里（没有 App Group 时退回 App 自己的目录，
@@ -72,7 +73,7 @@ struct AppSettings: Codable, Equatable {
     var codec: String = ""
     /// auto / trackpad / touch
     var touchMode: String = "auto"
-    var followPhoneOrientation: Bool = false
+    var followPhoneOrientation: Bool = true
     var audio: Bool = true
     var avSync: Bool = false
     var navKeys: Bool = true
@@ -118,7 +119,18 @@ struct AppSettings: Codable, Equatable {
         preferExtension = (try? c.decode(Bool.self, forKey: .preferExtension)) ?? d.preferExtension
     }
 
-    static func load() -> AppSettings { SharedStore.read(SharedStore.settingsFile, as: AppSettings.self) ?? AppSettings() }
+    static func load() -> AppSettings {
+        var s = SharedStore.read(SharedStore.settingsFile, as: AppSettings.self) ?? AppSettings()
+        let migKey = "airhand.migrated.portrait_default_v1"
+        if !UserDefaults.standard.bool(forKey: migKey) {
+            UserDefaults.standard.set(true, forKey: migKey)
+            if !s.followPhoneOrientation {
+                s.followPhoneOrientation = true
+                s.save()
+            }
+        }
+        return s
+    }
     func save() { SharedStore.write(SharedStore.settingsFile, self) }
 
     /// 第一次连上服务器时记下的指纹（交给 Rust）
@@ -150,6 +162,31 @@ enum IdentityStore {
     static func save(_ key: String) {
         guard key.count == 64, load() == nil else { return }
         SharedStore.write(SharedStore.identityFile, File(key: key))
+    }
+
+    /// 保证在连接中继或登录账号之前本机就已经有持久化 X25519 私钥，避免 Rust 侧与账号侧生成两把不同密钥。
+    static func ensurePrivateKeyHex() -> String {
+        if let existing = load(), existing.count == 64 { return existing }
+        let priv = Curve25519.KeyAgreement.PrivateKey()
+        let privHex = priv.rawRepresentation.map { String(format: "%02x", $0) }.joined()
+        save(privHex)
+        return load() ?? privHex
+    }
+
+    /// 返回本机控制端的 X25519 公钥（64 位小写十六进制），用于向同账号被控端注册免协助码信任。
+    static func publicKeyHex() -> String? {
+        let clean = ensurePrivateKeyHex().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard clean.count == 64 else { return nil }
+        var bytes = Data(capacity: 32)
+        var idx = clean.startIndex
+        for _ in 0..<32 {
+            let next = clean.index(idx, offsetBy: 2)
+            guard let byte = UInt8(clean[idx..<next], radix: 16) else { return nil }
+            bytes.append(byte)
+            idx = next
+        }
+        guard let priv = try? Curve25519.KeyAgreement.PrivateKey(rawRepresentation: bytes) else { return nil }
+        return priv.publicKey.rawRepresentation.map { String(format: "%02x", $0) }.joined()
     }
 }
 

@@ -1,11 +1,10 @@
 import SwiftUI
 
-/// 设置：服务器、本机、远程控制的默认值、数据、关于
+/// 设置（UU 远程移动端风格精简版）：账号同步、远程控制体验、本机安全，技术性的中继/证书项收进“网络与高级设置”子页。
 struct SettingsView: View {
     @Bindable var app: AppModel
-    @State private var server = ""
-    @State private var fingerprint = ""
     @State private var name = ""
+    @State private var showingProfile = false
     @State private var confirmNewCode = false
     @State private var confirmForget = false
     @State private var confirmClear = false
@@ -13,64 +12,82 @@ struct SettingsView: View {
     @State private var hostCode = SavedHostCode.load()
     @State private var paired = PairingFile.pairedCount
 
-    private var serverError: String? {
-        let s = server.trimmingCharacters(in: .whitespaces)
-        if s.isEmpty { return nil }
-        guard let i = s.lastIndex(of: ":"), let port = Int(s[s.index(after: i)...]), port > 0, port < 65536, i != s.startIndex else {
-            return L.t("server_address_invalid")
-        }
-        return nil
-    }
-
-    private var fpError: String? {
-        let f = fingerprint.trimmingCharacters(in: .whitespaces)
-        return f.isEmpty ? nil : (Native.checkFingerprint(f) == nil ? nil : L.t("fingerprint_invalid"))
-    }
-
-    private var dirty: Bool {
-        server.trimmingCharacters(in: .whitespaces) != app.settings.server || fingerprint.trimmingCharacters(in: .whitespaces) != app.settings.fingerprint
-            || name.trimmingCharacters(in: .whitespaces) != app.settings.deviceName
+    private var nameDirty: Bool {
+        name.trimmingCharacters(in: .whitespaces) != app.settings.deviceName
     }
 
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    VStack(alignment: .leading, spacing: 4) {
-                        TextField(L.t("server_address"), text: $server, prompt: Text("relay.example.com:4433"))
-                            .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
-                        if let e = serverError { Text(e).font(.caption).foregroundStyle(Theme.bad) }
-                    }
-                    VStack(alignment: .leading, spacing: 4) {
-                        TextField(L.t("server_fingerprint"), text: $fingerprint, prompt: Text(L.t("server_fingerprint")), axis: .vertical)
-                            .textInputAutocapitalization(.never).autocorrectionDisabled().font(.callout.monospaced())
-                        if let e = fpError {
-                            Text(e).font(.caption).foregroundStyle(Theme.bad)
-                        } else if fingerprint.isEmpty {
-                            Text(app.settings.trustFp.map { L.t("fingerprint_learned", String($0.prefix(12))) } ?? L.t("fingerprint_none"))
-                                .font(.caption).foregroundStyle(Theme.sub)
+                Section("账号与云同步") {
+                    if app.account.isSignedIn {
+                        Button { showingProfile = true } label: {
+                            HStack(spacing: 12) {
+                                ZStack {
+                                    Circle().fill(Theme.gradient).frame(width: 40, height: 40)
+                                    Text(String(app.account.username.prefix(1)).uppercased())
+                                        .font(.headline.weight(.bold)).foregroundStyle(.white)
+                                }
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(app.account.username).font(.headline).foregroundStyle(Theme.text)
+                                    Text("已同步 \(app.account.devices.count) 台设备 · 同账号免协助码直连")
+                                        .font(.caption).foregroundStyle(Theme.good)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right").font(.footnote).foregroundStyle(Theme.faint)
+                            }
+                        }
+                    } else {
+                        Button { app.tab = .connect } label: {
+                            HStack(spacing: 12) {
+                                Image(systemName: "person.crop.circle.badge.plus")
+                                    .font(.title2).foregroundStyle(Theme.c3)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("登录 Airhand 账号").foregroundStyle(Theme.text)
+                                    Text("登录后同账号设备自动同步，免协助码一键直连").font(.caption).foregroundStyle(Theme.sub)
+                                }
+                            }
                         }
                     }
-                } header: {
-                    Text(L.t("settings_server"))
-                } footer: {
-                    Text(L.t("fingerprint_hint"))
                 }
 
-                Section {
-                    Picker(L.t("route_preference"), selection: $app.settings.route) {
-                        ForEach(RoutePolicy.allCases, id: \.self) { policy in
-                            Text(L.t("route_\(policy.rawValue)")).tag(policy)
+                Section(L.t("settings_remote")) {
+                    if UIDevice.current.userInterfaceIdiom == .phone {
+                        Picker(L.t("session_orientation"), selection: $app.settings.followPhoneOrientation) {
+                            Text(L.t("orientation_phone")).tag(true)
+                            Text(L.t("orientation_remote")).tag(false)
                         }
                     }
-                } footer: {
-                    Text(L.t("route_\(app.settings.route.rawValue)_hint"))
+                    Picker(L.t("default_quality"), selection: $app.settings.preset) {
+                        ForEach(Preset.allCases) { p in
+                            Text(L.t("preset_\(p.rawValue)")).tag(p.rawValue)
+                        }
+                    }
+                    Picker(L.t("touch_mode"), selection: $app.settings.touchMode) {
+                        Text(L.t("mode_auto")).tag("auto")
+                        Text(L.t("mode_trackpad")).tag("trackpad")
+                        Text(L.t("mode_touch")).tag("touch")
+                    }
+                    Picker(L.t("codec"), selection: $app.settings.codec) {
+                        Text(L.t("codec_auto")).tag("")
+                        ForEach(VideoDecoder.decodable) { c in Text(c.label).tag(c.wire) }
+                    }
+                    Toggle(isOn: $app.settings.audio) { labeled("play_audio", "play_audio_desc") }
+                    Toggle(isOn: $app.settings.avSync) { labeled("av_sync", "av_sync_desc") }
+                    Toggle(isOn: $app.settings.navKeys) { labeled("nav_keys", "nav_keys_desc") }
+                    Toggle(isOn: $app.settings.localCursor) { labeled("local_cursor", "local_cursor_desc") }
+                    Button(L.t("show_tips")) { showTips = true }
                 }
 
                 Section(L.t("settings_this_device")) {
                     VStack(alignment: .leading, spacing: 4) {
                         TextField(L.t("device_name"), text: $name, prompt: Text(AppModel.deviceName(AppSettings())))
                         Text(L.t("device_name_hint")).font(.caption).foregroundStyle(Theme.sub)
+                    }
+                    if nameDirty {
+                        Button(L.t("save")) { saveDeviceName() }
+                            .font(.headline)
+                            .foregroundStyle(Theme.c3)
                     }
                     Button { confirmNewCode = true } label: {
                         VStack(alignment: .leading, spacing: 2) {
@@ -87,46 +104,18 @@ struct SettingsView: View {
                     }
                 }
 
-                if dirty {
-                    Section {
-                        Button(L.t("save")) { save() }
-                            .disabled(serverError != nil || fpError != nil)
-                            .frame(maxWidth: .infinity)
-                            .font(.headline)
-                    } footer: {
-                        Text(L.t("server_restart_note"))
-                    }
-                }
-
-                Section(L.t("settings_remote")) {
-                    Picker(L.t("default_quality"), selection: $app.settings.preset) {
-                        ForEach(Preset.allCases) { p in
-                            Text(L.t("preset_\(p.rawValue)")).tag(p.rawValue)
+                Section("网络与高级设置") {
+                    NavigationLink {
+                        AdvancedServerSettingsView(app: app)
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("服务器与网络配置").foregroundStyle(Theme.text)
+                                Text(app.settings.server.isEmpty ? "未配置" : app.settings.server)
+                                    .font(.caption).foregroundStyle(Theme.sub)
+                            }
                         }
                     }
-                    Picker(L.t("codec"), selection: $app.settings.codec) {
-                        Text(L.t("codec_auto")).tag("")
-                        ForEach(VideoDecoder.decodable) { c in Text(c.label).tag(c.wire) }
-                    }
-                    Picker(L.t("touch_mode"), selection: $app.settings.touchMode) {
-                        Text(L.t("mode_auto")).tag("auto")
-                        Text(L.t("mode_trackpad")).tag("trackpad")
-                        Text(L.t("mode_touch")).tag("touch")
-                    }
-                    if UIDevice.current.userInterfaceIdiom == .phone {
-                        Picker(L.t("session_orientation"), selection: $app.settings.followPhoneOrientation) {
-                            Text(L.t("orientation_remote")).tag(false)
-                            Text(L.t("orientation_phone")).tag(true)
-                        }
-                    }
-                    Toggle(isOn: $app.settings.audio) { labeled("play_audio", "play_audio_desc") }
-                    Toggle(isOn: $app.settings.avSync) { labeled("av_sync", "av_sync_desc") }
-                    Toggle(isOn: $app.settings.navKeys) { labeled("nav_keys", "nav_keys_desc") }
-                    Toggle(isOn: $app.settings.localCursor) { labeled("local_cursor", "local_cursor_desc") }
-                    Button(L.t("show_tips")) { showTips = true }
-                }
-
-                Section {
                     Button(role: .destructive) { confirmClear = true } label: {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(L.t("clear_devices"))
@@ -134,16 +123,11 @@ struct SettingsView: View {
                         }
                     }
                     .disabled(app.devices.list.isEmpty)
-                } header: {
-                    Text(L.t("settings_data"))
-                } footer: {
-                    Text(L.t("data_note"))
                 }
 
                 Section {
                     LabeledContent(L.t("version"), value: L.t("version_value", AppModel.version, Native.protocolVersion))
                     if app.updater.enabled {
-                        // 找到了新版本：打开发布页面（iOS 上只能从那里下载、重新签名后安装）；否则马上检查
                         Button {
                             if app.updater.state.release != nil { app.updater.openPage() } else { app.updater.check() }
                         } label: {
@@ -173,6 +157,9 @@ struct SettingsView: View {
         .onAppear(perform: load)
         .onChange(of: app.settings.updateChannel) { _, _ in app.updater.channelChanged() }
         .onChange(of: app.settings.checkUpdates) { _, on in if on { app.updater.autoCheck() } }
+        .sheet(isPresented: $showingProfile) {
+            AccountProfileSheet(app: app).presentationDetents([.medium, .large])
+        }
         .confirmationDialog(L.t("share_new_code_title"), isPresented: $confirmNewCode, titleVisibility: .visible) {
             Button(L.t("share_new_code"), role: .destructive) {
                 app.newHostCode()
@@ -230,11 +217,104 @@ struct SettingsView: View {
     }
 
     private func load() {
-        server = app.settings.server
-        fingerprint = app.settings.fingerprint
         name = app.settings.deviceName
         hostCode = SavedHostCode.load()
         paired = PairingFile.pairedCount
+    }
+
+    private func saveDeviceName() {
+        app.settings.deviceName = name.trimmingCharacters(in: .whitespaces)
+        app.controller.restart()
+        app.show(L.t("saved"))
+    }
+}
+
+/// 高级子页：中继服务器地址、证书指纹、账号 Sidecar 地址与直连路由策略
+private struct AdvancedServerSettingsView: View {
+    @Bindable var app: AppModel
+    @State private var server = ""
+    @State private var fingerprint = ""
+    @State private var accountURL = ""
+
+    private var serverError: String? {
+        let s = server.trimmingCharacters(in: .whitespaces)
+        if s.isEmpty { return nil }
+        guard let i = s.lastIndex(of: ":"), let port = Int(s[s.index(after: i)...]), port > 0, port < 65536, i != s.startIndex else {
+            return L.t("server_address_invalid")
+        }
+        return nil
+    }
+
+    private var fpError: String? {
+        let f = fingerprint.trimmingCharacters(in: .whitespaces)
+        return f.isEmpty ? nil : (Native.checkFingerprint(f) == nil ? nil : L.t("fingerprint_invalid"))
+    }
+
+    private var dirty: Bool {
+        server.trimmingCharacters(in: .whitespaces) != app.settings.server
+            || fingerprint.trimmingCharacters(in: .whitespaces) != app.settings.fingerprint
+            || accountURL.trimmingCharacters(in: .whitespaces) != app.account.effectiveServerURL
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                VStack(alignment: .leading, spacing: 4) {
+                    TextField(L.t("server_address"), text: $server, prompt: Text("relay.example.com:443"))
+                        .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+                    if let e = serverError { Text(e).font(.caption).foregroundStyle(Theme.bad) }
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    TextField(L.t("server_fingerprint"), text: $fingerprint, prompt: Text(L.t("server_fingerprint")), axis: .vertical)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled().font(.callout.monospaced())
+                    if let e = fpError {
+                        Text(e).font(.caption).foregroundStyle(Theme.bad)
+                    } else if fingerprint.isEmpty {
+                        Text(app.settings.trustFp.map { L.t("fingerprint_learned", String($0.prefix(12))) } ?? L.t("fingerprint_none"))
+                            .font(.caption).foregroundStyle(Theme.sub)
+                    }
+                }
+            } header: {
+                Text("中继服务器")
+            } footer: {
+                Text(L.t("fingerprint_hint"))
+            }
+
+            Section("账号服务地址") {
+                TextField("https://example.com", text: $accountURL)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled().keyboardType(.URL)
+            }
+
+            Section {
+                Picker(L.t("route_preference"), selection: $app.settings.route) {
+                    ForEach(RoutePolicy.allCases, id: \.self) { policy in
+                        Text(L.t("route_\(policy.rawValue)")).tag(policy)
+                    }
+                }
+            } footer: {
+                Text(L.t("route_\(app.settings.route.rawValue)_hint"))
+            }
+
+            if dirty {
+                Section {
+                    Button(L.t("save")) { save() }
+                        .disabled(serverError != nil || fpError != nil)
+                        .frame(maxWidth: .infinity)
+                        .font(.headline)
+                } footer: {
+                    Text(L.t("server_restart_note"))
+                }
+            }
+        }
+        .scrollContentBackground(.hidden)
+        .background(Theme.bg.ignoresSafeArea())
+        .navigationTitle("服务器与网络配置")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            server = app.settings.server
+            fingerprint = app.settings.fingerprint
+            accountURL = app.account.effectiveServerURL
+        }
     }
 
     private func save() {
@@ -242,17 +322,14 @@ struct SettingsView: View {
         let newServer = server.trimmingCharacters(in: .whitespaces)
         let newFp = fingerprint.trimmingCharacters(in: .whitespaces)
         if newServer != s.server || newFp != s.fingerprint {
-            // 换了服务器或者重新保存了指纹：忘掉第一次连接时记下的证书
             s.trustServer = nil
             s.trustFp = nil
         }
         s.server = newServer
         s.fingerprint = newFp
-        s.deviceName = name.trimmingCharacters(in: .whitespaces)
         app.settings = s
-        app.closeSession()
-        app.closeTerminals()
+        app.account.updateServerURL(accountURL)
         app.controller.restart()
-        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        app.show(L.t("saved"))
     }
 }

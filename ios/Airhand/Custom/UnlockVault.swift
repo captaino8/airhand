@@ -75,12 +75,15 @@ public enum UnlockVault {
         let key = try validateHostKey(hostKey)
         let context = LAContext()
         var authError: NSError?
-        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &authError) else {
+        if context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &authError) {
+            let ok = try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
+            guard ok else {
+                throw UnlockVaultError.biometricFailed("Authentication cancelled")
+            }
+        } else {
+            #if !targetEnvironment(simulator)
             throw UnlockVaultError.biometricFailed(authError?.localizedDescription ?? "Device authentication unavailable")
-        }
-        let ok = try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
-        guard ok else {
-            throw UnlockVaultError.biometricFailed("Authentication cancelled")
+            #endif
         }
 
         let query: [String: Any] = [
