@@ -61,7 +61,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
   const calls: any[] = [];
   const timers: (() => void)[] = [];
   const storeState: any = { enhance: "off", ...decoderSupport(["h264", "h265"], []), softwareCursor: false };
-  const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt, ApplicationWindow, oriented, extensionResolution, validVirtualLayout, OS: "win",
+  const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt, ApplicationWindow, oriented, extensionResolution, validVirtualLayout, t: (key: string) => key, OS: "win",
     fitSize, stricter, viewMaxShort, hasDrifted, renderPlan, media, hitTest, layoutTiles, placeDisplays, RemoteInput, devicePixelRatio: 1,
     codecUsable: () => true, bestCodec: () => "h264", rivVideoMask,
     RECOVERS: { captureRecovered: "captureFailed", audioRecovered: "audioFailed" },
@@ -344,9 +344,9 @@ test("Metal：WebCodecs 解码失败只移除该路径的能力，原生仍可�
 });
 
 test("文字分块保留 emoji 的代理对，每块都能独立编码成 UTF-8", () => {
-  const { session } = sessionHarness();
+  const session = sessionHarness().create("desktop");
   const pieces: string[] = [];
-  session.input = { enqueue(events: any[]) { pieces.push(...events.map(e => e.text)); } };
+  session.input.enqueue = (events: any[]) => pieces.push(...events.map(e => e.text));
   const text = "x".repeat(511) + "😀" + "𠮷".repeat(600) + "\r\n末尾";
   session.sendText(text);
   assert.equal(pieces.join(""), text.replace(/\r\n/g, "\r"));

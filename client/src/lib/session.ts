@@ -62,6 +62,7 @@ import { MicCapture, type MicError } from "./mic";
 import { ConnectionAttempt } from "./connection-attempt";
 import { oriented, validVirtualLayout, type ExtensionChoice, type Orientation } from "./connection-form";
 import { RemoteInput } from "./input";
+import { t } from "./i18n";
 import type { Cursor, CursorShape } from "./cursor";
 import type { ShortcutMode } from "./keyboard-lock";
 import { gamepads, MAX_PADS, type GamepadTarget } from "./gamepad";
@@ -531,6 +532,7 @@ export class RemoteSession implements GamepadTarget {
         if (this.sid !== null) this.command({ cmd: "input", sid: this.sid, events });
       },
       locate,
+      this.application ? t("apps.input") : undefined,
     );
     input.allowGame = !this.application;
     // 鼠标切换了绝对 / 相对、锁定了 / 解除了：本机指针显示与否、工具栏的状态跟着变
@@ -552,7 +554,7 @@ export class RemoteSession implements GamepadTarget {
     };
     // 网页版：在画面上按粘贴键时，浏览器给的剪贴板里有这里复制的文件就先公告给对方（见 files.ts），粘贴键随后才发。
     // 桌面版的本机剪贴板由 Rust 端自己同步
-    if (api.kind === "web") {
+    if (api.kind === "web" && !this.application) {
       input.onPaste = (e) => {
         const files = LocalFiles.fromDataTransfer(e.clipboardData);
         if (files && this.offerFiles(files)) e.preventDefault();
@@ -2570,19 +2572,7 @@ export class RemoteSession implements GamepadTarget {
   }
 
   sendText(text: string) {
-    if (!text) return;
-    // 统一换行，按 Unicode 码点分块，不能把 UTF-16 代理对切成两条无效的 JSON 字符串。
-    const t = text.replace(/\r\n/g, "\n").replace(/\n/g, "\r");
-    let piece = "", count = 0;
-    for (const char of t) {
-      piece += char;
-      if (++count === 512) {
-        this.enqueue([{ type: "text", text: piece }], true);
-        piece = "";
-        count = 0;
-      }
-    }
-    if (piece) this.enqueue([{ type: "text", text: piece }], true);
+    this.input.sendText(text);
   }
 
   get canSwapCtrlCommand() {
