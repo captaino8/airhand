@@ -46,6 +46,7 @@ const HEVC_MAX_SHORT: u32 = 4320;
 /// OpenH264 Level 5.2 软件编码兜底上限
 const SOFT_MAX_LONG: u32 = 3840;
 const SOFT_MAX_SHORT: u32 = 2160;
+const MIN_SIDE: u32 = 64;
 
 /// 缩放时每条至少这么多行：太小的画面分条不划算
 const MIN_STRIPE_ROWS: u32 = 128;
@@ -188,7 +189,7 @@ fn target_size_capped(
     let f = (max_w as f64 / w).min(max_h as f64 / h).min(1.0);
     w *= f;
     h *= f;
-    let even = |v: f64| ((v.round() as u32) & !1).max(64);
+    let even = |v: f64| ((v.round() as u32) & !1).max(MIN_SIDE);
     (even(w), even(h))
 }
 
@@ -205,6 +206,21 @@ pub fn target_size_for(codec: Codec, src_w: u32, src_h: u32, max_short: u16) -> 
         }
         _ => target_size_capped(src_w, src_h, max_short, MAX_LONG, MAX_SHORT),
     }
+}
+
+/// 部分 Windows 硬解码器播放高度不是 8 的倍数的 AV1 时，画面顶部会发绿（#114）。
+/// 只在本来就要缩放时对齐，不为此缩放原图（包括仅裁掉奇数宽高的 1 像素）。
+fn codec_size(codec: Codec, src: (u32, u32), max_short: u16) -> (u32, u32) {
+    let (src_w, src_h) = src;
+    let (w, h) = target_size_for(codec, src_w, src_h, max_short);
+    let aligned_h = h / 8 * 8;
+    if codec != Codec::AV1 || aligned_h == h || crop_only(src, (w, h)) {
+        return (w, h);
+    }
+    // 竖屏也对齐高度而不是短边。按原图比例取最接近的偶数宽度，不超过原来的上限。
+    let width = src_w as f64 * aligned_h as f64 / src_h as f64;
+    let aligned_w = (width / 2.0).round() as u32 * 2;
+    (aligned_w.clamp(MIN_SIDE, w), aligned_h)
 }
 
 /// 被控端支持的编码格式（H.264 永远可用，其余取决于是否有硬件编码器）。
@@ -340,6 +356,7 @@ impl Encoder {
     ) -> Result<Self> {
         let started = std::time::Instant::now();
         let (src_w, src_h) = (frame.width, frame.height);
+        let size = |codec| codec_size(codec, (src_w, src_h), s.max_short);
         let gpu = frame.gpu.as_ref().filter(|_| allow_gpu);
         #[allow(unused_mut)]
         let mut inner: Option<Box<dyn VideoEncoder>> = None;
@@ -354,8 +371,7 @@ impl Encoder {
                 if codec != Codec::H264 && !available_codecs().contains(&codec) {
                     continue;
                 }
-                let (cw, ch) = target_size_for(codec, src_w, src_h, s.max_short);
-                match hardware_encoder(codec, (cw, ch), s.fps, kbps, gpu) {
+                match hardware_encoder(codec, size(codec), s.fps, kbps, gpu) {
                     Ok(e) => {
                         inner = Some(e);
                         break;
@@ -379,7 +395,7 @@ impl Encoder {
         let i = inner.info();
         let (w, h) = (i.width, i.height);
         let took_ms = started.elapsed().as_millis() as u64;
-        info!(encoder = %i.name, hw = i.hardware, gpu, codec = ?i.codec, src_w, src_h, w, h, kbps, took_ms, "encoder created");
+        info!(encoder = %i.name, hw = i.hardware, gpu, codec = ?i.codec, src_w, src_h, w = i.width, h = i.height, kbps, took_ms, "encoder created");
         Ok(Self {
             inner,
             resizers: (0..resize_threads()).map(|_| fir::Resizer::new()).collect(),
@@ -509,6 +525,21 @@ mod tests {
     }
 
     #[test]
+    fn only_downscaled_av1_aligns_height_to_eight() {
+        let av1 = |w, h, limit| codec_size(Codec::AV1, (w, h), limit);
+        assert_eq!(av1(3840, 2160, 1530), (2716, 1528)); // #114
+        assert_eq!(av1(3840, 2160, 1531), (2716, 1528));
+        assert_eq!(av1(2160, 3840, 1084), (1080, 1920));
+        assert_eq!(av1(3440, 1440, 1080), (2580, 1080));
+        assert_eq!(av1(1600, 900, 0), (1600, 900));
+        assert_eq!(av1(1601, 901, 1080), (1600, 900));
+        assert_eq!(av1(100, 108, 64), (64, 64));
+        for codec in [Codec::H264, Codec::H265] {
+            assert_eq!(codec_size(codec, (3840, 2160), 1530), (2720, 1530));
+        }
+    }
+
+    #[test]
     fn nal_scan() {
         let d = [0, 0, 0, 1, 0x67, 9, 0, 0, 1, 0x68, 0, 0, 0, 1, 0x65, 1];
         assert_eq!(
@@ -586,6 +617,27 @@ mod tests {
     #[test]
     fn software_h264() {
         assert_eq!(check(Codec::H264, false).as_deref(), Some("OpenH264"));
+    }
+
+    #[test]
+    fn scaled_av1_uses_the_size_of_the_selected_encoder() {
+        let frame = synthetic(1280, 720);
+        let s = QualitySettings {
+            codec: Codec::AV1,
+            max_short: 450,
+            ..Default::default()
+        };
+        for allow_hw in [false, true] {
+            let mut enc = Encoder::new(&frame, &s, 3000, allow_hw, false).unwrap();
+            let info = enc.info();
+            let size = match info.codec {
+                Codec::AV1 => (796, 448),
+                Codec::H264 => (800, 450),
+                other => panic!("unexpected codec: {other:?}"),
+            };
+            assert_eq!((info.width, info.height), size, "{}", info.name);
+            assert!(enc.encode(&frame, true).unwrap().unwrap().key);
+        }
     }
 
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
