@@ -112,14 +112,14 @@ final class TerminalSession {
     private static let inputChunk = 16 * 1024
     static let fontRange = 8...28
 
-    init(app: AppModel, code: String, pairing: String?) {
+    init(app: AppModel, code: String, pairing: String?, hostKey: String? = nil) {
         self.app = app
         self.client = app.controller
         self.code = code
         self.pairing = pairing
         saved = app.devices.get(code)
         resume = saved?.resume.isEmpty == false ? saved?.resume : nil
-        hostKey = saved?.hostKey
+        self.hostKey = hostKey ?? saved?.hostKey
         hostName = saved?.title ?? Code.format(code)
         hostOs = saved?.hostOs ?? ""
         let font = min(max(app.settings.terminalFont, Self.fontRange.lowerBound), Self.fontRange.upperBound)

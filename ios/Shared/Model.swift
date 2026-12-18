@@ -19,7 +19,7 @@ enum Codec: Int, CaseIterable, Codable, Identifiable {
 }
 
 /// 画质设置，与 `QualitySettings` 对应
-struct Quality: Equatable {
+struct Quality: Equatable, Codable {
     var fps: Int
     var kbps: Int
     var maxShort: Int
@@ -31,21 +31,27 @@ struct Quality: Equatable {
     }
 }
 
-/// 画质预设：与桌面控制台（client/src/lib/presets.ts）、Android 相同
+/// 画质预设：与桌面控制台（client/src/lib/presets.ts）对齐，参考 UU 远程清晰度档位
 enum Preset: String, CaseIterable, Identifiable {
     case saver, balanced, smooth, hd, native
 
     var id: String { rawValue }
     var fps: Int { [24, 30, 60, 60, 60][index] }
-    var kbps: Int { [1200, 4000, 8000, 16000, 30000][index] }
+    var kbps: Int { [1500, 4000, 8000, 14000, 30000][index] }
     var maxShort: Int { [720, 1080, 1080, 1440, 0][index] }
     private var index: Int { Preset.allCases.firstIndex(of: self)! }
 
-    func quality(_ codec: Codec) -> Quality { Quality(fps: fps, kbps: kbps, maxShort: maxShort, adaptive: true, codec: codec) }
+    func quality(_ codec: Codec, preserveNativeResolution: Bool = false) -> Quality {
+        Quality(fps: fps, kbps: kbps, maxShort: preserveNativeResolution ? 0 : maxShort, adaptive: true, codec: codec)
+    }
 
-    static let `default` = Preset.balanced
+    static let `default` = Preset.native
     static func of(_ id: String?) -> Preset { Preset(rawValue: id ?? "") ?? .default }
-    static func match(_ q: Quality) -> Preset? { allCases.first { $0.fps == q.fps && $0.kbps == q.kbps && $0.maxShort == q.maxShort } }
+    static func match(_ q: Quality, ignoreMaxShort: Bool = false) -> Preset? {
+        allCases.first { p in
+            p.fps == q.fps && p.kbps == q.kbps && (ignoreMaxShort || p.maxShort == q.maxShort)
+        }
+    }
 }
 
 /// 显示给用户的问题，与 Rust 的 `airhand_link::Problem` 对应（JSON 以 kind 区分）

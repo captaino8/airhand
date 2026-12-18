@@ -1,230 +1,278 @@
-// Isolated SwiftUI card rendered in ConnectView for Cloud Account login, live device list,
-// cross-subnet WoL wake, and dynamic relay sync from `account-server`.
+// UU-Remote–inspired Account login/register card and profile sheet for iOS.
+// Uses unified `AccountStore` from `AppModel`; hides technical Sidecar URL behind an optional disclosure.
 
-import CryptoKit
 import SwiftUI
 
-struct CloudDevicesCard: View {
-    let serverFallback: String
-    let onConnect: (String, String?) -> Void
-    let onSyncRelay: (String, String) -> Void
-
-    @State private var serverURL: String = ""
-    @State private var token: String = UserDefaults.standard.string(forKey: "airhand.custom.jwt") ?? ""
-    @State private var username: String = UserDefaults.standard.string(forKey: "airhand.custom.username") ?? ""
+struct AccountAuthCard: View {
+    @Bindable var app: AppModel
+    @State private var username: String = ""
     @State private var password: String = ""
     @State private var inviteCode: String = ""
     @State private var registerMode: Bool = false
-    @State private var devices: [CloudAccountDevice] = []
-    @State private var statusText: String?
-    @State private var busy: Bool = false
-
-    private var defaultAccountURL: String {
-        if let saved = UserDefaults.standard.string(forKey: "airhand.custom.accountUrl"), !saved.isEmpty {
-            return saved
-        }
-        if let baked = Bundle.main.object(forInfoDictionaryKey: "AirhandAccountUrl") as? String,
-           !baked.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return baked
-        }
-        let host = serverFallback.split(separator: ":").first.map(String.init) ?? "127.0.0.1"
-        return "http://\(host):4434"
-    }
+    @State private var showAdvanced: Bool = false
+    @State private var customServerURL: String = ""
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("云设备与账号同步")
-                    .font(.headline)
-                if !token.isEmpty, !username.isEmpty {
-                    Text("@\(username)")
-                        .font(.caption)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 2)
-                        .background(Color.accentColor.opacity(0.18), in: Capsule())
+        Card(padding: 20) {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 12) {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(Theme.softGradient)
+                            .frame(width: 44, height: 44)
+                        Image(systemName: "person.crop.circle.badge.checkmark")
+                            .font(.system(size: 20, weight: .semibold))
+                            .foregroundStyle(.white)
+                    }
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(registerMode ? "注册 Airhand 账号" : "登录账号，免协助码直连")
+                            .font(.headline)
+                            .foregroundStyle(Theme.text)
+                        Text("同账号下的电脑自动同步，点击即连")
+                            .font(.caption)
+                            .foregroundStyle(Theme.sub)
+                    }
                 }
-                Spacer()
-                if !token.isEmpty {
-                    Button("同步中继") { Task { await syncRelays() } }
-                        .font(.caption)
-                        .disabled(busy)
-                    Button("刷新") { Task { await loadDevices() } }
-                        .font(.caption)
-                        .disabled(busy)
-                    Button("退出") { Task { await signOut() } }
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                }
-            }
 
-            if let statusText {
-                Text(statusText)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            if token.isEmpty {
-                VStack(spacing: 8) {
-                    TextField("账号 Sidecar 地址", text: $serverURL)
-                        .textFieldStyle(.roundedBorder)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    TextField("邮箱或手机号", text: $username)
-                        .textFieldStyle(.roundedBorder)
-                        .keyboardType(.emailAddress)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    SecureField("密码", text: $password)
-                        .textFieldStyle(.roundedBorder)
+                VStack(spacing: 10) {
+                    styledField(
+                        icon: "person",
+                        placeholder: "手机号或邮箱",
+                        text: $username,
+                        keyboard: .emailAddress
+                    )
+                    styledSecureField(
+                        icon: "lock",
+                        placeholder: "密码",
+                        text: $password
+                    )
                     if registerMode {
-                        TextField("邀请码（可选）", text: $inviteCode)
-                            .textFieldStyle(.roundedBorder)
-                            .textInputAutocapitalization(.never)
-                    }
-                    HStack {
-                        Button(registerMode ? "注册并登录" : "登录账号") {
-                            Task { await authenticate() }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(busy || username.isEmpty || password.isEmpty)
-                        Spacer()
-                        Button(registerMode ? "去登录" : "首次注册") {
-                            registerMode.toggle()
-                        }
-                        .font(.caption)
+                        styledField(
+                            icon: "ticket",
+                            placeholder: "邀请码（如服务器已开启）",
+                            text: $inviteCode,
+                            keyboard: .asciiCapable
+                        )
                     }
                 }
-            } else if devices.isEmpty {
-                Text("当前账号下暂无设备记录，电脑端登录同账号后会自动上报。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            } else {
-                VStack(spacing: 8) {
-                    ForEach(devices) { d in
-                        HStack(spacing: 10) {
-                            Circle()
-                                .fill(d.online ? Color.green : Color.gray.opacity(0.5))
-                                .frame(width: 8, height: 8)
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 6) {
-                                    Text(d.displayName).font(.subheadline.weight(.semibold))
-                                    if d.locked {
-                                        Text("已锁屏")
-                                            .font(.caption2)
-                                            .padding(.horizontal, 6)
-                                            .padding(.vertical, 1)
-                                            .background(Color.orange.opacity(0.2), in: Capsule())
-                                    }
-                                }
-                                Text("\(d.controlCode.isEmpty ? "离线" : d.controlCode) · \(d.os.isEmpty ? d.platform : d.os)")
+
+                if let err = app.account.errorMessage, !err.isEmpty {
+                    Label(err, systemImage: "exclamationmark.circle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.bad)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                Button {
+                    Task { await submit() }
+                } label: {
+                    if app.account.busy {
+                        ProgressView().tint(.white)
+                    } else {
+                        Text(registerMode ? "注册并登录" : "立即登录")
+                    }
+                }
+                .buttonStyle(PrimaryButtonStyle(enabled: canSubmit))
+                .disabled(!canSubmit || app.account.busy)
+
+                HStack {
+                    Button(registerMode ? "已有账号？去登录" : "没有账号？首次注册") {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            registerMode.toggle()
+                            app.account.errorMessage = nil
+                        }
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .foregroundStyle(Theme.c3)
+
+                    Spacer()
+
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) { showAdvanced.toggle() }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("服务器")
+                            Image(systemName: showAdvanced ? "chevron.up" : "chevron.down")
+                                .font(.caption2)
+                        }
+                        .font(.caption)
+                        .foregroundStyle(Theme.faint)
+                    }
+                }
+
+                if showAdvanced {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("账号服务地址（默认已配置）")
+                            .font(.caption)
+                            .foregroundStyle(Theme.sub)
+                        styledField(
+                            icon: "server.rack",
+                            placeholder: AccountStore.defaultBakedURL,
+                            text: $customServerURL,
+                            keyboard: .URL
+                        )
+                    }
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+                }
+            }
+        }
+        .onAppear {
+            if username.isEmpty { username = app.account.username }
+            if customServerURL.isEmpty { customServerURL = app.account.effectiveServerURL }
+        }
+    }
+
+    private var canSubmit: Bool {
+        !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !password.isEmpty
+    }
+
+    private func submit() async {
+        let trimmedUrl = customServerURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmedUrl.isEmpty, trimmedUrl != app.account.serverURL {
+            app.account.updateServerURL(trimmedUrl)
+        }
+        let ok = await app.account.authenticate(
+            username: username,
+            password: password,
+            inviteCode: inviteCode,
+            register: registerMode
+        ) { server, fp in
+            app.syncRelayFromCloud(server: server, fingerprint: fp)
+        }
+        if ok {
+            password = ""
+            app.show("已登录 @\(app.account.username)")
+        }
+    }
+
+    private func styledField(icon: String, placeholder: String, text: Binding<String>, keyboard: UIKeyboardType) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.subheadline)
+                .foregroundStyle(Theme.faint)
+                .frame(width: 20)
+            TextField("", text: text, prompt: Text(placeholder).foregroundStyle(Theme.faint))
+                .keyboardType(keyboard)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .foregroundStyle(Theme.text)
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 46)
+        .background(Theme.cardHi, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(Theme.stroke))
+    }
+
+    private func styledSecureField(icon: String, placeholder: String, text: Binding<String>) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.subheadline)
+                .foregroundStyle(Theme.faint)
+                .frame(width: 20)
+            SecureField("", text: text, prompt: Text(placeholder).foregroundStyle(Theme.faint))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .foregroundStyle(Theme.text)
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 46)
+        .background(Theme.cardHi, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 13, style: .continuous).stroke(Theme.stroke))
+    }
+}
+
+struct AccountProfileSheet: View {
+    @Bindable var app: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirmSignOut = false
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 16) {
+                    Card(padding: 20) {
+                        HStack(spacing: 14) {
+                            ZStack {
+                                Circle().fill(Theme.gradient).frame(width: 52, height: 52)
+                                Text(String(app.account.username.prefix(1)).uppercased())
+                                    .font(.title2.weight(.bold))
+                                    .foregroundStyle(.white)
+                            }
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(app.account.username)
+                                    .font(.title3.weight(.bold))
+                                    .foregroundStyle(Theme.text)
+                                Label("同账号免协助码直连已启用", systemImage: "checkmark.shield.fill")
                                     .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(Theme.good)
                             }
                             Spacer()
-                            if d.online && d.controlCode.count == 6 {
-                                Button("连接") { onConnect(d.controlCode, d.hostKey) }
-                                    .buttonStyle(.borderedProminent)
-                                    .controlSize(.small)
-                            } else if !d.macAddrs.isEmpty {
-                                Button("唤醒") { Task { await wake(d) } }
-                                    .buttonStyle(.bordered)
-                                    .controlSize(.small)
-                            }
                         }
-                        .padding(10)
-                        .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 10))
+                    }
+
+                    Card(padding: 16) {
+                        VStack(spacing: 14) {
+                            infoRow("云端设备", value: "\(app.account.devices.count) 台（\(app.account.devices.filter(\.online).count) 台在线）")
+                            Divider().overlay(Theme.stroke)
+                            infoRow("当前中继", value: app.settings.server.isEmpty ? "未配置" : app.settings.server)
+                            Divider().overlay(Theme.stroke)
+                            infoRow("账号服务", value: app.account.effectiveServerURL)
+                        }
+                    }
+
+                    VStack(spacing: 10) {
+                        Button {
+                            Task {
+                                await app.account.syncRelays { s, fp in app.syncRelayFromCloud(server: s, fingerprint: fp) }
+                                await app.account.refreshDevices()
+                                app.show("已同步云端设备与中继配置")
+                            }
+                        } label: {
+                            Label("立即同步设备与中继", systemImage: "arrow.triangle.2.circlepath")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(SecondaryButtonStyle(tint: Theme.c3))
+                        .disabled(app.account.busy)
+
+                        Button {
+                            confirmSignOut = true
+                        } label: {
+                            Label("退出登录", systemImage: "rectangle.portrait.and.arrow.right")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(SecondaryButtonStyle(tint: Theme.bad))
                     }
                 }
+                .padding(20)
+            }
+            .background(Theme.bg.ignoresSafeArea())
+            .navigationTitle("账号信息")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { dismiss() }
+                }
+            }
+            .confirmationDialog("确定退出当前账号？", isPresented: $confirmSignOut, titleVisibility: .visible) {
+                Button("退出登录", role: .destructive) {
+                    Task {
+                        await app.account.signOut()
+                        dismiss()
+                        app.show("已退出登录")
+                    }
+                }
+            } message: {
+                Text("退出后将清除本机的云端设备同步与同账号免密信任，可随时重新登录。")
             }
         }
-        .padding(16)
-        .background(Color.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 16))
-        .onAppear {
-            if serverURL.isEmpty { serverURL = defaultAccountURL }
-            if !token.isEmpty { Task { await loadDevices() } }
-        }
+        .preferredColorScheme(.dark)
     }
 
-    private func makeClient() -> AccountSidecarClient {
-        AccountSidecarClient(serverURL: serverURL.isEmpty ? defaultAccountURL : serverURL, token: token.isEmpty ? nil : token)
-    }
-
-    private func ensureControllerPublicKeyHex() -> String? {
-        if let pub = AccountSidecarClient.deriveX25519PublicKeyHex(fromPrivateHex: IdentityStore.load()) {
-            return pub
-        }
-        let priv = Curve25519.KeyAgreement.PrivateKey()
-        let privHex = priv.rawRepresentation.map { String(format: "%02x", $0) }.joined()
-        IdentityStore.save(privHex)
-        return AccountSidecarClient.deriveX25519PublicKeyHex(fromPrivateHex: IdentityStore.load() ?? privHex)
-    }
-
-    private func authenticate() async {
-        busy = true
-        statusText = nil
-        defer { busy = false }
-        let client = makeClient()
-        let ck = ensureControllerPublicKeyHex()
-        do {
-            let reply = registerMode
-                ? try await client.register(username: username, password: password, inviteCode: inviteCode, deviceLabel: UIDevice.current.name, controllerKey: ck)
-                : try await client.login(username: username, password: password, deviceLabel: UIDevice.current.name, controllerKey: ck)
-            token = reply.token
-            username = reply.user.username
-            password = ""
-            UserDefaults.standard.set(token, forKey: "airhand.custom.jwt")
-            UserDefaults.standard.set(username, forKey: "airhand.custom.username")
-            UserDefaults.standard.set(serverURL, forKey: "airhand.custom.accountUrl")
-            statusText = "已登录 @\(username)（同账号免协助码直连已启用）"
-            await syncRelays()
-            await loadDevices()
-        } catch {
-            statusText = error.localizedDescription
-        }
-    }
-
-    private func signOut() async {
-        await makeClient().logout()
-        token = ""
-        devices = []
-        UserDefaults.standard.removeObject(forKey: "airhand.custom.jwt")
-        statusText = "已退出账号"
-    }
-
-    private func loadDevices() async {
-        busy = true
-        defer { busy = false }
-        let client = makeClient()
-        if let ck = ensureControllerPublicKeyHex() {
-            try? await client.registerControllerKey(ck, deviceLabel: UIDevice.current.name)
-        }
-        do {
-            devices = try await client.listDevices()
-        } catch {
-            statusText = error.localizedDescription
-        }
-    }
-
-    private func syncRelays() async {
-        do {
-            let list = try await makeClient().fetchRelays()
-            if let primary = list.first(where: { $0.isPrimary }) ?? list.first {
-                onSyncRelay(primary.server, primary.fingerprint)
-                statusText = "已同步云端中继：\(primary.server)"
-            }
-        } catch {
-            // Keep initial baked-in relay if sidecar has no relays configured.
-        }
-    }
-
-    private func wake(_ d: CloudAccountDevice) async {
-        busy = true
-        defer { busy = false }
-        do {
-            try await makeClient().wakeDevice(deviceId: d.id, mac: d.macAddrs.first)
-            statusText = "已发送跨网段 WoL 唤醒指令给 \(d.displayName)"
-        } catch {
-            statusText = "唤醒失败：\(error.localizedDescription)"
+    private func infoRow(_ title: String, value: String) -> some View {
+        HStack {
+            Text(title).font(.subheadline).foregroundStyle(Theme.sub)
+            Spacer()
+            Text(value).font(.subheadline.weight(.medium)).foregroundStyle(Theme.text).lineLimit(1)
         }
     }
 }

@@ -8,9 +8,14 @@
 import { readFileSync, writeFileSync } from "node:fs";
 
 const version = process.argv[2] ?? "";
+const buildNumber = (process.argv[3] ?? process.env.AIRHAND_BUILD_NUMBER ?? "").trim();
 const m = /^(\d+)\.(\d+)\.(\d+)(?:-rc\.\d+)?$/.exec(version);
 if (!m) {
   console.error(`expected X.Y.Z or X.Y.Z-rc.N (e.g. 0.4.0, 0.4.0-rc.1), got "${version}"`);
+  process.exit(1);
+}
+if (buildNumber && !/^\d+$/.test(buildNumber)) {
+  console.error(`expected numeric buildNumber, got "${buildNumber}"`);
   process.exit(1);
 }
 const base = `${m[1]}.${m[2]}.${m[3]}`;
@@ -29,6 +34,9 @@ const targets = [
   ["ios/native/Cargo.toml", /^(version\s*=\s*")([^"]*)(")/m, version],
   ["ios/project.yml", /^(\s*MARKETING_VERSION:\s*")([^"]*)(")/m, base],
   ["ios/project.yml", /^(\s*AIRHAND_VERSION:\s*")([^"]*)(")/m, version],
+  ...(buildNumber
+    ? [["ios/project.yml", /^(\s*CURRENT_PROJECT_VERSION:\s*")([^"]*)(")/m, buildNumber]]
+    : []),
   // 网页控制台（菜单里显示的版本 = web/src/console.rs 的 CARGO_PKG_VERSION）。它的 Docker 镜像用 --locked 构建，
   // Cargo.lock 里记着它自己的版本，要一起改，否则 cargo 要更新 Cargo.lock、构建失败
   ["web/Cargo.toml", /^(version\s*=\s*")([^"]*)(")/m, version],

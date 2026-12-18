@@ -4,6 +4,7 @@ import UIKit
 struct SessionMenuActions {
     var closeMenu: () -> Void
     var keyboard: () -> Void
+    var unlock: (() -> Void)? = nil
     var fit: () -> Void
     var rotate: (() -> Void)?
     var files: () -> Void
@@ -131,6 +132,9 @@ struct SessionMenu: View {
             if !session.viewOnly {
                 tile("keyboard", L.t("menu_keyboard")) { actions.keyboard() }
             }
+            if let unlock = actions.unlock {
+                tile("lock.open.fill", "锁屏解锁", tint: Theme.warn) { unlock() }
+            }
             tile(session.audioOn ? "speaker.wave.2.fill" : "speaker.slash", L.t("menu_sound"), on: session.audioOn) {
                 session.setAudio(!session.audioOn)
             }
@@ -190,7 +194,7 @@ struct SessionMenu: View {
                 Divider().overlay(Theme.stroke).padding(.leading, 50)
             }
             NavigationLink { QualityPage(app: app, session: session) } label: {
-                row("sparkles.tv", L.t("menu_quality"), value: Preset.match(session.quality).map { L.t("preset_\($0.rawValue)") })
+                row("sparkles.tv", session.virtualDisplay != nil ? "画质与分辨率" : L.t("menu_quality"), value: qualitySummary)
             }
             if !session.viewOnly {
                 Divider().overlay(Theme.stroke).padding(.leading, 50)
@@ -200,12 +204,6 @@ struct SessionMenu: View {
                 Divider().overlay(Theme.stroke).padding(.leading, 50)
                 NavigationLink { DisplaysPage(session: session) } label: {
                     row("display.2", L.t("menu_displays"))
-                }
-            }
-            if session.virtualDisplay != nil, !session.viewOnly {
-                Divider().overlay(Theme.stroke).padding(.leading, 50)
-                NavigationLink { VirtualDisplayPage(session: session) } label: {
-                    row("display", L.t("virtual_title"))
                 }
             }
             if session.hostMute != nil, !session.viewOnly {
@@ -242,6 +240,16 @@ struct SessionMenu: View {
         }
         .background(Theme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Theme.stroke))
+    }
+
+    private var qualitySummary: String {
+        let ignoreMax = session.virtualDisplay != nil
+        let presetLabel = Preset.match(session.quality, ignoreMaxShort: ignoreMax).map { L.t("preset_\($0.rawValue)") }
+            ?? "\(session.quality.fps)fps · \(max(1, session.quality.kbps / 1000))M"
+        if let vd = session.virtualDisplay, vd.width > 0, vd.height > 0 {
+            return "\(presetLabel) · \(vd.width)×\(vd.height)"
+        }
+        return presetLabel
     }
 
     private func row(_ icon: String, _ title: String, value: String? = nil) -> some View {
@@ -402,73 +410,334 @@ struct ShortcutsPage: View {
     }
 }
 
-// ───────────────────────────── 画质 ─────────────────────────────
+// ───────────────────────────── 画质与分辨率（统一 UU 远程风格） ─────────────────────────────
+
+private struct CuratedResolution: Identifiable {
+    let id: String
+    let title: String
+    let subtitle: String
+    let width: Int
+    let height: Int
+    let follow: Bool
+
+    static let presets: [CuratedResolution] = [
+        .init(id: "follow", title: "跟随本机屏幕", subtitle: "自动适配手机比例", width: 0, height: 0, follow: true),
+        .init(id: "default", title: "被控端默认", subtitle: "保持主机原分辨率", width: 0, height: 0, follow: false),
+        .init(id: "1080p", title: "1920 × 1080", subtitle: "1080p 通用", width: 1920, height: 1080, follow: false),
+        .init(id: "2k", title: "2560 × 1440", subtitle: "2K 高清", width: 2560, height: 1440, follow: false),
+        .init(id: "retina1610", title: "2560 × 1600", subtitle: "Retina 16:10", width: 2560, height: 1600, follow: false),
+        .init(id: "mbp", title: "2880 × 1800", subtitle: "MacBook Pro", width: 2880, height: 1800, follow: false),
+        .init(id: "4k", title: "3840 × 2160", subtitle: "4K 超清", width: 3840, height: 2160, follow: false),
+    ]
+}
 
 struct QualityPage: View {
     let app: AppModel
     let session: RemoteSession
+    @State private var screen = ExtensionResolution.localScreen()
+    @State private var winScale: Int = 0
+
+    private let fpsOptions = [30, 60, 90, 120, 144]
+    private let quickBitrates = [8000, 14000, 30000, 50000]
+    private var hasHostResolution: Bool { session.virtualDisplay != nil && session.extensionSize == nil && !session.viewOnly }
 
     var body: some View {
-        List {
-            Section {
-                ForEach(Preset.allCases) { p in
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                if let vd = session.virtualDisplay, session.extensionSize == nil, !session.viewOnly {
+                    resolutionSection(vd)
+                }
+                clarityPresetsSection
+                fpsAndBitrateSection
+                codecAndAudioSection
+            }
+            .padding(18)
+        }
+        .background(Theme.bg.ignoresSafeArea())
+        .navigationTitle(hasHostResolution ? "画质与分辨率" : L.t("menu_quality"))
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
+        .onAppear {
+            if let vd = session.virtualDisplay { winScale = vd.scale }
+        }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { _ in screen = .localScreen() }
+    }
+
+    private func resolutionSection(_ vd: VirtualDisplayStatus) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                SectionTitle(text: "远端桌面分辨率")
+                Spacer()
+                if vd.state == "applying" {
+                    HStack(spacing: 6) {
+                        ProgressView().controlSize(.mini).tint(Theme.c3)
+                        Text("正在切换…").font(.caption).foregroundStyle(Theme.c3)
+                    }
+                } else if vd.width > 0, vd.height > 0 {
+                    Text("\(vd.width) × \(vd.height)" + (vd.actualScale > 0 ? " · \(vd.actualScale)%" : ""))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(vd.state == "failed" ? Theme.bad : Theme.good)
+                }
+            }
+
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+                ForEach(CuratedResolution.presets) { item in
+                    let active = isResolutionActive(item, vd: vd)
                     Button {
-                        session.setQuality(p.quality(session.quality.codec))
+                        applyResolution(item, vd: vd)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(item.title)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(active ? .white : Theme.text)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                            Text(item.subtitle)
+                                .font(.caption2)
+                                .foregroundStyle(active ? .white.opacity(0.85) : Theme.sub)
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(active ? AnyShapeStyle(Theme.gradient) : AnyShapeStyle(Theme.card),
+                                    in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .stroke(active ? Color.clear : Theme.stroke))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!vd.editable)
+                    .opacity(vd.editable ? 1 : 0.55)
+                }
+            }
+
+            if session.os == .windows {
+                Card(padding: 12) {
+                    HStack {
+                        Text(L.t("virtual_scale")).font(.subheadline).foregroundStyle(Theme.text)
+                        Spacer()
+                        Picker(L.t("virtual_scale"), selection: $winScale) {
+                            Text(L.t("virtual_primary")).tag(0)
+                            Text(L.t("virtual_recommended")).tag(1)
+                            ForEach([100, 125, 150, 175, 200], id: \.self) { n in Text("\(n)%").tag(n) }
+                        }
+                        .pickerStyle(.menu)
+                        .onChange(of: winScale) { _, newVal in
+                            if vd.editable {
+                                session.configureVirtualDisplay(vd.size, scale: newVal)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if vd.state == "failed" {
+                Text(L.t("virtual_failed")).font(.caption).foregroundStyle(Theme.bad)
+            } else if vd.state == "shared" {
+                Text(L.t("virtual_shared")).font(.caption).foregroundStyle(Theme.warn)
+            }
+        }
+    }
+
+    private func isResolutionActive(_ item: CuratedResolution, vd: VirtualDisplayStatus) -> Bool {
+        if item.follow { return vd.size.follow }
+        if item.width == 0 && item.height == 0 { return !vd.size.follow && !vd.size.valid }
+        return !vd.size.follow && vd.size.width == item.width && vd.size.height == item.height
+    }
+
+    private func applyResolution(_ item: CuratedResolution, vd: VirtualDisplayStatus) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        let target: ExtensionResolution
+        if item.follow {
+            target = screen.selecting(.follow, screen: screen)
+        } else if item.width == 0 {
+            target = ExtensionResolution(width: 0, height: 0)
+        } else {
+            target = ExtensionResolution(width: item.width, height: item.height)
+        }
+        // 切换远端分辨率时保持推流不降采样（maxShort = 0），让新分辨率真清晰生效
+        if session.quality.maxShort != 0 {
+            var q = session.quality
+            q.maxShort = 0
+            session.setQuality(q)
+        }
+        session.configureVirtualDisplay(target, scale: session.os == .windows ? winScale : 0)
+    }
+
+    private var clarityPresetsSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionTitle(text: "清晰度档位（自动记住本设备偏好）")
+            VStack(spacing: 8) {
+                ForEach(Preset.allCases) { p in
+                    let active = Preset.match(session.quality, ignoreMaxShort: hasHostResolution) == p
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        session.setQuality(p.quality(session.quality.codec, preserveNativeResolution: hasHostResolution))
                         app.settings.preset = p.rawValue
                     } label: {
                         HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(L.t("preset_\(p.rawValue)")).foregroundStyle(Theme.text)
-                                Text(L.t("preset_\(p.rawValue)_desc")).font(.caption).foregroundStyle(Theme.sub)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(L.t("preset_\(p.rawValue)"))
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(active ? .white : Theme.text)
+                                Text(L.t("preset_\(p.rawValue)_desc"))
+                                    .font(.caption)
+                                    .foregroundStyle(active ? .white.opacity(0.85) : Theme.sub)
                             }
                             Spacer()
-                            if Preset.match(session.quality) == p { Image(systemName: "checkmark").foregroundStyle(Theme.c3) }
+                            if active {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.title3)
+                                    .foregroundStyle(.white)
+                            }
                         }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 12)
+                        .background(active ? AnyShapeStyle(Theme.gradient) : AnyShapeStyle(Theme.card),
+                                    in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous)
+                            .stroke(active ? Color.clear : Theme.stroke))
                     }
-                }
-            }
-            Section(L.t("codec")) {
-                let usable = session.usableCodecs
-                let auto = app.settings.codec.isEmpty || !usable.contains(where: { $0.wire == app.settings.codec })
-                Button {
-                    session.setCodec(nil)
-                } label: {
-                    HStack {
-                        Text(L.t("codec_auto_value", usable.first?.short ?? "H.264")).foregroundStyle(Theme.text)
-                        Spacer()
-                        if auto { Image(systemName: "checkmark").foregroundStyle(Theme.c3) }
-                    }
-                }
-                ForEach(usable) { c in
-                    Button {
-                        session.setCodec(c)
-                    } label: {
-                        HStack {
-                            Text(c.label).foregroundStyle(Theme.text)
-                            Spacer()
-                            if !auto && session.quality.codec == c { Image(systemName: "checkmark").foregroundStyle(Theme.c3) }
-                        }
-                    }
-                }
-                if let e = session.encoder {
-                    Text(L.t("encoder_info", e.codec.label, e.width, e.height, e.name, e.hardware ? L.t("hardware") : L.t("software")))
-                        .font(.caption).foregroundStyle(Theme.sub)
-                }
-            }
-            Section {
-                Toggle(isOn: Binding(get: { session.avSyncOn }, set: { session.setAvSync($0) })) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(L.t("av_sync"))
-                        Text(L.t("av_sync_desc")).font(.caption).foregroundStyle(Theme.sub)
-                    }
+                    .buttonStyle(.plain)
                 }
             }
         }
-        .scrollContentBackground(.hidden)
-        .background(Theme.bg)
-        .navigationTitle(L.t("menu_quality"))
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.visible, for: .navigationBar)
+    }
+
+    private var fpsAndBitrateSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionTitle(text: "帧率与码率上限")
+            Card(padding: 16) {
+                VStack(alignment: .leading, spacing: 16) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("帧率").font(.caption).foregroundStyle(Theme.sub)
+                        HStack(spacing: 8) {
+                            ForEach(fpsOptions, id: \.self) { fps in
+                                let active = session.quality.fps == fps
+                                Button {
+                                    var q = session.quality
+                                    q.fps = fps
+                                    session.setQuality(q)
+                                } label: {
+                                    Text("\(fps)")
+                                        .font(.caption.weight(.semibold)).monospacedDigit()
+                                        .foregroundStyle(active ? .white : Theme.text)
+                                        .frame(maxWidth: .infinity, minHeight: 34)
+                                        .background(active ? AnyShapeStyle(Theme.gradient) : AnyShapeStyle(Theme.cardHi),
+                                                    in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Text("码率上限").font(.caption).foregroundStyle(Theme.sub)
+                            Spacer()
+                            Text(session.quality.kbps >= 1000 ? "\(session.quality.kbps / 1000) Mbps" : "\(session.quality.kbps) kbps")
+                                .font(.subheadline.weight(.semibold)).monospacedDigit()
+                                .foregroundStyle(Theme.c3)
+                        }
+                        Slider(
+                            value: Binding(
+                                get: { Double(max(1000, min(100_000, session.quality.kbps))) / 1000.0 },
+                                set: { mbps in
+                                    var q = session.quality
+                                    q.kbps = Int(mbps.rounded()) * 1000
+                                    session.setQuality(q)
+                                }
+                            ),
+                            in: 1...100,
+                            step: 1
+                        )
+                        .tint(Theme.c2)
+
+                        HStack(spacing: 8) {
+                            ForEach(quickBitrates, id: \.self) { kbps in
+                                let active = session.quality.kbps == kbps
+                                Button {
+                                    var q = session.quality
+                                    q.kbps = kbps
+                                    session.setQuality(q)
+                                } label: {
+                                    Text("\(kbps / 1000)M")
+                                        .font(.caption.weight(.semibold)).monospacedDigit()
+                                        .foregroundStyle(active ? .white : Theme.sub)
+                                        .frame(maxWidth: .infinity, minHeight: 30)
+                                        .background(active ? AnyShapeStyle(Theme.c2) : AnyShapeStyle(Theme.cardHi),
+                                                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+
+                    Divider().overlay(Theme.stroke)
+
+                    Toggle(isOn: Binding(
+                        get: { session.quality.adaptive },
+                        set: { on in
+                            var q = session.quality
+                            q.adaptive = on
+                            session.setQuality(q)
+                        }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("自适应码率").font(.subheadline).foregroundStyle(Theme.text)
+                            Text("弱网自动降码率保流畅，画面静止自动省流").font(.caption).foregroundStyle(Theme.sub)
+                        }
+                    }
+                    .tint(Theme.c2)
+                }
+            }
+        }
+    }
+
+    private var codecAndAudioSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            SectionTitle(text: L.t("codec"))
+            Card(padding: 14) {
+                VStack(alignment: .leading, spacing: 10) {
+                    let usable = session.usableCodecs
+                    let auto = app.settings.codec.isEmpty || !usable.contains(where: { $0.wire == app.settings.codec })
+                    codecRow(title: L.t("codec_auto_value", usable.first?.short ?? "H.264"), selected: auto) {
+                        session.setCodec(nil)
+                    }
+                    ForEach(usable) { c in
+                        Divider().overlay(Theme.stroke)
+                        codecRow(title: c.label, selected: !auto && session.quality.codec == c) {
+                            session.setCodec(c)
+                        }
+                    }
+                    if let e = session.encoder {
+                        Divider().overlay(Theme.stroke)
+                        Text(L.t("encoder_info", e.codec.label, e.width, e.height, e.name, e.hardware ? L.t("hardware") : L.t("software")))
+                            .font(.caption).foregroundStyle(Theme.sub)
+                    }
+                    Divider().overlay(Theme.stroke)
+                    Toggle(isOn: Binding(get: { session.avSyncOn }, set: { session.setAvSync($0) })) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L.t("av_sync")).font(.subheadline).foregroundStyle(Theme.text)
+                            Text(L.t("av_sync_desc")).font(.caption).foregroundStyle(Theme.sub)
+                        }
+                    }
+                    .tint(Theme.c2)
+                }
+            }
+        }
+    }
+
+    private func codecRow(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Text(title).font(.subheadline).foregroundStyle(Theme.text)
+                Spacer()
+                if selected { Image(systemName: "checkmark").foregroundStyle(Theme.c3) }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -544,88 +813,6 @@ struct DisplaysPage: View {
         .toolbar(.visible, for: .navigationBar)
     }
 
-}
-
-private struct VirtualDisplayPage: View {
-    let session: RemoteSession
-    @State private var mode = 0
-    @State private var width = ""
-    @State private var height = ""
-    @State private var scale = 0
-    @State private var invalid = false
-    @State private var screen = ExtensionResolution.localScreen()
-
-    var body: some View {
-        Form {
-            if let display = session.virtualDisplay {
-                if display.width > 0 {
-                    Text("\(display.width) × \(display.height)" + (display.actualScale > 0 ? " · \(display.actualScale)%" : ""))
-                }
-                Text(L.t("virtual_\(display.state)")).font(.footnote).foregroundStyle(Theme.sub)
-                if session.extensionSize == nil {
-                    Section(L.t("virtual_resolution")) {
-                        Picker(L.t("virtual_resolution"), selection: $mode) {
-                            Text(L.t("virtual_primary")).tag(0)
-                            Text(L.t("virtual_follow") + " · \(screen.width) × \(screen.height)").tag(1)
-                            Text(L.t("extension_custom")).tag(2)
-                        }
-                        if mode == 2 {
-                            Menu(L.t("extension_presets")) {
-                                ForEach(screen.presets, id: \.self) { size in
-                                    Button("\(size.width) × \(size.height)") { setCustom(size) }
-                                }
-                            }
-                            HStack {
-                                TextField(L.t("extension_width"), text: $width)
-                                Text("×")
-                                TextField(L.t("extension_height"), text: $height)
-                            }
-                            .keyboardType(.numberPad)
-                        }
-                        if invalid { Text(L.t("extension_invalid")).font(.footnote).foregroundStyle(Theme.bad) }
-                    }
-                }
-                Picker(L.t("virtual_scale"), selection: $scale) {
-                    Text(L.t("virtual_primary")).tag(0)
-                    Text(L.t("virtual_recommended")).tag(1)
-                    ForEach([100, 125, 150, 175, 200], id: \.self) { n in Text("\(n)%").tag(n) }
-                }
-                Button(L.t("virtual_apply")) { apply() }.disabled(!display.editable)
-            } else {
-                Text(L.t("session_reconnecting"))
-            }
-        }
-        .onAppear {
-            guard let d = session.virtualDisplay else { return }
-            setCustom(d.size.valid ? d.size : screen)
-            mode = d.size.follow ? 1 : d.size.valid ? 2 : 0
-            scale = d.scale
-        }
-        .onGeometryChange(for: CGSize.self) { $0.size } action: { _ in screen = .localScreen() }
-        .scrollDismissesKeyboard(.interactively)
-        .scrollContentBackground(.hidden)
-        .background(Theme.bg)
-        .navigationTitle(L.t("virtual_title"))
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.visible, for: .navigationBar)
-    }
-
-    private func setCustom(_ size: ExtensionResolution) {
-        width = String(size.width)
-        height = String(size.height)
-        invalid = false
-    }
-
-    private func apply() {
-        let size: ExtensionResolution
-        switch mode {
-        case 0: size = ExtensionResolution(width: 0, height: 0)
-        case 1: size = screen.selecting(.follow, screen: screen)
-        default: size = ExtensionResolution(width: Int(width) ?? 0, height: Int(height) ?? 0)
-        }
-        invalid = mode != 0 && !size.valid
-        if !invalid { session.configureVirtualDisplay(size, scale: scale) }
-    }
 }
 
 // ───────────────────────────── 防窥模式 ─────────────────────────────

@@ -23,9 +23,16 @@ struct ExtensionOrientationPicker: View {
     }
 }
 
-/// 首页（远程）：输入 6 位控制码，或者从“我的设备”里点一下就连
+/// 首页（UU 远程移动端风格）：账号与我的设备优先，同账号免协助码一键直连；远程协助码收进顶部切换页。
 struct ConnectView: View {
+    enum HomeSection: String, CaseIterable {
+        case devices = "我的设备"
+        case assist = "远程协助"
+    }
+
     @Bindable var app: AppModel
+    @State private var section: HomeSection = .devices
+    @State private var showingProfile = false
     @State private var digits = ""
     @FocusState private var focused: Bool
     @State private var renaming: SavedDevice?
@@ -43,7 +50,7 @@ struct ConnectView: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 20) {
+                VStack(alignment: .leading, spacing: 18) {
                     header
                     if app.settings.server.trimmingCharacters(in: .whitespaces).isEmpty {
                         setupCard
@@ -54,31 +61,37 @@ struct ConnectView: View {
                     ForEach(app.terminals, id: \.code) { t in
                         if Self.showsCard(t), !app.showingTerminal { terminalCard(t) }
                     }
-                    codeCard
-                    CloudDevicesCard(
-                        serverFallback: app.settings.server,
-                        onConnect: { code, hostKey in
-                            app.connect(code: code, hostKey: hostKey)
-                        },
-                        onSyncRelay: { server, fp in
-                            if app.settings.server != server || (!fp.isEmpty && app.settings.fingerprint != fp) {
-                                app.settings.server = server
-                                if !fp.isEmpty { app.settings.fingerprint = fp }
-                            }
-                        }
-                    )
-                    devices
+                    sectionPicker
+                    if section == .devices {
+                        devicesHomeContent
+                    } else {
+                        assistHomeContent
+                    }
                 }
-                .padding(.horizontal, 20)
+                .padding(.horizontal, 18)
                 .padding(.bottom, 32)
                 .frame(maxWidth: 640)
                 .frame(maxWidth: .infinity)
+            }
+            .refreshable {
+                if app.account.isSignedIn {
+                    await app.account.refreshDevices()
+                }
             }
             .scrollDismissesKeyboard(.interactively)
             .background(background)
             .toolbar(.hidden, for: .navigationBar)
         }
+        .onAppear {
+            if app.account.isSignedIn {
+                Task { await app.account.refreshDevices(silent: true) }
+            }
+        }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { _ in measuredScreen = screenResolution }
+        .sheet(isPresented: $showingProfile) {
+            AccountProfileSheet(app: app)
+                .presentationDetents([.medium, .large])
+        }
         .alert(L.t("rename"), isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField(L.t("device_name_placeholder"), text: $newName)
             Button(L.t("save")) {
@@ -102,7 +115,6 @@ struct ConnectView: View {
         }
     }
 
-    /// 终端还开着（连着或者在重连）：首页上显示它的卡片，点一下回去
     private static func showsCard(_ t: TerminalSession) -> Bool {
         switch t.phase {
         case .live, .reconnecting, .ended: return true
@@ -114,23 +126,252 @@ struct ConnectView: View {
     private var background: some View {
         ZStack(alignment: .top) {
             Theme.bg.ignoresSafeArea()
-            RadialGradient(colors: [Theme.c1.opacity(0.35), .clear], center: .topLeading, startRadius: 0, endRadius: 420)
+            RadialGradient(colors: [Theme.c1.opacity(0.32), .clear], center: .topLeading, startRadius: 0, endRadius: 420)
                 .ignoresSafeArea()
-            RadialGradient(colors: [Theme.c3.opacity(0.16), .clear], center: .topTrailing, startRadius: 0, endRadius: 360)
+            RadialGradient(colors: [Theme.c3.opacity(0.14), .clear], center: .topTrailing, startRadius: 0, endRadius: 340)
                 .ignoresSafeArea()
         }
     }
 
+    // ── 顶部栏：品牌 + 账号入口 + 中继状态 ──
+
     private var header: some View {
-        HStack(alignment: .center) {
-            HStack(spacing: 10) {
-                Image("Logo").resizable().frame(width: 34, height: 34).clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                Text("Airhand").font(.system(size: 28, weight: .bold, design: .rounded)).foregroundStyle(Theme.text)
+        HStack(alignment: .center, spacing: 8) {
+            HStack(spacing: 8) {
+                Image("Logo").resizable().frame(width: 30, height: 30)
+                    .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                Text("Airhand")
+                    .font(.system(size: 22, weight: .bold, design: .rounded))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
-            Spacer()
-            ServerPill(app: app)
+            Spacer(minLength: 4)
+            if app.account.isSignedIn {
+                Button { showingProfile = true } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "person.crop.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(Theme.c3)
+                        Text(maskedAccountLabel(app.account.username))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Theme.text)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Theme.card, in: Capsule())
+                    .overlay(Capsule().stroke(Theme.c3.opacity(0.35)))
+                }
+                .buttonStyle(.plain)
+            }
+            ServerPill(app: app, compact: true)
+                .fixedSize(horizontal: true, vertical: false)
         }
-        .padding(.top, 12)
+        .padding(.top, 10)
+    }
+
+    private func maskedAccountLabel(_ raw: String) -> String {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.count == 11, trimmed.allSatisfy(\.isNumber) {
+            return "\(trimmed.prefix(3))****\(trimmed.suffix(4))"
+        }
+        if trimmed.count > 12 {
+            return String(trimmed.prefix(10)) + "…"
+        }
+        return trimmed
+    }
+
+    private var sectionPicker: some View {
+        HStack(spacing: 6) {
+            ForEach(HomeSection.allCases, id: \.self) { tab in
+                let active = section == tab
+                Button {
+                    withAnimation(.spring(duration: 0.25)) { section = tab }
+                    if tab == .devices { focused = false }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: tab == .devices ? "desktopcomputer" : "number.square")
+                            .font(.subheadline.weight(.semibold))
+                        Text(tab.rawValue)
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    .foregroundStyle(active ? .white : Theme.sub)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 40)
+                    .background {
+                        if active {
+                            RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Theme.gradient)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(4)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).stroke(Theme.stroke))
+    }
+
+    // ── 我的设备（默认首页） ──
+
+    @ViewBuilder
+    private var devicesHomeContent: some View {
+        if let e = app.connectError, section == .devices {
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.bad)
+                Text(e).font(.footnote).foregroundStyle(Theme.text)
+                Spacer()
+                Button { app.connectError = nil } label: {
+                    Image(systemName: "xmark").font(.caption).foregroundStyle(Theme.sub)
+                }
+            }
+            .padding(12)
+            .background(Theme.bad.opacity(0.14), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Theme.bad.opacity(0.35)))
+        }
+
+        if !app.account.isSignedIn {
+            AccountAuthCard(app: app)
+        } else {
+            cloudDevicesSection
+        }
+
+        let extraLocal = deduplicatedLocalDevices
+        if !extraLocal.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                SectionTitle(text: app.account.isSignedIn ? "其他最近连接" : L.t("my_devices"))
+                ForEach(extraLocal) { d in
+                    DeviceRow(app: app, device: d, openDevice: { openDevice($0) }, openTerminal: { openTerminal($0) })
+                        .contextMenu {
+                            Button { openTerminal(d.code) } label: { Label(L.t("terminal_open"), systemImage: "terminal") }
+                            Button { newName = d.title; renaming = d } label: { Label(L.t("rename"), systemImage: "pencil") }
+                            Button {
+                                UIPasteboard.general.string = Code.format(d.code)
+                                app.show(L.t("copied"))
+                            } label: { Label(L.t("copy_code"), systemImage: "doc.on.doc") }
+                            Button(role: .destructive) { deleting = d } label: { Label(L.t("delete"), systemImage: "trash") }
+                        }
+                }
+            }
+        }
+    }
+
+    private var cloudDevicesSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                HStack(spacing: 8) {
+                    SectionTitle(text: "账号下设备（\(app.account.devices.count)）")
+                    Text("同账号免密")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Theme.c3)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(Theme.c3.opacity(0.14), in: Capsule())
+                }
+                Spacer()
+                Button {
+                    Task { await app.account.refreshDevices() }
+                } label: {
+                    HStack(spacing: 4) {
+                        if app.account.busy {
+                            ProgressView().controlSize(.mini).tint(Theme.c3)
+                        } else {
+                            Image(systemName: "arrow.clockwise").font(.caption.weight(.semibold))
+                        }
+                        Text("刷新").font(.caption.weight(.semibold))
+                    }
+                    .foregroundStyle(Theme.c3)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Theme.card, in: Capsule())
+                    .overlay(Capsule().stroke(Theme.stroke))
+                }
+                .disabled(app.account.busy)
+            }
+
+            if let err = app.account.errorMessage, !err.isEmpty {
+                Label(err, systemImage: "exclamationmark.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(Theme.warn)
+            }
+
+            if app.account.devices.isEmpty {
+                Card(padding: 20) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("暂无在线设备", systemImage: "laptopcomputer")
+                            .font(.headline)
+                            .foregroundStyle(Theme.text)
+                        Text("在你的 Mac 或 Windows 电脑上打开 Airhand 并登录同一账号，设备会自动出现在这里，点一下即可免协助码直连。")
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.sub)
+                    }
+                }
+            } else {
+                VStack(spacing: 12) {
+                    ForEach(app.account.devices) { device in
+                        CloudDeviceCardRow(
+                            app: app,
+                            device: device,
+                            onConnect: { viewOnly in
+                                app.connect(code: device.controlCode, viewOnly: viewOnly,
+                                            hostKey: device.hostKey, sameAccount: true)
+                            },
+                            onTerminal: {
+                                app.openTerminal(code: device.controlCode, hostKey: device.hostKey)
+                            },
+                            onWake: {
+                                Task {
+                                    let msg = await app.account.wake(device)
+                                    app.show(msg)
+                                }
+                            },
+                            onKick: {
+                                Task {
+                                    let msg = await app.account.kick(device)
+                                    app.show(msg)
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private var deduplicatedLocalDevices: [SavedDevice] {
+        guard app.account.isSignedIn else { return app.devices.list }
+        let cloudCodes = Set(app.account.devices.map(\.controlCode))
+        let cloudKeys = Set(app.account.devices.map { $0.hostKey.lowercased() })
+        return app.devices.list.filter { local in
+            if cloudCodes.contains(local.code) { return false }
+            if let hk = local.hostKey?.lowercased(), !hk.isEmpty, cloudKeys.contains(hk) { return false }
+            return true
+        }
+    }
+
+    // ── 远程协助（控制码连接） ──
+
+    private var assistHomeContent: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            codeCard
+            Card(padding: 16) {
+                HStack(spacing: 12) {
+                    Image(systemName: "shield.lefthalf.filled")
+                        .font(.title3)
+                        .foregroundStyle(Theme.c3)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("协助他人设备")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(Theme.text)
+                        Text("连接非本账号设备时，输入对方 6 位控制码，首次连接需核对对方页面显示的 6 位协助码。")
+                            .font(.caption)
+                            .foregroundStyle(Theme.sub)
+                    }
+                }
+            }
+        }
     }
 
     private var setupCard: some View {
@@ -150,10 +391,12 @@ struct ConnectView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(s.hostName).font(.headline).foregroundStyle(.white)
                     Text(L.t(s.viewOnly ? "view_only" : s.extensionSize != nil ? "extension_mode" : "session_live_card"))
-                        .font(.caption).foregroundStyle(.white.opacity(0.8))
+                        .font(.caption).foregroundStyle(.white.opacity(0.85))
                 }
                 Spacer()
-                Image(systemName: "arrow.up.left.and.arrow.down.right").foregroundStyle(.white)
+                Text("返回画面").font(.caption.weight(.bold)).foregroundStyle(.white)
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(Color.white.opacity(0.2), in: Capsule())
             }
             .padding(14)
             .background(Theme.gradient, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
@@ -161,7 +404,6 @@ struct ConnectView: View {
         .buttonStyle(.plain)
     }
 
-    /// 终端还开着：点一下回到终端，右边的 × 断开连接并保留终端（先问一下）
     private func terminalCard(_ t: TerminalSession) -> some View {
         Button { app.showTerminal(t) } label: {
             HStack(spacing: 12) {
@@ -192,7 +434,7 @@ struct ConnectView: View {
         }
     }
 
-    // ── 控制码 ──
+    // ── 控制码卡片 ──
 
     private var connecting: Bool { app.connectingCode != nil && app.connectingCode == Code.parse(digits) }
     private var connectingTerminal: Bool { app.connectingTerminalCode != nil && app.connectingTerminalCode == Code.parse(digits) }
@@ -280,22 +522,6 @@ struct ConnectView: View {
                     Text(L.t("connect_title")).font(.title3.weight(.bold)).foregroundStyle(Theme.text)
                     Text(L.t("connect_hint")).font(.subheadline).foregroundStyle(Theme.sub)
                 }
-                VStack(spacing: 6) {
-                    HStack(spacing: 6) {
-                        modeButton("control")
-                        modeButton("view_only", viewOnly: true)
-                    }
-                    HStack(spacing: 6) {
-                        modeButton("extension_mode", extend: true)
-                        modeButton("terminal", terminal: true)
-                    }
-                }
-                if app.settings.preferExtension {
-                    resolutionFields
-                } else if app.settings.preferViewOnly || app.settings.preferTerminal {
-                    Text(L.t(app.settings.preferViewOnly ? "view_only_hint" : "terminal_connect_hint"))
-                        .font(.footnote).foregroundStyle(Theme.sub).fixedSize(horizontal: false, vertical: true)
-                }
                 CodeBoxes(digits: digits, focused: focused, error: app.connectError != nil)
                     .contentShape(Rectangle())
                     .onTapGesture { focused = true }
@@ -307,6 +533,18 @@ struct ConnectView: View {
                             .opacity(0.01)
                             .onChange(of: digits) { _, v in onDigits(v) }
                     }
+                HStack(spacing: 8) {
+                    compactModeChip("control")
+                    compactModeChip("view_only", viewOnly: true)
+                    compactModeChip("extension_mode", extend: true)
+                    compactModeChip("terminal", terminal: true)
+                }
+                if app.settings.preferExtension {
+                    resolutionFields
+                } else if app.settings.preferViewOnly || app.settings.preferTerminal {
+                    Text(L.t(app.settings.preferViewOnly ? "view_only_hint" : "terminal_connect_hint"))
+                        .font(.footnote).foregroundStyle(Theme.sub).fixedSize(horizontal: false, vertical: true)
+                }
                 if let e = app.connectError {
                     Label(e, systemImage: "exclamationmark.circle.fill")
                         .font(.footnote).foregroundStyle(Theme.bad)
@@ -325,8 +563,24 @@ struct ConnectView: View {
                     .buttonBorderShape(.roundedRectangle(radius: 12))
                     .tint(Theme.cardHi)
                     Spacer()
-                    if app.settings.preferExtension, Code.parse(digits) != nil, !connecting {
-                        Button(L.t("connect")) { submit() }
+                    if Code.parse(digits) != nil {
+                        Button {
+                            if connecting || connectingTerminal {
+                                app.closeSession()
+                            } else {
+                                submit()
+                            }
+                        } label: {
+                            if connecting || connectingTerminal {
+                                ProgressView().tint(.white)
+                            } else {
+                                Text(L.t("connect")).font(.subheadline.weight(.semibold))
+                            }
+                        }
+                        .padding(.horizontal, 20)
+                        .frame(height: 38)
+                        .background(Theme.gradient, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .foregroundStyle(.white)
                     }
                 }
             }
@@ -334,39 +588,34 @@ struct ConnectView: View {
         .animation(.easeInOut(duration: 0.2), value: app.connectError)
     }
 
-    /// 输满控制码、粘贴控制码时按实心按钮连接。
-    private func modeButton(_ label: String, terminal: Bool = false, viewOnly: Bool = false, extend: Bool = false) -> some View {
+    private func compactModeChip(_ label: String, terminal: Bool = false, viewOnly: Bool = false, extend: Bool = false) -> some View {
         let primary = app.settings.preferTerminal == terminal && app.settings.preferViewOnly == viewOnly && app.settings.preferExtension == extend
-        let busy = terminal ? connectingTerminal : connecting && app.session?.requestedViewOnly == viewOnly && (app.session?.extensionSize != nil) == extend
         return Button {
-            if busy {
-                if terminal {
-                    if let t = app.terminals.first(where: { $0.code == app.connectingTerminalCode }) { app.closeTerminal(t) }
-                } else { app.closeSession() }
-                return
-            }
             var settings = app.settings
             settings.preferTerminal = terminal
             settings.preferViewOnly = viewOnly
             settings.preferExtension = extend
             app.settings = settings
-            if extend && !primary { focused = false; return }
-            if Code.parse(digits) != nil { submit() } else { focused = true }
         } label: {
-            if busy {
-                ProgressView().tint(primary ? .white : Theme.c3).accessibilityLabel(L.t("connecting"))
-            } else {
-                Text(L.t(label)).lineLimit(1).minimumScaleFactor(0.7)
-            }
+            Text(L.t(label))
+                .font(.caption.weight(.semibold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .foregroundStyle(primary ? .white : Theme.sub)
+                .frame(maxWidth: .infinity)
+                .frame(height: 34)
+                .background(primary ? AnyShapeStyle(Theme.gradient) : AnyShapeStyle(Theme.cardHi),
+                            in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(primary ? Color.clear : Theme.stroke))
         }
-        .buttonStyle(ModeButtonStyle(primary: primary, enabled: Code.parse(digits) != nil))
+        .buttonStyle(.plain)
     }
 
     private func onDigits(_ v: String) {
         let clean = String(v.filter { $0.isASCII && $0.isNumber }.prefix(6))
         if clean != v { digits = clean; return }
         if app.connectError != nil { app.connectError = nil }
-        if clean.count == 6 { submit() }
+        if clean.count == 6 && !app.settings.preferExtension { submit() }
     }
 
     private func submit() {
@@ -393,40 +642,155 @@ struct ConnectView: View {
         app.openTerminal(code: code)
     }
 
-    // ── 我的设备 ──
-
-    private var devices: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SectionTitle(text: L.t("my_devices"))
-            if app.devices.list.isEmpty {
-                Card {
-                    HStack(spacing: 12) {
-                        Image(systemName: "sparkles.tv").font(.title2).foregroundStyle(Theme.faint)
-                        Text(L.t("my_devices_empty")).font(.subheadline).foregroundStyle(Theme.sub)
-                    }
-                }
-            } else {
-                ForEach(app.devices.list) { d in
-                    DeviceRow(app: app, device: d, openDevice: openDevice, openTerminal: openTerminal)
-                        .contextMenu {
-                            Button { openTerminal(d.code) } label: { Label(L.t("terminal_open"), systemImage: "terminal") }
-                            Button { newName = d.title; renaming = d } label: { Label(L.t("rename"), systemImage: "pencil") }
-                            Button {
-                                UIPasteboard.general.string = Code.format(d.code)
-                                app.show(L.t("copied"))
-                            } label: { Label(L.t("copy_code"), systemImage: "doc.on.doc") }
-                            Button(role: .destructive) { deleting = d } label: { Label(L.t("delete"), systemImage: "trash") }
-                        }
-                }
-            }
-        }
-    }
-
     private func delete(_ d: SavedDevice) {
         if app.session?.code == d.code { app.closeSession() }
         if let t = app.terminals.first(where: { $0.code == d.code }) { app.closeTerminal(t) }
         app.devices.remove(d.code)
         app.show(L.t("device_deleted", d.title), action: L.t("undo")) { app.devices.restore(d) }
+    }
+}
+
+/// UU 远程风格云端设备卡片（同账号免协助码一键直连）
+private struct CloudDeviceCardRow: View {
+    @Bindable var app: AppModel
+    let device: CloudAccountDevice
+    let onConnect: (Bool) -> Void
+    let onTerminal: () -> Void
+    let onWake: () -> Void
+    let onKick: () -> Void
+
+    private var osKind: OsKind { OsKind.of(device.os.isEmpty ? device.platform : device.os) }
+    private var canConnect: Bool { device.online && device.controlCode.count == 6 }
+    private var connecting: Bool { app.connectingCode == device.controlCode || app.connectingTerminalCode == device.controlCode }
+
+    var body: some View {
+        Button {
+            guard canConnect else { return }
+            if connecting {
+                app.closeSession()
+            } else {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                onConnect(false)
+            }
+        } label: {
+            HStack(spacing: 14) {
+                ZStack(alignment: .bottomTrailing) {
+                    DeviceIcon(os: osKind, size: 48)
+                        .opacity(device.online ? 1 : 0.55)
+                    Circle()
+                        .fill(device.online ? Theme.good : Theme.faint)
+                        .frame(width: 12, height: 12)
+                        .overlay(Circle().stroke(Theme.card, lineWidth: 2))
+                        .offset(x: 2, y: 2)
+                }
+
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(spacing: 6) {
+                        Text(device.displayName)
+                            .font(.headline)
+                            .foregroundStyle(device.online ? Theme.text : Theme.sub)
+                            .lineLimit(1)
+                        if device.locked && device.online {
+                            Text("已锁屏")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(Theme.warn)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Theme.warn.opacity(0.16), in: Capsule())
+                        }
+                    }
+
+                    HStack(spacing: 6) {
+                        Text(device.online ? (device.os.isEmpty ? device.platform : device.os) : "离线")
+                            .font(.caption)
+                            .foregroundStyle(device.online ? Theme.sub : Theme.faint)
+                            .lineLimit(1)
+                        if device.online && device.controlCode.count == 6 {
+                            Text("·")
+                                .font(.caption)
+                                .foregroundStyle(Theme.faint)
+                            Text(Code.format(device.controlCode))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(Theme.faint)
+                        }
+                    }
+                }
+
+                Spacer(minLength: 6)
+
+                if connecting {
+                    ProgressView().tint(Theme.c3).frame(width: 60, height: 34)
+                } else if canConnect {
+                    HStack(spacing: 8) {
+                        if !osKind.isPhone {
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                onTerminal()
+                            } label: {
+                                Image(systemName: "terminal")
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(Theme.c3)
+                                    .frame(width: 34, height: 34)
+                                    .background(Theme.cardHi, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.stroke))
+                            }
+                            .buttonStyle(.plain)
+                        }
+
+                        Text("连接")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 14)
+                            .frame(height: 34)
+                            .background(Theme.gradient, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                } else if !device.macAddrs.isEmpty {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        onWake()
+                    } label: {
+                        Label("唤醒", systemImage: "power")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Theme.c3)
+                            .padding(.horizontal, 12)
+                            .frame(height: 34)
+                            .background(Theme.cardHi, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.c3.opacity(0.35)))
+                    }
+                    .buttonStyle(.plain)
+                } else {
+                    Text("离线")
+                        .font(.caption)
+                        .foregroundStyle(Theme.faint)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 5)
+                        .background(Theme.cardHi, in: Capsule())
+                }
+            }
+            .padding(14)
+            .background(Theme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .stroke(device.online ? Theme.c2.opacity(0.22) : Theme.stroke))
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            if canConnect {
+                Button { onConnect(false) } label: { Label("远程控制", systemImage: "display") }
+                Button { onConnect(true) } label: { Label("仅观看模式", systemImage: "eye") }
+                if !osKind.isPhone {
+                    Button { onTerminal() } label: { Label("远程终端", systemImage: "terminal") }
+                }
+                Button {
+                    UIPasteboard.general.string = Code.format(device.controlCode)
+                    app.show(L.t("copied"))
+                } label: { Label("复制控制码", systemImage: "doc.on.doc") }
+                Divider()
+                Button(role: .destructive) { onKick() } label: { Label("断开该设备的远程连接", systemImage: "bolt.slash") }
+            }
+            if !device.macAddrs.isEmpty {
+                Button { onWake() } label: { Label("跨网段远程唤醒 (WoL)", systemImage: "power") }
+            }
+        }
     }
 }
 
@@ -471,37 +835,18 @@ private struct Blink: ViewModifier {
 /// 与服务器的连接状态
 struct ServerPill: View {
     let app: AppModel
+    var compact: Bool = false
 
     var body: some View {
         switch app.controller.server {
-        case .connected: StatusPill(color: Theme.good, text: L.t("server_online"))
-        case .connecting: StatusPill(color: Theme.warn, text: L.t("server_connecting"), spinning: true)
-        case .disconnected: StatusPill(color: Theme.bad, text: L.t("server_offline"))
+        case .connected: StatusPill(color: Theme.good, text: compact ? "在线" : L.t("server_online"))
+        case .connecting: StatusPill(color: Theme.warn, text: compact ? "连接中" : L.t("server_connecting"), spinning: true)
+        case .disconnected: StatusPill(color: Theme.bad, text: compact ? "离线" : L.t("server_offline"))
         }
     }
 }
 
-/// 首页的连接方式：输满控制码时用的那种是实心的（渐变），其余是描边的
-private struct ModeButtonStyle: ButtonStyle {
-    var primary: Bool
-    var enabled: Bool
-
-    func makeBody(configuration: Configuration) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-        return configuration.label
-            .font(.headline)
-            .foregroundStyle(primary ? Color.white : Theme.text)
-            .frame(maxWidth: .infinity, minHeight: 52)
-            .background(Theme.gradient.opacity(primary ? (enabled ? 1 : 0.35) : 0), in: shape)
-            .background(Theme.cardHi, in: shape)
-            .overlay(shape.stroke(Theme.c2.opacity(primary ? 0 : 0.6)))
-            .opacity(!primary && !enabled ? 0.6 : 1)
-            .scaleEffect(configuration.isPressed ? 0.98 : 1)
-            .animation(.spring(duration: 0.2), value: configuration.isPressed)
-    }
-}
-
-/// “我的设备”里的一行：点一下按当前的画面模式连接，右边的终端图标只开终端（不传画面）
+/// “其他最近连接”里的一行
 struct DeviceRow: View {
     let app: AppModel
     let device: SavedDevice
@@ -566,7 +911,7 @@ struct DeviceRow: View {
     }
 }
 
-/// 输入配对码（对方要求配对、或者对方的身份变了）
+/// 输入协助码（连接非同账号设备、或对方身份变化时弹出）
 struct PairingSheet: View {
     let app: AppModel
     let request: AppModel.PairingRequest
@@ -610,9 +955,10 @@ struct PairingSheet: View {
         guard code.count == 6 else { return }
         dismiss()
         if request.terminal {
-            app.openTerminal(code: request.code, pairing: code)
+            app.openTerminal(code: request.code, pairing: code, hostKey: request.hostKey)
         } else {
-            app.connect(code: request.code, pairing: code, viewOnly: request.viewOnly, extensionSize: request.extensionSize)
+            app.connect(code: request.code, pairing: code, viewOnly: request.viewOnly,
+                        extensionSize: request.extensionSize, hostKey: request.hostKey)
         }
     }
 }

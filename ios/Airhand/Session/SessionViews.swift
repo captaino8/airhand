@@ -154,6 +154,64 @@ struct NavKeysBar: View {
     }
 }
 
+/// 竖屏模式下底部快捷控制栏（参考 UU 远程移动端）：触控板/直触、键盘、锁屏解锁、画质、横屏切换、更多菜单。
+struct PortraitControlDock: View {
+    let session: RemoteSession
+    let ui: SessionUIState
+    let onToggleMode: () -> Void
+    let onKeyboard: () -> Void
+    let onUnlock: () -> Void
+    let onQuality: () -> Void
+    let onRotate: () -> Void
+    let onMenu: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Divider().overlay(Color.white.opacity(0.1))
+            HStack(spacing: 4) {
+                if !session.viewOnly {
+                    dockButton(
+                        icon: ui.effectiveMode == "touch" ? "hand.point.up.left.fill" : "rectangle.and.hand.point.up.left.fill",
+                        label: ui.effectiveMode == "touch" ? "直触" : "触控板",
+                        active: ui.effectiveMode == "touch",
+                        action: onToggleMode
+                    )
+                    dockButton(icon: "keyboard", label: "键盘", action: onKeyboard)
+                    dockButton(icon: "lock.open.fill", label: "解锁", tint: Theme.warn, action: onUnlock)
+                }
+                dockButton(icon: "sparkles.tv", label: "画质", action: onQuality)
+                dockButton(icon: "rectangle.landscape.rotate", label: "横屏", tint: Theme.c3, action: onRotate)
+                dockButton(icon: "ellipsis.circle.fill", label: "更多", action: onMenu)
+            }
+            .padding(.horizontal, 8)
+            .frame(height: 60)
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(Color(hex: 0x10131D).opacity(0.96))
+        .preferredColorScheme(.dark)
+    }
+
+    private func dockButton(icon: String, label: String, active: Bool = false, tint: Color = Theme.text, action: @escaping () -> Void) -> some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            action()
+        } label: {
+            VStack(spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(active ? Theme.c3 : tint)
+                Text(label)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(active ? Theme.c3 : Theme.sub)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 /// 键盘那里现在是系统键盘（0）还是快捷键面板（1）
 @Observable final class InputPageState { var selected = 0 }
 
