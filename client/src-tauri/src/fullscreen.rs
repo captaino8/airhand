@@ -28,7 +28,7 @@ pub use webview2::SeparateFullscreen;
 pub use mac::{reset, set};
 
 /// 窗口是不是全屏（Tauri 的 `is_fullscreen` 不知道 macOS 上自己做的全屏）
-pub fn is_on(window: &WebviewWindow) -> tauri::Result<bool> {
+pub fn is_on(window: &tauri::Window) -> tauri::Result<bool> {
     #[cfg(target_os = "macos")]
     if mac::ACTIVE.load(std::sync::atomic::Ordering::Acquire) {
         return Ok(true);
