@@ -135,6 +135,16 @@ body,
   overflow: hidden;
   user-select: none;
 }
+/* WebView2 冷启动时先画出首帧，React 挂载后自动让位，避免从托盘重开白屏。 */
+.os-win #root:empty::before {
+  content: "Airhand";
+  display: grid;
+  place-content: center;
+  height: 100%;
+  color: var(--text);
+  font-size: 1.35rem;
+  font-weight: 600;
+}
 button {
   font: inherit;
   color: inherit;
