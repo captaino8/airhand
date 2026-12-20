@@ -3,6 +3,7 @@
 //! 每个会话已有自己的注入线程（见 `thread`）。共用一套设备和按键计数，在同一把锁下按顺序交给
 //! USB 或 SendInput，不再另排一个取消不了的输入队列。按下时选定路径，松开时仍走原路。
 
+mod text;
 mod usb;
 mod window;
 pub(super) use window::WindowInput;
@@ -14,16 +15,16 @@ use std::time::Duration;
 use airhand_dock::KeyboardMouse;
 use airhand_proto::session::{DisplayInfo, InputEvent, MouseButton};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
-    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, KEYEVENTF_UNICODE,
-    MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
-    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
-    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL,
-    MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, SendInput, VIRTUAL_KEY,
+    GetKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MOUSE_EVENT_FLAGS,
+    MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+    MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
+    MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN,
+    MOUSEEVENTF_XUP, MOUSEINPUT, SendInput, VIRTUAL_KEY, VK_CAPITAL,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, SM_CMONITORS, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN,
+    GetSystemMetrics, MSG, PM_NOREMOVE, PeekMessageW, SM_CMONITORS, SM_CXVIRTUALSCREEN,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WM_KEYFIRST, WM_KEYLAST,
 };
 
 use super::keymap::{self, Key, WinKey};
@@ -102,6 +103,21 @@ struct Shared {
 }
 
 static ACTIVE: Mutex<Weak<Mutex<Shared>>> = Mutex::new(Weak::new());
+
+/// 注入线程没有窗口和消息循环。先查看当前输入桌面上的键盘队列，再读锁定位。
+/// GetAsyncKeyState 的最低位是「最近按过」，不是「开着」。
+fn caps_lock_on() -> bool {
+    unsafe {
+        let _ = PeekMessageW(
+            &mut MSG::default(),
+            None,
+            WM_KEYFIRST,
+            WM_KEYLAST,
+            PM_NOREMOVE,
+        );
+        GetKeyState(VK_CAPITAL.0.into()) & 1 != 0
+    }
+}
 
 /// 只探测已确认会话接入的设备，不为屏保插设备。这里不能用 `usb::allowed`：
 /// 屏保要先确认 Windows 已在读 HID，才可以撤掉会拦住它的钩子。
@@ -254,13 +270,10 @@ impl WinInjector {
                         ));
                     }
                 }
-                // HID 只能表示物理键；输入法提交的文字不能按某种键盘布局猜成按键。
                 InputEvent::Text { text } => {
-                    for unit in text.encode_utf16() {
-                        self.batch.push(keybd(0, unit, KEYEVENTF_UNICODE));
-                        self.batch
-                            .push(keybd(0, unit, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP));
-                    }
+                    // 前面的点击可能改变焦点。先等 USB，再判断文字要发给谁。
+                    wait_usb(Some(&shared.device));
+                    text::send(text, shared.held.keys());
                 }
                 InputEvent::ReleaseAll => release(&mut shared, &mut self.own, &mut self.batch),
                 InputEvent::Touch { .. }
@@ -302,6 +315,19 @@ fn flush(device: &KeyboardMouse, batch: &mut Vec<INPUT>) {
     }
 }
 
+fn wait_usb(device: Option<&KeyboardMouse>) {
+    // 不让文字等软件事件抢在还排着的 USB 按键之前。
+    if let Some(device) = device {
+        device.wait_idle(Duration::from_millis(20));
+    }
+}
+
+fn send(device: Option<&KeyboardMouse>, batch: &[INPUT]) -> usize {
+    wait_usb(device);
+    crate::host::dpi_aware(|| unsafe {
+        SendInput(batch, std::mem::size_of::<INPUT>() as i32) as usize
+    })
+}
 fn mouse(flags: MOUSE_EVENT_FLAGS, dx: i32, dy: i32, data: u32) -> INPUT {
     INPUT {
         r#type: INPUT_MOUSE,
