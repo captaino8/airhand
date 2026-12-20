@@ -11,6 +11,10 @@
 #   可选：AIRHAND_ACCOUNT_URL  默认账号 Sidecar 地址（如 https://airhand.example.com 或 http://<ip>:4434）
 #        MACOS_SIGN_P12           固定 macOS 代码签名证书 .p12 的 base64（自签或 Developer ID，防止覆盖更新后 macOS 重置权限）
 #        MACOS_SIGN_P12_PASSWORD  上述 .p12 证书密码
+#   更新签名（可选，两项一起配置，见 docs/building.zh-CN.md）：
+#        Variable AIRHAND_UPDATE_PUBLIC_KEY   P-256 公钥（SPKI，Base64）
+#        Secret   AIRHAND_UPDATE_PRIVATE_KEY  对应的私钥（PEM，只给 Publish 的签名步骤）
+#   这里只签 CI 构建的安装包。本地构建的 macOS DMG 上传后要重新签名，否则配置了公钥的 Mac 客户端不接受更新。
 name: Release
 
 on:
@@ -31,6 +35,7 @@ env:
   AIRHAND_SERVER_FP: ${{ secrets.AIRHAND_SERVER_FP || vars.AIRHAND_SERVER_FP }}
   AIRHAND_ACCOUNT_URL: ${{ secrets.AIRHAND_ACCOUNT_URL || vars.AIRHAND_ACCOUNT_URL }}
   AIRHAND_UPDATE_REPO: ${{ github.repository }}
+  AIRHAND_UPDATE_PUBLIC_KEY: ${{ vars.AIRHAND_UPDATE_PUBLIC_KEY }}
   CARGO_TERM_COLOR: always
 
 defaults:
@@ -49,6 +54,11 @@ jobs:
       registry: ${{ steps.meta.outputs.registry }}
     steps:
       - uses: actions/checkout@v6
+
+      - name: Check update public key
+        run: |
+          node .github/scripts/sign-update.mjs check
+          node --test .github/scripts/sign-update.test.mjs
 
       - name: Parse tag, check secrets
         id: meta
@@ -212,6 +222,11 @@ jobs:
           path: dist
           pattern: "!*.dockerbuild"
           merge-multiple: true
+
+      - name: Sign desktop and Android update manifest
+        env:
+          AIRHAND_UPDATE_PRIVATE_KEY: ${{ secrets.AIRHAND_UPDATE_PRIVATE_KEY }}
+        run: node .github/scripts/sign-update.mjs sign dist
 
       - name: Checksums
         working-directory: dist

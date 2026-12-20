@@ -19,12 +19,15 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 use tracing::{debug, warn};
 
-use super::{Asset, Channel, GhRelease, UpdateProblem, sum_of};
+use super::{
+    ASSET_SUFFIX, Asset, Channel, GhRelease, Release, UpdateProblem, manifest, pick_with_mirror, sum_of,
+};
 
 /// 下载目录的前缀（见 [`download_root`]）
 pub(super) const DIR_PREFIX: &str = "airhand-update-";
+const MANIFEST: &str = "Airhand-update.json";
 /// 安装包不会有这么大：超过了就不是它
-const MAX_SIZE: u64 = 512 << 20;
+pub(super) const MAX_SIZE: u64 = 512 << 20;
 
 /// 这一份 Airhand 怎么装新版本
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,9 +130,9 @@ fn describe(e: ureq::Error) -> String {
     match e {
         // 不登录的 API 每个 IP 每小时 60 次
         ureq::Error::StatusCode(c @ (403 | 429)) => {
-            format!("GitHub refused the request (HTTP {c}, rate limited?), try again later")
+            format!("request refused (HTTP {c}, rate limited?), try again later")
         }
-        ureq::Error::StatusCode(c) => format!("GitHub answered HTTP {c}"),
+        ureq::Error::StatusCode(c) => format!("HTTP {c}"),
         e => e.to_string(),
     }
 }
@@ -161,14 +164,17 @@ pub(super) fn mirror_releases(
 pub(super) fn releases(
     agent: &ureq::Agent,
     repo: &str,
-    _channel: Channel,
+    proxy: &str,
     cache: &mut Option<(String, Vec<GhRelease>)>,
 ) -> Result<Vec<GhRelease>, String> {
     let url = format!("https://api.github.com/repos/{repo}/releases?per_page=15");
     let mut req = agent
-        .get(&url)
+        .get(format!("{proxy}{url}"))
         .header("Accept", "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2022-11-28");
+    // 缓存只属于 GitHub 直连，不能拿它的 ETag 去问加速源。
+    let mut none = None;
+    let cache = if proxy.is_empty() { cache } else { &mut none };
     if let Some((etag, _)) = cache.as_ref() {
         req = req.header("If-None-Match", etag);
     }
@@ -181,7 +187,7 @@ pub(super) fn releases(
             return Ok(Vec::new());
         }
         Ok(r) => r,
-        Err(ureq::Error::StatusCode(404)) => return Ok(Vec::new()),
+        Err(ureq::Error::StatusCode(404)) if proxy.is_empty() => return Ok(Vec::new()),
         Err(e) => return Err(describe(e)),
     };
     let next_etag = resp
@@ -201,6 +207,85 @@ pub(super) fn releases(
         *cache = Some((etag, parsed.clone()));
     }
     Ok(parsed)
+}
+
+/// 查新版本。没选加速源时先问账号服务器的镜像，再直连 GitHub。编入公钥后，不论来源都只认签名清单，
+/// 验签失败不退回没有签名的校验值。
+#[allow(clippy::too_many_arguments)]
+pub(super) fn check(
+    agent: &ureq::Agent,
+    repo: &str,
+    channel: Channel,
+    current: &semver::Version,
+    proxy: &str,
+    key: Option<&str>,
+    mirror: Option<&str>,
+    cache: &mut Option<(String, Vec<GhRelease>)>,
+) -> Result<Option<Release>, UpdateProblem> {
+    if !proxy.is_empty()
+        && (key.is_none() || super::normalize_proxy(proxy).as_deref() != Some(proxy))
+    {
+        return Err(UpdateProblem::Manifest);
+    }
+    let mirrored = mirror.filter(|_| proxy.is_empty()).and_then(|base| {
+        let list = mirror_releases(agent, base).ok()?;
+        (!list.is_empty()).then_some((base, list))
+    });
+    let (base, list) = match mirrored {
+        Some((base, list)) => (Some(base), list),
+        None => (
+            None,
+            releases(agent, repo, proxy, cache)
+                .map_err(|detail| UpdateProblem::Network { detail })?,
+        ),
+    };
+    let mirror_prefix = base.map(|b| format!("{}/updates/", b.trim_end_matches('/')));
+    let in_mirror = |url: &str| mirror_prefix.as_deref().is_some_and(|m| url.starts_with(m));
+    // 镜像里有清单时从镜像取，国内不用连 GitHub。清单本身有签名，来源不影响可信度。
+    let manifests: Vec<(String, String)> = list
+        .iter()
+        .filter_map(|r| {
+            let a = r.assets.iter().find(|a| a.name == MANIFEST)?;
+            in_mirror(&a.browser_download_url)
+                .then(|| (r.tag_name.clone(), a.browser_download_url.clone()))
+        })
+        .collect();
+    let Some(candidate) = pick_with_mirror(list, channel, current, repo, ASSET_SUFFIX, base) else {
+        return Ok(None);
+    };
+    let Some(key) = key else {
+        return Ok(Some(candidate));
+    };
+    let tag = format!("v{}", candidate.version);
+    let url = manifests
+        .into_iter()
+        .find(|(t, _)| *t == tag)
+        .map(|(_, url)| url)
+        .unwrap_or_else(|| {
+            format!("{proxy}https://github.com/{repo}/releases/download/{tag}/{MANIFEST}")
+        });
+    let net = |e| match e {
+        ureq::Error::StatusCode(404) => UpdateProblem::Manifest,
+        _ => UpdateProblem::Network {
+            detail: describe(e),
+        },
+    };
+    let text = agent
+        .get(url)
+        .call()
+        .map_err(net)?
+        .body_mut()
+        .with_config()
+        .limit(64 << 10)
+        .read_to_string()
+        .map_err(net)?;
+    let mut release = manifest::verify(&text, key, repo, &candidate, ASSET_SUFFIX, proxy)
+        .ok_or(UpdateProblem::Manifest)?;
+    // 大小和摘要来自签名，安装包仍可从镜像下载。
+    if in_mirror(&candidate.asset.url) {
+        release.asset.url = candidate.asset.url;
+    }
+    Ok(Some(release))
 }
 
 /// 下载目录在哪里：临时目录；Linux 上是只有本用户能进的 `XDG_RUNTIME_DIR`（`/tmp` 里别的用户可能抢先建同名的东西）
