@@ -42,7 +42,7 @@ Choose a category at the side and a tab at the top. **Quick** shows the device n
 - **Media → Audio**: sound, host mute, A/V sync and microphone forwarding. Switch monitors under **Media → Displays** when available.
   - Turn on **Send this device’s microphone**, allow recording and choose **Airhand Microphone** in the meeting or voice typing app on the computer. Remote sound can stay off. The phone needs an Opus encoder (standard since Android 10). See [Microphone](usage.md#microphone) for host requirements.
   - Forwarding is off by default and unavailable in view-only mode. The microphone icon above the remote screen turns green when sending. Tap it to stop. Leaving the app, switching to view only or losing the connection turns forwarding off. Turn it back on manually when you return.
-- **Input → Pointer**: mouse lock, local cursor, wheel and two-finger scrolling.
+- **Input → Pointer**: virtual mouse, mouse lock, local cursor, wheel and two-finger scrolling.
 - **Input → Keyboard**: double-tap the edge line for the keyboard, send or capture shortcuts (system actions when controlling a phone).
 - **Input → Clipboard**: send to the remote clipboard or type the text.
 - **Game**: game keys and gamepads for computers. For phones, **Keys** controls the navigation bar instead.
@@ -94,6 +94,14 @@ After you pinch to zoom the local view, a moment after your fingers stop the app
 - Sound uses adaptive jitter buffering (the same approach as the desktop console): each packet's lateness is measured against its capture time and the buffer grows right away to cover it, and the largest lateness of roughly the last minute is also the floor it shrinks back to, so an occasional hiccup doesn't cause another dropout as soon as the buffer shrinks. Small speed corrections cancel clock drift. Excessive backlog skips old audio; short notification sounds still play
 
 **[Windows virtual display settings](usage.md#windows-virtual-display-settings)**: open **Virtual display settings** on the main session menu. For isolation and headless desktops, follow the phone or tablet’s orientation, choose a preset or enter a size. Adjust Windows scale separately. Choose the size before enabling isolation when possible. The privacy screen does not switch monitors.
+
+### Virtual mouse
+
+When controlling a computer, turn on **Input → Pointer → Virtual mouse**. **Game → Game keys** has the same switch. You don't need to enable game keys or create a layout.
+
+- Tap the left or right button to click at the pointer. To drag, hold the left button and move the pointer with another finger outside the panel. Release the button to drop.
+- Swipe up or down on the center wheel to scroll in that direction. Drag the top bar to move just the panel.
+- Adjust size and opacity in **Pointer**. The switch, position, size and opacity are saved per computer. The panel is hidden in view-only sessions and when controlling a phone.
 
 ### Game keys
 

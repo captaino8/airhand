@@ -64,6 +64,7 @@ import app.airhand.android.core.Code
 import app.airhand.android.core.DisplayInfo
 import app.airhand.android.core.ExtensionState
 import app.airhand.android.core.OsKind
+import app.airhand.android.data.VirtualMouse
 import app.airhand.android.ui.AirhandActivity
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.theme.AirhandTheme
@@ -367,6 +368,10 @@ class SessionActivity : AirhandActivity(), RemoteView.Host {
 
     override fun onScreenPad(state: PadState?, rumble: Boolean) {
         gamepads?.screen(state, rumble)
+    }
+
+    override fun onMouseMoved(mouse: VirtualMouse) {
+        session?.let { app.games.setDevice(it.code, mouse = mouse) }
     }
 }
 
