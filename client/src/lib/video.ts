@@ -7,6 +7,7 @@ import type { Codec } from "./api";
 import type { AvSync } from "./avsync";
 import { annexBToAvc, avcC, codecString, h264NeedsAvc, markH264NeedsAvc } from "./codec.ts";
 import { enhance as enhanceFrame, renderPlan, type Area, type EnhanceLevel } from "./enhance.ts";
+import { imageSize, type VideoImage } from "./fit.ts";
 import type { VideoHeader } from "./media.ts";
 
 interface PendingVideo {
@@ -29,8 +30,19 @@ interface VideoOptions {
   /** 画面的大小（像素）变了 */
   resized(w: number, h: number): void;
   /** 增强（默认用 enhance.ts 的；测试里换掉）：返回画好的 canvas，null 时照原来的方法画 */
-  enhance?: (frame: VideoFrame, w: number, h: number, level: EnhanceLevel) => OffscreenCanvas | null;
+  enhance?: typeof enhanceFrame;
 }
+
+// macOS 上 AV1 硬解可能把整个缓冲区（例如 1920×1088）当成可见画面，桌面在左上角（#198）。
+// 包头是实际编码尺寸。只处理未裁剪、未缩放且能完整容纳桌面的帧，避免重复裁剪。
+function hasExposedPadding(frame: VideoFrame, width: number, height: number): boolean {
+  const { displayWidth: w, displayHeight: h } = frame;
+  if ((w === width && h === height) || width <= 0 || height <= 0 || w < width || h < height) return false;
+  const r = frame.visibleRect;
+  return frame.codedWidth === w && frame.codedHeight === h &&
+    r?.x === 0 && r.y === 0 && r.width === w && r.height === h;
+}
+
 const MAX_QUEUED = 120;
 const MAX_BYTES = 32 * 1024 * 1024;
 export class VideoPlayer {
@@ -49,7 +61,8 @@ export class VideoPlayer {
   private queuedBytes = 0;
   private timer: ReturnType<typeof setTimeout> | undefined;
   /** 最后画的一帧（重画用） */
-  private last: VideoFrame | null = null;
+  private last: VideoImage | null = null;
+  private presented = false;
   private frameW = 0;
   private frameH = 0;
   /** 显示区域（设备像素；null = 1:1 显示）和增强的强度，见 setLayout */
@@ -59,6 +72,14 @@ export class VideoPlayer {
   private enhanceBroken = false;
 
   constructor(options: VideoOptions) { this.options = options; }
+
+  /** 借用到下一帧为止，不要 close。 */
+  get latest(): VideoImage | null { return this.presented ? this.last : null; }
+
+  private releaseLast() {
+    if (this.last && "close" in this.last) this.last.close();
+    this.last = null;
+  }
 
   reset() {
     const decoder = this.decoder;
@@ -76,8 +97,10 @@ export class VideoPlayer {
   /** 画面不要了：连最后一帧也放掉 */
   dispose() {
     this.reset();
-    this.last?.close();
-    this.last = null;
+    this.releaseLast();
+    this.presented = false;
+    // 原生播放器退出后复用原 canvas，期间码流的尺寸可能已经变过。
+    this.frameW = this.frameH = this.decodeAvg = 0;
   }
 
   /**
@@ -191,12 +214,29 @@ export class VideoPlayer {
     this.chunks = this.decoded = 0;
     this.configuredAt = performance.now();
     let decoder: VideoDecoder | null = null;
+    let crop: OffscreenCanvasRenderingContext2D | null = null;
     try {
       decoder = new VideoDecoder({
         output: (frame) => {
           if (this.decoder !== decoder) { frame.close(); return; }
+          const timestamp = frame.timestamp;
+          let image: VideoImage = frame;
+          if (kind === "av1" && hasExposedPadding(frame, width, height)) {
+            // WebKit 画 VideoFrame 时可能忽略源矩形。按 1:1 画到包头大小的画布，靠画布边界
+            // 裁掉右边和底部，重画和增强使用同一块有效画面，不读回像素。
+            try {
+              crop ??= new OffscreenCanvas(width, height).getContext("2d", { alpha: false });
+              if (!crop) throw new Error("no 2D canvas");
+              crop.drawImage(frame, 0, 0);
+              image = crop.canvas;
+            } catch (e) {
+              console.warn("can't crop the decoded AV1 frame", e);
+              this.unsupported(kind);
+              return;
+            } finally { frame.close(); }
+          }
           if (this.decoded++ === 0) this.options.recovered();
-          this.draw(frame);
+          this.draw(image, timestamp);
         },
         error: (e) => {
           console.warn("video decoder error", e);
@@ -218,30 +258,33 @@ export class VideoPlayer {
     }
   }
 
-  private draw(frame: VideoFrame) {
-    const t0 = this.pending.get(frame.timestamp);
+  private draw(frame: VideoImage, timestamp: number) {
+    const t0 = this.pending.get(timestamp);
     if (t0 !== undefined) {
-      this.pending.delete(frame.timestamp);
+      // 更早的输入即使被解码器跳过也不用再等，按提交顺序清理（序号会回绕）。
+      for (const stamp of this.pending.keys()) {
+        this.pending.delete(stamp);
+        if (stamp === timestamp) break;
+      }
       const ms = performance.now() - t0;
       this.decodeAvg = this.decodeAvg === 0 ? ms : this.decodeAvg * 0.9 + ms * 0.1;
     }
-    if (this.pending.size > 32) this.pending.clear();
-    const w = frame.displayWidth;
-    const h = frame.displayHeight;
+    const [w, h] = imageSize(frame);
     if (w !== this.frameW || h !== this.frameH) {
       this.frameW = w;
       this.frameH = h;
       this.options.resized(w, h);
     }
-    this.last?.close();
+    this.releaseLast();
     this.last = frame;
+    this.presented = true;
     this.render(frame);
   }
 
-  private render(frame: VideoFrame) {
+  private render(frame: VideoImage) {
     const { canvas, ctx } = this.options;
-    const fw = frame.displayWidth;
-    const fh = frame.displayHeight;
+    const fw = this.frameW;
+    const fh = this.frameH;
     const plan = renderPlan(fw, fh, this.area, this.level);
     // 先增强（失败了 canvas 还没动过）；改 canvas 的大小会清空它，所以紧接着就画
     const enhanced = plan.enhance && !this.enhanceBroken
