@@ -333,6 +333,8 @@ const en: Record<MsgKey, Msg> = {
 
   "devices.title": "My devices",
   "devices.recent": "Recent connections",
+  "devices.online": "Online",
+  "devices.offline": "Offline",
   "devices.none": "No connections yet",
   "devices.hintWeb": "This list clears when you reload the page.",
   "devices.empty": "Devices you connect to are saved here for one-click access.",

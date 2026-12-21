@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { forgetDevice, openSession, openTerminal, renameDevice, restoreDevice } from "../lib/actions";
-import { api, type SavedDevice } from "../lib/api";
+import { api, type DevicePresence, type SavedDevice } from "../lib/api";
 import { bestCodec } from "../lib/codec";
 import { deviceTitle, fmtCode, matchDevice, relativeTime } from "../lib/devices";
 import { getLang, useT } from "../lib/i18n";
@@ -16,7 +16,17 @@ import { IconAppWindow, IconExtension, IconEye, IconHistory, IconMonitor, IconPe
 export function DeviceList() {
   const t = useT();
   const relay = useStore(selectedRelay);
-  const devices = useStore((s) => s.devices).filter((d) => d.server === relay.server);
+  const allDevices = useStore((s) => s.devices);
+  const devices = allDevices.filter((d) => d.server === relay.server);
+  const savingServers = useStore((s) => s.savingServers);
+  const [presence, setPresence] = useState<DevicePresence>(() => new Map());
+  useLayoutEffect(() => {
+    if (savingServers || !relay.link || !relay.server) {
+      setPresence(new Map());
+      return;
+    }
+    return relay.link.watchDevices(relay.server, allDevices, setPresence);
+  }, [relay.link, relay.server, allDevices, savingServers]);
   const saved = useStore((s) => s.devicesSaved);
   const sessions = useStore((s) => s.sessions);
   const disabled = useStore((s) => s.draft.busy || s.savingServers) || relay.status.state !== "connected";
@@ -68,7 +78,7 @@ export function DeviceList() {
       {shown.length > 0 ? (
         <ul className="device-grid" role="list">
           {shown.map((d) => (
-            <DeviceItem key={`${d.server}/${d.code}`} device={d} session={mode === "application" ? undefined : open.get(d.code)} disabled={disabled || !codec}
+            <DeviceItem key={`${d.server}/${d.code}`} device={d} online={presence.get(d.code)} session={mode === "application" ? undefined : open.get(d.code)} disabled={disabled || !codec}
               mode={mode}
               onOpen={() => { if (codec) void openSession(d.code, resolveInitialQuality(d.quality, preset, decoders), { mode }); }}
               onFiles={() => {
@@ -106,8 +116,9 @@ export function DeviceList() {
   );
 }
 
-function DeviceItem({ device, session, disabled, mode, onOpen, onFiles, onApp, onForget }: {
+function DeviceItem({ device, online, session, disabled, mode, onOpen, onFiles, onApp, onForget }: {
   device: SavedDevice;
+  online?: boolean;
   session?: RemoteSession;
   disabled: boolean;
   mode: DesktopMode;
@@ -127,10 +138,15 @@ function DeviceItem({ device, session, disabled, mode, onOpen, onFiles, onApp, o
     ? session.state === "live" ? t("devices.open") : sessionStateText(session)
     : relativeTime(device.lastUsed, Date.now(), getLang() === "zh" ? "zh-CN" : "en");
   const quality = !session && device.quality && (preset ? presetName(preset) : t("connect.customQuality"));
-  const detail = [device.name !== title && device.name, device.os, fmtCode(device.code), status, quality].filter(Boolean).join(" · ");
+  const presenceLabel = !session && online !== undefined ? t(online ? "devices.online" : "devices.offline") : undefined;
+  const detail = [presenceLabel, device.name !== title && device.name, device.os, fmtCode(device.code), status, quality].filter(Boolean).join(" · ");
   const meta = (
     <span className="device-sub">
-      {session && <span className={`dot ${session.state}`} />}
+      {session ? (
+        <span className={`dot ${session.state}`} />
+      ) : presenceLabel && (
+        <span className={`dot ${online ? "online" : "offline"}`} role="img" aria-label={presenceLabel} title={presenceLabel} />
+      )}
       <span>{fmtCode(device.code)}</span>
       {status && <span className="ellipsis">· {status}</span>}
       {quality && <span className="ellipsis">· {quality}</span>}

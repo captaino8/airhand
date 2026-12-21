@@ -341,6 +341,8 @@ export default {
   // 我的设备（主页下面）
   "devices.title": "我的设备",
   "devices.recent": "最近连接",
+  "devices.online": "在线",
+  "devices.offline": "离线",
   "devices.none": "还没有连接记录",
   "devices.hintWeb": "记录仅在当前页面保留，刷新后清空",
   "devices.empty": "连接成功后，设备会自动保存在这里，方便下次连接。",

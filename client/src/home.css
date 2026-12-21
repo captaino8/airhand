@@ -312,6 +312,8 @@
   font-size: .86rem;
   font-variant-numeric: tabular-nums;
 }
+.device-sub .dot.online { background: var(--good-dot); }
+.device-sub .dot.offline { background: transparent; border: 2px solid GrayText; }
 .devices-empty {
   flex: 1;
   display: flex;
