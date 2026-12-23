@@ -5,9 +5,9 @@ import * as devices from "./devices";
 import { pageFullscreen } from "./keyboard-lock";
 import { OS } from "./platform";
 import { RemoteSession, type DesktopMode } from "./session";
-import { emptyDraft, isDesktop, selectedRelay, store, type Session } from "./store";
+import { emptyDraft, isDesktop, lookupDevicePref, selectedRelay, store, type Session } from "./store";
 import type { TerminalSession } from "./terminal";
-import { isDesktopCustomAvailable, phase2Api } from "../custom/phase2-api";
+import { persistDeviceSessionPref } from "../custom/account-prefs-sync";
 
 export { fmtCode } from "./devices";
 
@@ -119,6 +119,11 @@ export async function openSession(code: string, settings: QualitySettings, opts:
   let s: RemoteSession;
   try {
     s = new RemoteSession(target, code, settings, saved, opts.pairing, mode, extension);
+    // 恢复按设备记住的桌面会话偏好（分辨率、声音、自动静音、自动防窥）
+    const devPref = lookupDevicePref(saved?.hostKey ?? opts.hostKey, code);
+    if (devPref && mode === "desktop") {
+      s.applyInitialDevicePrefs(devPref);
+    }
     attempt.session = s;
     await s.open();
   } catch (e) {
@@ -133,6 +138,10 @@ export async function openSession(code: string, settings: QualitySettings, opts:
   s.onConnected = rememberSession;
   s.onSettingsChange = rememberQuality;
   s.onInputSettingsChange = rememberInputSettings;
+  s.onSessionPrefsChange = (sess, patch) => {
+    store.patchDevicePrefLocal(sess.hostKey, sess.code, patch);
+    persistDeviceSessionPref(sess.hostKey, sess.code, patch);
+  };
 }
 
 /**
@@ -283,13 +292,12 @@ function rememberTerminal(s: TerminalSession) {
   setDevices(devices.remember(store.get().devices, seen, Date.now()));
 }
 
-/** 画质改了：同时记住到当前设备和全局默认（保证重启后与新设备都能沿用） */
+/** 画质改了：同时记住到当前设备、全局默认并同步到账号云端 */
 function rememberQuality(s: RemoteSession) {
   setDevices(devices.patchDevice(store.get().devices, s, { quality: s.settings }));
   store.setDefaultQuality(s.settings);
-  if (isDesktopCustomAvailable()) {
-    void phase2Api.qualityPrefsSave({ defaultQuality: s.settings }).catch(() => {});
-  }
+  store.patchDevicePrefLocal(s.hostKey, s.code, { quality: s.settings });
+  persistDeviceSessionPref(s.hostKey, s.code, { quality: s.settings });
 }
 
 /** 输入偏好按设备记住（只更新已经记下的） */

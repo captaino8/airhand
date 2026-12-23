@@ -14,6 +14,59 @@ import type { DesktopMode, RemoteSession } from "./session";
 import type { TerminalSession } from "./terminal";
 import { TOOLBAR_EDGES, type ToolbarEdge } from "./toolbar";
 
+export interface SavedVirtualDisplayPref {
+  width: number;
+  height: number;
+  scale: number;
+  follow: boolean;
+}
+
+export interface SavedDeviceSessionPref {
+  quality?: {
+    fps: number;
+    bitrateKbps: number;
+    maxShort: number;
+    adaptive: boolean;
+    codec: string;
+  } | null;
+  virtualDisplay?: SavedVirtualDisplayPref | null;
+  audio?: boolean | null;
+  hostMute?: boolean | null;
+  privacy?: boolean | null;
+}
+
+export interface HydratedAccountPrefs {
+  enhance?: EnhanceLevel;
+  defaultQuality?: QualitySettings;
+  localCursor?: boolean;
+  softwareCursor?: boolean;
+  scrollStyle?: ScrollStyle;
+  toolbarEdge?: ToolbarEdge;
+  route?: RoutePolicy;
+  devicePrefs?: Record<string, SavedDeviceSessionPref>;
+  signedIn?: boolean;
+}
+
+type PrefPersistHook = (
+  diskPatch: Record<string, unknown>,
+  desktopCloudPatch?: Record<string, unknown>,
+  sharedCloudPatch?: Record<string, unknown>,
+) => void;
+
+let prefPersistHook: PrefPersistHook | null = null;
+
+export function setPrefPersistHook(hook: PrefPersistHook | null) {
+  prefPersistHook = hook;
+}
+
+function normalizeDevicePrefKey(hostKey?: string | null, code?: string | null): string | null {
+  const hk = hostKey?.trim().toLowerCase();
+  if (hk && hk.length === 64) return `hk:${hk}`;
+  const c = code?.replace(/\D/g, "");
+  if (c && c.length === 6) return `code:${c}`;
+  return null;
+}
+
 /** 一个标签里的连接：桌面（画面）或者终端（见 terminal.ts） */
 export type Session = RemoteSession | TerminalSession;
 
@@ -121,8 +174,12 @@ interface State {
   localCursor: boolean;
   /** 在本机用图片代替系统指针，不改变发给对方的坐标或画质设置。 */
   softwareCursor: boolean;
-  /** 原始大小显示、画面比窗口大时画面怎么跟着指针移动（所有会话通用，见 scroll-style.ts） */
+  /** 滚屏方式（所有会话通用，见 scroll-style.ts） */
   scrollStyle: ScrollStyle;
+  /** 按设备记住的会话偏好（画质、被控端分辨率、声音、静音、防窥），来自本地磁盘与云账号同步 */
+  devicePrefs: Record<string, SavedDeviceSessionPref>;
+  /** 当前是否已登录云账号（用于在面板上展示“已同步至账号”标识） */
+  accountSignedIn: boolean;
 }
 
 const MAX_RECENT = 8;
@@ -134,7 +191,23 @@ const SCROLL_STYLE_KEY = "airhand.scrollStyle";
 const TOOLBAR_EDGE_KEY = "airhand.toolbarEdge";
 const ROUTE_KEY = "airhand.route";
 
+type InjectedQualityPrefs = {
+  enhance?: string | null;
+  defaultQuality?: Partial<QualitySettings> | null;
+  localCursor?: boolean | null;
+  scrollStyle?: string | null;
+  toolbarEdge?: string | null;
+  route?: string | null;
+  devicePrefs?: Record<string, SavedDeviceSessionPref> | null;
+};
+
+function injectedQualityPrefs(): InjectedQualityPrefs | undefined {
+  return (globalThis as { __AIRHAND_QUALITY_PREFS__?: InjectedQualityPrefs }).__AIRHAND_QUALITY_PREFS__;
+}
+
 function loadRoute(): RoutePolicy {
+  const injected = injectedQualityPrefs()?.route;
+  if (injected === "preferDirect" || injected === "relayOnly" || injected === "auto") return injected;
   try {
     const v = globalThis.localStorage?.getItem(ROUTE_KEY);
     return v === "preferDirect" || v === "relayOnly" ? v : "auto";
@@ -145,6 +218,9 @@ function loadRoute(): RoutePolicy {
 
 /** 没设置过或无法读取时，仍然从顶部唤出。 */
 function loadToolbarEdge(): ToolbarEdge {
+  const injected = injectedQualityPrefs()?.toolbarEdge;
+  const hit = TOOLBAR_EDGES.find((edge) => edge === injected);
+  if (hit) return hit;
   try {
     const v = globalThis.localStorage?.getItem(TOOLBAR_EDGE_KEY);
     return TOOLBAR_EDGES.find((edge) => edge === v) ?? "top";
@@ -153,16 +229,17 @@ function loadToolbarEdge(): ToolbarEdge {
   }
 }
 
-type InjectedQualityPrefs = {
-  enhance?: string | null;
-  defaultQuality?: Partial<QualitySettings> | null;
-};
-
-function injectedQualityPrefs(): InjectedQualityPrefs | undefined {
-  return (globalThis as { __AIRHAND_QUALITY_PREFS__?: InjectedQualityPrefs }).__AIRHAND_QUALITY_PREFS__;
+function loadDevicePrefs(): Record<string, SavedDeviceSessionPref> {
+  const injected = injectedQualityPrefs()?.devicePrefs;
+  if (injected && typeof injected === "object") {
+    return { ...injected };
+  }
+  return {};
 }
 
-function sanitizeQuality(raw: Partial<QualitySettings> | null | undefined): QualitySettings | null {
+function sanitizeQuality(
+  raw: { fps?: unknown; bitrateKbps?: unknown; maxShort?: unknown; adaptive?: unknown; codec?: unknown } | null | undefined,
+): QualitySettings | null {
   if (!raw || typeof raw !== "object") return null;
   const fps = typeof raw.fps === "number" && raw.fps >= 1 && raw.fps <= 240 ? raw.fps : null;
   const bitrateKbps =
@@ -206,13 +283,32 @@ export function loadDefaultQuality(): QualitySettings | null {
   }
 }
 
-/** 选出连接设备时应使用的画质：优先该设备上次记住的画质，其次全局上次调好的画质，最后才是预设 */
+/** 查找某台设备记住的桌面会话偏好（优先按 hostKey，再按控制码） */
+export function lookupDevicePref(
+  hostKey?: string | null,
+  code?: string | null,
+): SavedDeviceSessionPref | null {
+  const hk = hostKey?.trim().toLowerCase();
+  if (hk && hk.length === 64 && state.devicePrefs[`hk:${hk}`]) {
+    return state.devicePrefs[`hk:${hk}`];
+  }
+  const c = code?.replace(/\D/g, "");
+  if (c && c.length === 6 && state.devicePrefs[`code:${c}`]) {
+    return state.devicePrefs[`code:${c}`];
+  }
+  return null;
+}
+
+/** 选出连接设备时应使用的画质：优先云账号/本机按设备记住的画质，其次设备记录画质、全局默认画质，最后才是预设 */
 export function resolveInitialQuality(
   existing: QualitySettings | null | undefined,
   preset: PresetId,
   decoders: Codec[],
+  hostKey?: string | null,
+  code?: string | null,
 ): QualitySettings {
-  const base = existing ?? state.defaultQuality;
+  const prefQ = sanitizeQuality(lookupDevicePref(hostKey, code)?.quality);
+  const base = prefQ ?? existing ?? state.defaultQuality;
   if (base) {
     const codec = decoders.includes(base.codec) ? base.codec : bestCodec(decoders);
     return { ...base, codec };
@@ -220,8 +316,10 @@ export function resolveInitialQuality(
   return presetSettings(preset, bestCodec(decoders));
 }
 
-/** 本地光标的设置（读不到就是打开） */
+/** 本地光标的设置（桌面版优先读磁盘注入，读不到就是打开） */
 export function loadLocalCursor(): boolean {
+  const injected = injectedQualityPrefs()?.localCursor;
+  if (typeof injected === "boolean") return injected;
   try {
     return globalThis.localStorage?.getItem(LOCAL_CURSOR_KEY) !== "0";
   } catch {
@@ -240,8 +338,11 @@ function loadSoftwareCursor(): boolean {
   }
 }
 
-/** 滚屏方式的设置（读不到就是自动滚动） */
+/** 滚屏方式的设置（桌面版优先读磁盘注入，读不到就是自动滚动） */
 export function loadScrollStyle(): ScrollStyle {
+  const injected = injectedQualityPrefs()?.scrollStyle;
+  const hit = SCROLL_STYLES.find((m) => m === injected);
+  if (hit) return hit;
   try {
     const v = globalThis.localStorage?.getItem(SCROLL_STYLE_KEY);
     return SCROLL_STYLES.find((m) => m === v) ?? "auto";
@@ -297,6 +398,8 @@ let state: State = {
   localCursor: loadLocalCursor(),
   softwareCursor: loadSoftwareCursor(),
   scrollStyle: loadScrollStyle(),
+  devicePrefs: loadDevicePrefs(),
+  accountSignedIn: false,
 };
 
 const listeners = new Set<() => void>();
@@ -443,17 +546,20 @@ export const store = {
   setRoute: (route: RoutePolicy) => {
     saveLocal(ROUTE_KEY, route);
     set({ route });
+    prefPersistHook?.({ route }, { route }, { route });
   },
   setToolbarEdge: (toolbarEdge: ToolbarEdge) => {
     if (toolbarEdge === state.toolbarEdge) return;
     saveLocal(TOOLBAR_EDGE_KEY, toolbarEdge);
     set({ toolbarEdge });
+    prefPersistHook?.({ toolbarEdge }, { toolbarEdge });
   },
   /** 画面增强：记下来，所有会话马上按它重画 */
   setEnhance: (enhance: EnhanceLevel) => {
     if (enhance === state.enhance) return;
     saveLocal(ENHANCE_KEY, enhance);
     set({ enhance });
+    prefPersistHook?.({ enhance }, { enhance });
     for (const s of state.sessions.filter(isDesktop)) s.refreshLayout();
   },
   setDefaultQuality: (defaultQuality: QualitySettings) => {
@@ -466,12 +572,14 @@ export const store = {
     };
     saveLocal(DEFAULT_QUALITY_KEY, JSON.stringify(clean));
     set({ defaultQuality: clean });
+    prefPersistHook?.({ defaultQuality: clean }, { defaultQuality: clean }, { defaultQuality: clean });
   },
   /** 画面里有光标时显不显示本机的光标：记下来，所有会话马上换指针 */
   setLocalCursor: (localCursor: boolean) => {
     if (localCursor === state.localCursor) return;
     saveLocal(LOCAL_CURSOR_KEY, localCursor ? "1" : "0");
     set({ localCursor });
+    prefPersistHook?.({ localCursor }, { localCursor });
     for (const s of state.sessions.filter(isDesktop)) s.refreshCursor();
   },
   setSoftwareCursor: (softwareCursor: boolean) => {
@@ -479,6 +587,7 @@ export const store = {
     if (api.saveSoftwareCursor) void api.saveSoftwareCursor(softwareCursor).catch(console.warn);
     else saveLocal(SOFTWARE_CURSOR_KEY, softwareCursor ? "1" : "0");
     set({ softwareCursor });
+    prefPersistHook?.({}, { softwareCursor });
     for (const s of state.sessions.filter(isDesktop)) s.refreshCursor();
   },
   /** 滚屏方式：记下来，下一次移动指针时生效 */
@@ -486,6 +595,64 @@ export const store = {
     if (scrollStyle === state.scrollStyle) return;
     saveLocal(SCROLL_STYLE_KEY, scrollStyle);
     set({ scrollStyle });
+    prefPersistHook?.({ scrollStyle }, { scrollStyle });
+  },
+  patchDevicePrefLocal: (hostKey: string | null | undefined, code: string | null | undefined, patch: SavedDeviceSessionPref) => {
+    const next = { ...state.devicePrefs };
+    const k = normalizeDevicePrefKey(hostKey, code);
+    if (k) next[k] = { ...next[k], ...patch };
+    const c = code?.replace(/\D/g, "");
+    if (c && c.length === 6) next[`code:${c}`] = { ...next[`code:${c}`], ...patch };
+    set({ devicePrefs: next });
+  },
+  applyHydratedAccountPrefs: (data: HydratedAccountPrefs) => {
+    const patch: Partial<State> = {};
+    if (typeof data.signedIn === "boolean") patch.accountSignedIn = data.signedIn;
+    if (data.enhance && data.enhance !== state.enhance) {
+      saveLocal(ENHANCE_KEY, data.enhance);
+      patch.enhance = data.enhance;
+    }
+    if (data.defaultQuality) {
+      saveLocal(DEFAULT_QUALITY_KEY, JSON.stringify(data.defaultQuality));
+      patch.defaultQuality = data.defaultQuality;
+    }
+    if (typeof data.localCursor === "boolean" && data.localCursor !== state.localCursor) {
+      saveLocal(LOCAL_CURSOR_KEY, data.localCursor ? "1" : "0");
+      patch.localCursor = data.localCursor;
+    }
+    if (typeof data.softwareCursor === "boolean" && data.softwareCursor !== state.softwareCursor) {
+      if (api.saveSoftwareCursor) void api.saveSoftwareCursor(data.softwareCursor).catch(console.warn);
+      else saveLocal(SOFTWARE_CURSOR_KEY, data.softwareCursor ? "1" : "0");
+      patch.softwareCursor = data.softwareCursor;
+    }
+    if (data.scrollStyle && data.scrollStyle !== state.scrollStyle) {
+      saveLocal(SCROLL_STYLE_KEY, data.scrollStyle);
+      patch.scrollStyle = data.scrollStyle;
+    }
+    if (data.toolbarEdge && data.toolbarEdge !== state.toolbarEdge) {
+      saveLocal(TOOLBAR_EDGE_KEY, data.toolbarEdge);
+      patch.toolbarEdge = data.toolbarEdge;
+    }
+    if (data.route && data.route !== state.route) {
+      saveLocal(ROUTE_KEY, data.route);
+      patch.route = data.route;
+    }
+    if (data.devicePrefs && Object.keys(data.devicePrefs).length > 0) {
+      const merged = { ...state.devicePrefs };
+      for (const [k, v] of Object.entries(data.devicePrefs)) {
+        merged[k] = { ...merged[k], ...v };
+      }
+      patch.devicePrefs = merged;
+    }
+    if (Object.keys(patch).length > 0) {
+      set(patch);
+      if (patch.enhance) {
+        for (const s of state.sessions.filter(isDesktop)) s.refreshLayout();
+      }
+      if (patch.localCursor !== undefined || patch.softwareCursor !== undefined) {
+        for (const s of state.sessions.filter(isDesktop)) s.refreshCursor();
+      }
+    }
   },
 
   // ── 标签 ──

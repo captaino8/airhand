@@ -12,8 +12,18 @@ import { api } from "./lib/api";
 import { supportedDecoders } from "./lib/codec";
 import { setLang, useLang } from "./lib/i18n";
 import { markPlatform } from "./lib/platform";
-import { isDesktop, observeServer, store, useStore } from "./lib/store";
+import { isDesktop, observeServer, setPrefPersistHook, store, useStore } from "./lib/store";
 import { watchVisibility } from "./lib/visibility";
+import {
+  persistControllerPref,
+  pullAccountPreferencesAndHydrate,
+  registerHydrateHandler,
+} from "./custom/account-prefs-sync";
+
+registerHydrateHandler((data) => store.applyHydratedAccountPrefs(data));
+setPrefPersistHook((disk, desktopCloud, sharedCloud) =>
+  persistControllerPref(disk, desktopCloud, sharedCloud),
+);
 
 markPlatform();
 
@@ -81,6 +91,7 @@ function Main() {
     void api.updates?.status().then(store.setUpdate);
     void loadDevices();
     void supportedDecoders().then(store.setDecoders);
+    void pullAccountPreferencesAndHydrate();
     // 关闭窗口（标题栏的关闭按钮、任务栏、Alt+F4、macOS 的红灯）：有会话时先确认
     const unClose = api.frame?.onCloseRequested(allowClose);
     const onKey = (e: KeyboardEvent) => {

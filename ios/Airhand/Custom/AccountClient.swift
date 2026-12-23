@@ -5,6 +5,63 @@
 import CryptoKit
 import Foundation
 
+public struct CloudVirtualDisplayPref: Codable, Equatable, Sendable {
+    public let width: Int
+    public let height: Int
+    public let scale: Int
+    public let follow: Bool
+
+    public init(width: Int, height: Int, scale: Int = 0, follow: Bool = false) {
+        self.width = width
+        self.height = height
+        self.scale = scale
+        self.follow = follow
+    }
+}
+
+public struct CloudQualityPref: Codable, Equatable, Sendable {
+    public let fps: Int
+    public let bitrateKbps: Int
+    public let maxShort: Int
+    public let adaptive: Bool
+    public let codec: String
+
+    public init(fps: Int, bitrateKbps: Int, maxShort: Int, adaptive: Bool, codec: String) {
+        self.fps = fps
+        self.bitrateKbps = bitrateKbps
+        self.maxShort = maxShort
+        self.adaptive = adaptive
+        self.codec = codec
+    }
+}
+
+public struct CloudDeviceSlotPref: Codable, Equatable, Sendable {
+    public var quality: CloudQualityPref?
+    public var virtualDisplay: CloudVirtualDisplayPref?
+    public var audio: Bool?
+    public var hostMute: Bool?
+    public var privacy: Bool?
+
+    public init(
+        quality: CloudQualityPref? = nil,
+        virtualDisplay: CloudVirtualDisplayPref? = nil,
+        audio: Bool? = nil,
+        hostMute: Bool? = nil,
+        privacy: Bool? = nil
+    ) {
+        self.quality = quality
+        self.virtualDisplay = virtualDisplay
+        self.audio = audio
+        self.hostMute = hostMute
+        self.privacy = privacy
+    }
+}
+
+public struct CloudDeviceConfig: Codable, Equatable, Sendable {
+    public var mobile: CloudDeviceSlotPref?
+    public var desktop: CloudDeviceSlotPref?
+}
+
 public struct CloudAccountDevice: Codable, Identifiable, Sendable {
     public let id: String
     public let hostKey: String
@@ -17,6 +74,7 @@ public struct CloudAccountDevice: Codable, Identifiable, Sendable {
     public let platform: String
     public let macAddrs: [String]
     public let lanAddrs: [String]
+    public let config: CloudDeviceConfig?
     public let locked: Bool
     public let online: Bool
     public let lastSeenMs: Int64
@@ -170,6 +228,18 @@ public actor AccountSidecarClient {
         _ = try await requestRaw(method: "POST", path: "/api/v1/devices/\(deviceId)/kick", body: nil, auth: true)
     }
 
+    public func fetchPreferencesData() async throws -> Data {
+        try await requestRaw(method: "GET", path: "/api/v1/preferences", body: nil, auth: true)
+    }
+
+    public func savePreferencesData(_ jsonData: Data) async throws {
+        _ = try await requestRawData(method: "PUT", path: "/api/v1/preferences", bodyData: jsonData, auth: true)
+    }
+
+    public func patchDeviceConfigData(deviceId: String, jsonData: Data) async throws {
+        _ = try await requestRawData(method: "PATCH", path: "/api/v1/devices/\(deviceId)", bodyData: jsonData, auth: true)
+    }
+
     public func redeemGuestCode(_ code: String) async throws -> GuestAssistInfo {
         let body: [String: Any] = ["code": code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()]
         return try await request(method: "POST", path: "/api/v1/guest-codes/redeem", body: body, auth: false)
@@ -181,6 +251,11 @@ public actor AccountSidecarClient {
     }
 
     private func requestRaw(method: String, path: String, body: [String: Any]?, auth: Bool) async throws -> Data {
+        let bodyData = try body.map { try JSONSerialization.data(withJSONObject: $0) }
+        return try await requestRawData(method: method, path: path, bodyData: bodyData, auth: auth)
+    }
+
+    private func requestRawData(method: String, path: String, bodyData: Data?, auth: Bool) async throws -> Data {
         guard let url = URL(string: "\(serverURL)\(path)") else {
             throw AccountClientError.invalidURL
         }
@@ -190,9 +265,9 @@ public actor AccountSidecarClient {
             guard let token else { throw AccountClientError.unauthorized }
             req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
-        if let body {
+        if let bodyData {
             req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            req.httpBody = try JSONSerialization.data(withJSONObject: body)
+            req.httpBody = bodyData
         }
         let (data, response) = try await session.data(for: req)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 500

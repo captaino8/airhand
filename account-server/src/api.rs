@@ -217,6 +217,29 @@ pub fn handle(state: &Arc<AppState>, req: &HttpRequest) -> HttpResponse {
             );
             HttpResponse::ok(&json!({ "ok": true }))
         }),
+        ("GET", "/api/v1/preferences") => with_auth(state, req, |claims| {
+            match state.db.get_user_preferences(claims.sub) {
+                Ok(rec) => HttpResponse::ok(&rec),
+                Err(e) => HttpResponse::error(500, e.to_string()),
+            }
+        }),
+        ("PUT", "/api/v1/preferences") | ("PATCH", "/api/v1/preferences") => {
+            with_auth(state, req, |claims| {
+                let raw: serde_json::Value = match req.json() {
+                    Ok(v) => v,
+                    Err(e) => return HttpResponse::error(400, format!("invalid preferences: {e}")),
+                };
+                let patch = raw
+                    .get("preferences")
+                    .filter(|v| v.is_object())
+                    .cloned()
+                    .unwrap_or(raw);
+                match state.db.merge_user_preferences(claims.sub, patch) {
+                    Ok(rec) => HttpResponse::ok(&rec),
+                    Err(e) => HttpResponse::error(400, e.to_string()),
+                }
+            })
+        }
         ("GET", "/api/v1/devices") => with_auth(state, req, |claims| match state.db.list_devices(claims.sub) {
             Ok(devices) => HttpResponse::ok(&json!({ "devices": devices })),
             Err(e) => HttpResponse::error(500, e.to_string()),

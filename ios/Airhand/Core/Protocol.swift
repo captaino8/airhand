@@ -109,6 +109,8 @@ enum Commands {
         return c
     }
     static func clipboard(_ sid: UInt32, _ text: String) -> JSON { var c = cmd("clipboard", sid); c["text"] = text; return c }
+    /// Fork Phase 2: send E2E unlock password over the verified Noise channel (handled by host LaunchDaemon / Windows secure desktop).
+    static func unlock(_ sid: UInt32, _ password: String) -> JSON { var c = cmd("unlock", sid); c["password"] = password; return c }
     static func disconnect(_ sid: UInt32) -> JSON { cmd("disconnect", sid) }
 
     // ── 远程终端（见 TerminalSession.swift 和 Rust 的 airhand_proto::terminal）──

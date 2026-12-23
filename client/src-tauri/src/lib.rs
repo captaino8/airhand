@@ -1263,6 +1263,8 @@ pub fn run() {
             custom::commands::custom_chroma444_set,
             custom::commands::custom_quality_prefs_get,
             custom::commands::custom_quality_prefs_save,
+            custom::commands::custom_account_preferences_get,
+            custom::commands::custom_account_preferences_save,
             custom::commands::custom_account_devices,
             custom::commands::custom_account_sync_relays,
             custom::commands::custom_account_patch_device,

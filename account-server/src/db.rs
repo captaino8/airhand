@@ -160,6 +160,13 @@ pub struct AdminUserInfo {
     pub device_count: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserPreferencesRecord {
+    pub preferences: Value,
+    pub updated_at: i64,
+}
+
 impl Db {
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent()
@@ -264,6 +271,12 @@ impl Db {
                 platform TEXT NOT NULL DEFAULT '',
                 last_seen_ms INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (user_id, controller_key)
+            );
+
+            CREATE TABLE IF NOT EXISTS user_preferences (
+                user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                prefs_json TEXT NOT NULL DEFAULT '{}',
+                updated_at INTEGER NOT NULL DEFAULT 0
             );
             ",
         )?;
@@ -642,6 +655,63 @@ impl Db {
         Ok(rows)
     }
 
+    pub fn get_user_preferences(&self, user_id: i64) -> Result<UserPreferencesRecord> {
+        let conn = self.conn.lock().unwrap();
+        let row: Option<(String, i64)> = conn
+            .query_row(
+                "SELECT prefs_json, updated_at FROM user_preferences WHERE user_id = ?1",
+                params![user_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        match row {
+            Some((raw, updated_at)) => {
+                let preferences = serde_json::from_str(&raw).unwrap_or_else(|_| Value::Object(Default::default()));
+                Ok(UserPreferencesRecord { preferences, updated_at })
+            }
+            None => Ok(UserPreferencesRecord {
+                preferences: Value::Object(Default::default()),
+                updated_at: 0,
+            }),
+        }
+    }
+
+    pub fn merge_user_preferences(&self, user_id: i64, patch: Value) -> Result<UserPreferencesRecord> {
+        if !patch.is_object() {
+            bail!("preferences must be a JSON object");
+        }
+        let now = now_ms();
+        let conn = self.conn.lock().unwrap();
+        let existing_raw: Option<String> = conn
+            .query_row(
+                "SELECT prefs_json FROM user_preferences WHERE user_id = ?1",
+                params![user_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let mut merged = existing_raw
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .filter(|v| v.is_object())
+            .unwrap_or_else(|| Value::Object(Default::default()));
+        merge_json_objects(&mut merged, patch);
+        let serialized = serde_json::to_string(&merged)?;
+        if serialized.len() > 256 * 1024 {
+            bail!("preferences payload exceeds 256 KiB limit");
+        }
+        conn.execute(
+            "INSERT INTO user_preferences (user_id, prefs_json, updated_at)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(user_id) DO UPDATE SET
+                 prefs_json = excluded.prefs_json,
+                 updated_at = excluded.updated_at",
+            params![user_id, serialized, now],
+        )?;
+        Ok(UserPreferencesRecord {
+            preferences: merged,
+            updated_at: now,
+        })
+    }
+
     pub fn patch_device(&self, user_id: i64, device_id: &str, patch: DevicePatch) -> Result<bool> {
         let conn = self.conn.lock().unwrap();
         let now = now_ms();
@@ -651,11 +721,33 @@ impl Db {
         let group_name = patch
             .group_name
             .map(|s| s.trim().chars().take(60).collect::<String>());
-        let config_json = patch
-            .config
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()?;
+        let config_json = if let Some(patch_cfg) = patch.config {
+            let existing_raw: Option<Option<String>> = conn
+                .query_row(
+                    "SELECT config_json FROM devices WHERE id = ?1 AND user_id = ?2",
+                    params![device_id, user_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let merged = if patch_cfg.is_object() {
+                let mut base = existing_raw
+                    .flatten()
+                    .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                    .filter(|v| v.is_object())
+                    .unwrap_or_else(|| Value::Object(Default::default()));
+                merge_json_objects(&mut base, patch_cfg);
+                base
+            } else {
+                patch_cfg
+            };
+            let s = serde_json::to_string(&merged)?;
+            if s.len() > 64 * 1024 {
+                bail!("device config exceeds 64 KiB limit");
+            }
+            Some(s)
+        } else {
+            None
+        };
         let macs_json = patch
             .mac_addrs
             .as_ref()
@@ -1112,6 +1204,26 @@ impl Db {
     }
 }
 
+fn merge_json_objects(target: &mut Value, patch: Value) {
+    match (target, patch) {
+        (Value::Object(dst), Value::Object(src)) => {
+            for (k, v) in src {
+                if v.is_null() {
+                    dst.remove(&k);
+                } else if let Some(existing) = dst.get_mut(&k)
+                    && existing.is_object()
+                    && v.is_object()
+                {
+                    merge_json_objects(existing, v);
+                } else {
+                    dst.insert(k, v);
+                }
+            }
+        }
+        (dst, src) => *dst = src,
+    }
+}
+
 fn normalize_hex_key(raw: &str, field: &str) -> Result<String> {
     let key = raw.trim().to_ascii_lowercase();
     if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -1222,6 +1334,96 @@ mod same_account_tests {
         assert!(db.delete_device(user.id, &reply.device_id).unwrap());
         let after_delete = db.list_trusted_controller_keys(user.id).unwrap();
         assert!(after_delete.is_empty());
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn user_preferences_and_device_config_merge_cleanly() {
+        let dir = std::env::temp_dir().join(format!("ah-prefs-test-{}", random_hex(6)));
+        let db = Db::open(&dir.join("acct.db")).unwrap();
+        let user = db.create_user("13800138001", "hash").unwrap();
+
+        let empty = db.get_user_preferences(user.id).unwrap();
+        assert_eq!(empty.preferences, serde_json::json!({}));
+
+        let first = db
+            .merge_user_preferences(
+                user.id,
+                serde_json::json!({
+                    "desktop": { "enhance": "medium", "route": "preferDirect" },
+                    "shared": { "preset": "native" }
+                }),
+            )
+            .unwrap();
+        assert_eq!(first.preferences["desktop"]["enhance"], "medium");
+
+        // Mobile patch must not clobber desktop preferences.
+        let second = db
+            .merge_user_preferences(
+                user.id,
+                serde_json::json!({
+                    "mobile": { "touchMode": "touch", "followPhoneOrientation": true },
+                    "desktop": { "toolbarEdge": "bottom" }
+                }),
+            )
+            .unwrap();
+        assert_eq!(second.preferences["desktop"]["enhance"], "medium");
+        assert_eq!(second.preferences["desktop"]["toolbarEdge"], "bottom");
+        assert_eq!(second.preferences["mobile"]["touchMode"], "touch");
+        assert_eq!(second.preferences["shared"]["preset"], "native");
+
+        // Device config merges desktop & mobile slots without overwriting each other.
+        let reply = db
+            .heartbeat(
+                user.id,
+                "",
+                HeartbeatInput {
+                    device_id: None,
+                    host_key: "d".repeat(64),
+                    controller_key: None,
+                    relay_server: "127.0.0.1:443".into(),
+                    control_code: "654321".into(),
+                    name: "Studio Mac".into(),
+                    os: "macOS".into(),
+                    platform: "mac".into(),
+                    mac_addrs: vec![],
+                    lan_addrs: vec![],
+                    locked: false,
+                    config: None,
+                },
+            )
+            .unwrap();
+        assert!(
+            db.patch_device(
+                user.id,
+                &reply.device_id,
+                DevicePatch {
+                    alias: None,
+                    group_name: None,
+                    config: Some(serde_json::json!({ "desktop": { "quality": { "fps": 120 } } })),
+                    mac_addrs: None,
+                },
+            )
+            .unwrap()
+        );
+        assert!(
+            db.patch_device(
+                user.id,
+                &reply.device_id,
+                DevicePatch {
+                    alias: None,
+                    group_name: None,
+                    config: Some(serde_json::json!({ "mobile": { "virtualDisplay": { "follow": true } } })),
+                    mac_addrs: None,
+                },
+            )
+            .unwrap()
+        );
+        let devices = db.list_devices(user.id).unwrap();
+        let cfg = devices[0].config.as_ref().unwrap();
+        assert_eq!(cfg["desktop"]["quality"]["fps"], 120);
+        assert_eq!(cfg["mobile"]["virtualDisplay"]["follow"], true);
 
         let _ = std::fs::remove_dir_all(dir);
     }

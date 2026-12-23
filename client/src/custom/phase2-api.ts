@@ -23,6 +23,7 @@ export interface CloudDevice {
   platform: string;
   macAddrs: string[];
   lanAddrs: string[];
+  config?: Record<string, unknown> | null;
   locked: boolean;
   online: boolean;
   lastSeenMs: number;
@@ -102,6 +103,27 @@ export interface Chroma444Status {
   detail: string | null;
 }
 
+export interface SavedVirtualDisplayPref {
+  width: number;
+  height: number;
+  scale: number;
+  follow: boolean;
+}
+
+export interface SavedDeviceSessionPref {
+  quality?: {
+    fps: number;
+    bitrateKbps: number;
+    maxShort: number;
+    adaptive: boolean;
+    codec: string;
+  } | null;
+  virtualDisplay?: SavedVirtualDisplayPref | null;
+  audio?: boolean | null;
+  hostMute?: boolean | null;
+  privacy?: boolean | null;
+}
+
 export interface QualityPrefs {
   enhance?: string | null;
   defaultQuality?: {
@@ -111,6 +133,30 @@ export interface QualityPrefs {
     adaptive: boolean;
     codec: string;
   } | null;
+  localCursor?: boolean | null;
+  scrollStyle?: string | null;
+  toolbarEdge?: string | null;
+  route?: string | null;
+  audioDefault?: boolean | null;
+  devicePrefs?: Record<string, SavedDeviceSessionPref> | null;
+}
+
+export interface QualityPrefsPatch {
+  enhance?: string | null;
+  defaultQuality?: QualityPrefs["defaultQuality"];
+  localCursor?: boolean | null;
+  scrollStyle?: string | null;
+  toolbarEdge?: string | null;
+  route?: string | null;
+  audioDefault?: boolean | null;
+  deviceKey?: string | null;
+  devicePref?: SavedDeviceSessionPref | null;
+  devicePrefs?: Record<string, SavedDeviceSessionPref> | null;
+}
+
+export interface AccountPreferencesReply {
+  preferences: Record<string, unknown>;
+  updatedAt: number;
 }
 
 export function isDesktopCustomAvailable(): boolean {
@@ -135,18 +181,29 @@ export const phase2Api = {
     call<void>("custom_account_change_password", { currentPassword, newPassword }),
   chroma444Status: () => call<Chroma444Status>("custom_chroma444_status"),
   chroma444Set: (enabled: boolean) => call<Chroma444Status>("custom_chroma444_set", { enabled }),
-  qualityPrefsSave: (patch: { enhance?: string; defaultQuality?: QualityPrefs["defaultQuality"] }) =>
-    call<QualityPrefs>("custom_quality_prefs_save", {
-      enhance: patch.enhance ?? null,
-      defaultQuality: patch.defaultQuality ?? null,
-    }),
+  qualityPrefsGet: () => call<QualityPrefs>("custom_quality_prefs_get"),
+  qualityPrefsSave: (patch: QualityPrefsPatch) =>
+    call<QualityPrefs>("custom_quality_prefs_save", { patch }),
+  accountPreferencesGet: () => call<AccountPreferencesReply>("custom_account_preferences_get"),
+  accountPreferencesSave: (preferences: Record<string, unknown>) =>
+    call<AccountPreferencesReply>("custom_account_preferences_save", { preferences }),
   accountDevices: () => call<CloudDevice[]>("custom_account_devices"),
   accountSyncRelays: () =>
     call<{ id: number; name: string; server: string; fingerprint: string; isPrimary: boolean }[]>(
       "custom_account_sync_relays",
     ),
-  accountPatchDevice: (deviceId: string, alias: string | null, groupName: string | null) =>
-    call<void>("custom_account_patch_device", { deviceId, alias, groupName }),
+  accountPatchDevice: (
+    deviceId: string,
+    alias: string | null,
+    groupName: string | null,
+    config?: Record<string, unknown> | null,
+  ) =>
+    call<void>("custom_account_patch_device", {
+      deviceId,
+      alias,
+      groupName,
+      config: config ?? null,
+    }),
   accountDeleteDevice: (deviceId: string) =>
     call<void>("custom_account_delete_device", { deviceId }),
   accountKickDevice: (deviceId: string) =>
