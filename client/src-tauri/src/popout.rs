@@ -7,7 +7,8 @@
 //! 不用另外连一次对方）。
 //!
 //! 网址 # 后面是界面选好的窗口 label：之后全屏、关闭都由控制台按它调这里的命令
-//! （网页全屏不会让 WebView2 的窗口变大；`window.close()` 在 macOS 上没有反应，在 Linux 上只关掉网页、留下空窗口）。
+//! （Windows 的网页全屏和窗口全屏分开处理，见 [`crate::fullscreen`]；`window.close()` 在 macOS 上没有反应，
+//! 在 Linux 上只关掉网页、留下空窗口）。
 //!
 //! 弹出的窗口带系统的标题栏（不像控制台是无边框的），全屏就是窗口本身的全屏：没有控制台那样被拖动边缘
 //! 改大小拦住顶端的问题（见 [`crate::fullscreen`]）。macOS 上是系统全屏（单独的桌面空间）。
@@ -20,7 +21,7 @@ use tauri::{
 use tracing::warn;
 
 /// 弹出窗口的 label 都以它开头（界面在网址的 # 后面给出完整的 label）
-const PREFIX: &str = "popout-";
+pub(crate) const PREFIX: &str = "popout-";
 /// 新窗口占它所在显示器可用区域的多少
 const SHARE: f64 = 0.8;
 
