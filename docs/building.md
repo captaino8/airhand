@@ -92,11 +92,11 @@ The output is under `client/src-tauri/target/release/`:
 
 ## Android (APK)
 
-Requirements: JDK 17 or later (the one bundled with Android Studio works), the Android SDK (platform 35) and NDK 27, Rust's Android targets and [cargo-ndk](https://github.com/bbqsrc/cargo-ndk):
+Requirements: JDK 17 or later (the one bundled with Android Studio works), the Android SDK (platform 36.1) and NDK 27, Rust's Android targets and [cargo-ndk](https://github.com/bbqsrc/cargo-ndk):
 
 ```bash
 # sdkmanager from the Android SDK (or tick them in Android Studio's SDK Manager)
-sdkmanager "platforms;android-35" "build-tools;36.0.0" "ndk;27.2.12479018"
+sdkmanager "platforms;android-36.1" "build-tools;36.0.0" "ndk;27.2.12479018"
 rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
 cargo install cargo-ndk
 ```
