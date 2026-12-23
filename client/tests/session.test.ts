@@ -804,7 +804,7 @@ function loadStore(prefs: Map<string, string>, extra: object = {}) {
     decoderSupport,
     DEFAULT_PRESET: "balanced", TOOLBAR_EDGES, ENHANCE_LEVELS: [], SCROLL_STYLES: [],
     localStorage: { getItem: (k: string) => prefs.get(k), setItem: (k: string, v: string) => prefs.set(k, v) },
-    api: {}, ...extra,
+    api: {}, OS: "linux", ...extra,
   });
 }
 
@@ -869,30 +869,32 @@ test("无法保存时本次仍可固定，过期的写入失败不影响之后�
   assert.equal(desktop.get().toolbarSaveFailed, false);
 });
 
-test("软件光标默认关闭，浏览器和桌面版分别保存，切换立即刷新所有桌面会话", () => {
+test("只有 Windows 桌面版默认全屏时自行绘制光标，尊重配置和网页版旧偏好", () => {
   const prefs = new Map<string, string>();
-  const web = loadStore(prefs);
-  assert.equal(web.get().softwareCursor, false);
-  const refreshed: number[] = [];
-  for (const id of [1, 2]) {
-    web.add({ id, kind: "desktop", setVisible() {}, setForeground() {}, refreshCursor() { refreshed.push(id); } });
+  const desktop = (OS: string, override: boolean | null = null) =>
+    loadStore(prefs, { OS, api: { kind: "desktop" }, __AIRHAND_SOFTWARE_CURSOR__: override });
+  const web = () => loadStore(prefs, { OS: "win", api: { kind: "web" } });
+  assert.equal(web().get().softwareCursor, false);
+  assert.equal(desktop("win").get().softwareCursor, "fullscreen");
+  assert.equal(desktop("mac").get().softwareCursor, false);
+  assert.equal(desktop("linux").get().softwareCursor, false);
+  prefs.set("airhand.softwareCursor", "1");
+  assert.equal(web().get().softwareCursor, true);
+  assert.equal(desktop("win").get().softwareCursor, "fullscreen");
+  assert.equal(desktop("win", false).get().softwareCursor, false);
+  assert.equal(desktop("win", true).get().softwareCursor, true);
+  assert.equal(desktop("mac", true).get().softwareCursor, true);
+});
+
+test("切换窗口全屏时同步刷新当前会话，不等下一帧或远端光标", () => {
+  const st = loadStore(new Map(), { OS: "win", api: { kind: "desktop" } });
+  const refreshed: unknown[] = [];
+  for (const id of ["a", "b"]) {
+    st.add({ id, kind: "desktop", setVisible() {}, setForeground() {}, refreshCursor() { refreshed.push([id, st.get().immersive]); } });
   }
-  web.setSoftwareCursor(true);
-  web.setSoftwareCursor(true);
-  assert.deepEqual(refreshed, [1, 2]);
-  assert.equal(loadStore(prefs).get().softwareCursor, true);
-  const saved: boolean[] = [];
-  const desktop = loadStore(prefs, {
-    __AIRHAND_SOFTWARE_CURSOR__: false,
-    api: { async saveSoftwareCursor(on: boolean) { saved.push(on); } },
-  });
-  assert.equal(desktop.get().softwareCursor, false, "桌面版优先读取配置而不是 localStorage");
-  desktop.setSoftwareCursor(true);
-  desktop.setSoftwareCursor(false);
-  assert.deepEqual(saved, [true, false]);
-  assert.equal(loadStore(prefs).get().softwareCursor, true);
-  web.setSoftwareCursor(false);
-  assert.equal(loadStore(prefs).get().softwareCursor, false);
+  st.setImmersive(true);
+  st.setImmersive(false);
+  assert.deepEqual(refreshed, [["b", true], ["b", false]]);
 });
 
 test("系统快捷键默认仅全屏，窗口接管只属于当前连接，不能操作时也不占用本机快捷键", () => {
@@ -1509,22 +1511,39 @@ test("光标画在画面里（对方拖动、缩放窗口）：默认照样显�
   assert.deepEqual(hidden, [false, false, false, false], "一直没有改发相对移动");
 });
 
-test("软件光标只替换自动和桌面模式的本机指针，主窗口和独立窗口一起生效，不要求对方画光标", () => {
+test("软件光标按主窗口和独立窗口各自的全屏状态切换，只替换自动和桌面模式的本机指针", () => {
   const { session: s, store, calls } = sessionHarness();
   const rendered: any[] = [];
   const input = (name: string) => ({
     mode: "auto", relative: false,
     cursor: { set(shape: string, software: boolean) { rendered.push([name, shape, software]); } },
   });
-  Object.assign(s, { input: input("main"), hostPlatform: "mac", cursorVisible: true });
-  s.popouts.set("B", { input: input("B") });
-  const check = (shape: string, software: boolean) => {
+  Object.assign(s, { input: input("main"), state: "live", hostPlatform: "mac", cursorVisible: true });
+  const popout = { fullscreen: false };
+  s.popouts.set("B", { input: input("B"), popout });
+  const check = (shape: string, main: boolean, other = main) => {
     s.refreshCursor();
-    assert.deepEqual(rendered.splice(0), [["main", shape, software], ["B", shape, software]]);
+    assert.deepEqual(rendered.splice(0), [["main", shape, main], ["B", shape, other]]);
   };
+  store.softwareCursor = "fullscreen";
+  store.immersive = false;
+  check("default", false);
+  store.immersive = true;
+  check("default", true, false);
+  popout.fullscreen = true;
+  check("default", true);
+  store.immersive = false;
+  check("default", false, true);
+  store.softwareCursor = false;
   check("default", false);
   store.softwareCursor = true;
   check("default", true);
+  s.annotating = true;
+  check("default", false);
+  s.annotating = false;
+  s.hostPlatform = "android";
+  check("default", false);
+  s.hostPlatform = "mac";
   assert.equal(s.effectiveSettings().drawCursor, undefined);
   s.cursorInFrame = true;
   store.localCursor = false;
@@ -1544,6 +1563,31 @@ test("软件光标只替换自动和桌面模式的本机指针，主窗口和�
   s.mode = "viewOnly";
   check("default", false);
   assert.deepEqual(calls, []);
+});
+
+test("后台会话断开或重连时，独立窗口不等主画面重新挂载就停用软件光标", async () => {
+  for (const retry of [false, true]) {
+    const h = sessionHarness(async () => granted);
+    const s = h.create("desktop", undefined, { mouse: "desktop" });
+    await s.start();
+    h.event(windowsHello);
+    s.setVisible(false);
+    const p = fakePopout(1280, 720);
+    p.fullscreen = true;
+    s.attachPopout("B", p);
+    const other = s.popouts.get("B").input;
+    const rendered: unknown[] = [];
+    other.cursor.set = (shape: unknown, software: boolean) => rendered.push([shape, software]);
+    h.store.softwareCursor = "fullscreen";
+    h.store.localCursor = false;
+    s.cursorInFrame = true;
+    s.refreshCursor();
+    assert.deepEqual(rendered.at(-1), ["none", true]);
+    h.event({ type: "closed", reason: { kind: retry ? "serverLost" : "kicked" }, retry });
+    assert.equal(other.interactive, false);
+    assert.deepEqual(rendered.at(-1), ["default", false]);
+    s.dispose();
+  }
 });
 
 test("手柄：对方说了能不能接、正在查看并可以操作时才交给这个会话；能接时发，接不了时按下按钮说一声为什么；震动交给手柄", () => {

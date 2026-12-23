@@ -139,10 +139,6 @@ class DesktopConsole extends ConsoleLink implements Backend {
     return save;
   }
 
-  saveSoftwareCursor(on: boolean) {
-    return this.savePreference("set_software_cursor", { on });
-  }
-
   saveToolbar(toolbar: ToolbarPreferences) {
     return this.savePreference("toolbar_save", { toolbar });
   }

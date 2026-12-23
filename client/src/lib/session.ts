@@ -1061,6 +1061,11 @@ export class RemoteSession implements GamepadTarget {
         this.attempt.invalidate();
         clearTimeout(this.retryTimer);
         for (const input of this.inputs) input.reset();
+        // 后台标签没有主画面重新挂载触发布局。独立窗口也要马上恢复系统指针，
+        // 下次连接收到新形状前不能再用上一台主机的图像或隐藏状态。
+        this.cursorRaw = null;
+        this.cursorVisible = true;
+        this.cursorInFrame = false;
         if (this.application) this.clearApplication();
         if (ev.retry) {
           this.scheduleRetry(ev.reason);
@@ -1077,6 +1082,7 @@ export class RemoteSession implements GamepadTarget {
           this.state = "closed";
           this.emit();
         }
+        this.applyCursor();
         return;
     }
     this.emit();
@@ -1158,14 +1164,18 @@ export class RemoteSession implements GamepadTarget {
 
   /** 按每个画面（主窗口的、弹出窗口的）的显示比例缩放远端光标。系统和软件光标共用形状、热点、可见性。 */
   private applyCursor() {
-    const software = store.get().softwareCursor && this.mode === "desktop"
+    const { softwareCursor, immersive } = store.get();
+    const desktop = this.state === "live" && this.mode === "desktop" && !this.annotating
       && this.hostPlatform !== "android" && this.hostPlatform !== "ios";
-    const apply = (input: RemoteInput, scaleOf: () => number) =>
-      input.cursor.set(this.cursorFor(input, scaleOf), software && input.mode !== "game");
-    apply(this.input, () => this.streamScale(this.mainStreams[0] ?? 0));
+    // 键盘锁定也能让网页全屏。光标只看各自窗口的全屏状态，不看 document.fullscreenElement。
+    const apply = (input: RemoteInput, fullscreen: boolean, scaleOf: () => number) => {
+      const software = desktop && input.mode !== "game" && (softwareCursor === "fullscreen" ? fullscreen : softwareCursor);
+      input.cursor.set(this.cursorFor(input, scaleOf), software);
+    };
+    apply(this.input, immersive, () => this.streamScale(this.mainStreams[0] ?? 0));
     for (const d of this.popouts.values()) {
       const i = this.canvasHome.indexOf(d.popout);
-      apply(d.input, () => this.streamScale(Math.max(0, i)));
+      apply(d.input, d.popout.fullscreen, () => this.streamScale(Math.max(0, i)));
     }
   }
 
@@ -1221,6 +1231,8 @@ export class RemoteSession implements GamepadTarget {
     this.detach();
     this.hostEl = host;
     host.appendChild(this.screen);
+    const root = host.closest<HTMLElement>(".session-view");
+    if (root && store.get().softwareCursor) this.input.cursor.attach(root);
     this.scroller.attach(host);
     this.resizeObs = new ResizeObserver(() => this.layout());
     this.resizeObs.observe(host);
@@ -1232,6 +1244,7 @@ export class RemoteSession implements GamepadTarget {
     this.resizeObs?.disconnect();
     this.resizeObs = null;
     this.scroller.detach();
+    this.input.cursor.detach();
     if (this.hostEl && this.screen.parentElement === this.hostEl) this.hostEl.removeChild(this.screen);
     this.hostEl = null;
   }
@@ -2222,6 +2235,7 @@ export class RemoteSession implements GamepadTarget {
   private attachPopout(name: string, popout: Popout) {
     this.appPopupBlocked = false;
     const input = this.newInput(popout.screen, (x, y) => this.locatePopout(popout, x, y));
+    if (store.get().softwareCursor) input.cursor.attach(popout.root);
     input.setMode(this.input.mode, false);
     input.setRemoteCursorHidden(!this.cursorVisible);
     const d: Detached = { name, popout, input };
@@ -2234,7 +2248,10 @@ export class RemoteSession implements GamepadTarget {
     };
     popout.onResize = () => this.layout();
     popout.onVisibilityChange = () => this.syncVideo();
-    popout.onChange = () => this.emit();
+    popout.onChange = () => {
+      this.applyCursor();
+      this.emit();
+    };
     // 主窗口里按着的键、鼠标键先放开
     this.releaseAll();
     this.popoutsChanged();
@@ -2526,6 +2543,7 @@ export class RemoteSession implements GamepadTarget {
     } else {
       this.input.interactive = this.interactive && !this.viewOnly;
     }
+    this.applyCursor();
     this.syncGamepads();
     this.emit();
   }
