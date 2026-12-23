@@ -16,6 +16,7 @@ import {
   type LanPeer,
   type VaultEntryMeta,
 } from "./phase2-api";
+import { ingestCloudDevices, pullAccountPreferencesAndHydrate } from "./account-prefs-sync";
 
 type Tab = "account" | "lan" | "guest";
 
@@ -103,6 +104,7 @@ function AccountDevicesPanelInner() {
       if (st.signedIn) {
         const list = await phase2Api.accountDevices();
         setDevices(list);
+        ingestCloudDevices(list);
       } else {
         setDevices([]);
       }
@@ -138,7 +140,7 @@ function AccountDevicesPanelInner() {
     if (hostKey && hostKey.length === 64 && existing && !existing.hostKey) {
       existing.hostKey = hostKey;
     }
-    void openSession(code, resolveInitialQuality(existing?.quality, preset, decoders), { mode: "desktop" });
+    void openSession(code, resolveInitialQuality(existing?.quality, preset, decoders, hostKey, code), { mode: "desktop" });
   };
 
   const handleAuth = async (e: React.FormEvent) => {
@@ -152,6 +154,7 @@ function AccountDevicesPanelInner() {
       setStatus(next);
       setPassword("");
       await syncStoreServers();
+      await pullAccountPreferencesAndHydrate();
       setMsg({ tone: "good", text: `已登录账号 ${next.username}` });
       await refreshAll();
     } catch (err) {

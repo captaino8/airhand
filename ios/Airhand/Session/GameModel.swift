@@ -122,10 +122,23 @@ struct GameLayout: Codable, Identifiable, Equatable {
     var usesPad: Bool { items.contains { $0.usesPad } }
 }
 
-/// 每台设备的选择：开没开、用哪个方案
+/// 独立于游戏方案的悬浮虚拟鼠标。位置按可移动余量归一化保存，旋转屏幕后依然在屏内。
+struct VirtualMouse: Codable, Equatable {
+    var enabled = false
+    var x = 0.92
+    var y = 0.76
+    var size = 100
+    var opacity = 80
+
+    static let sizes = 80...140
+    static let opacities = 20...100
+}
+
+/// 每台设备的选择：游戏按键开关、方案和悬浮虚拟鼠标
 struct GamePref: Codable, Equatable {
     var enabled = false
     var layout: UUID?
+    var mouse: VirtualMouse?
 }
 
 @Observable
@@ -155,6 +168,13 @@ final class GameStore {
     func markTipsShown() { tipsShown = true; save() }
 
     func pref(_ code: String) -> GamePref { prefs[code] ?? GamePref() }
+
+    func setMouse(_ code: String, _ mouse: VirtualMouse) {
+        var p = pref(code)
+        p.mouse = mouse
+        prefs[code] = p
+        save()
+    }
 
     /// 这台设备现在用的方案（开着才有）
     func active(_ code: String) -> GameLayout? {

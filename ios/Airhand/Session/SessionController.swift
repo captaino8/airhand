@@ -160,11 +160,15 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private let keyboard = KeyboardState()
     private let inputPage = InputPageState()
     private let game = GameLayerView()
+    private lazy var virtualMouse = VirtualMouseView(output: game.output)
     private let menuButton = FloatingMenuButton()
     private var overlayHost: UIHostingController<SessionOverlay>!
+    private var unlockOverlayHost: UIHostingController<SessionUnlockOverlay>!
+    private var unlockOverlayBlocking = false
     private var bannerHost: UIHostingController<SessionBanner>!
     private var navHost: UIHostingController<NavKeysBar>?
     private var portraitDockHost: UIHostingController<PortraitControlDock>?
+    private var landscapeQuickHost: UIHostingController<LandscapeQuickBar>?
     private var accessory: UIHostingController<KeyBar>!
     private var shortcutsInput: UIHostingController<ShortcutInputPanel>!
     private var shortcutsInputView: UIInputView!
@@ -172,6 +176,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private var zoom: CGFloat = 1
     private var wasExtending = false
     private var offset: CGPoint = .zero
+    private var preKeyboardView: (zoom: CGFloat, offset: CGPoint)?
     private var keyboardHeight: CGFloat = 0
     /// 刚才系统键盘（连上面那排特殊键）有多高：快捷键面板和它一样高，换的时候画面不跳
     private var systemKeyboardHeight: CGFloat = 0
@@ -261,6 +266,15 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         game.output.pad = { [weak self] s in self?.gamepads?.screen(s, rumble: self?.game.layout?.haptics ?? true) }
         view.addSubview(game)
 
+        virtualMouse.moved = { [weak self] m in
+            guard let self else { return }
+            self.app.games.setMouse(self.session.code, m)
+        }
+        virtualMouse.holding = { [weak self] held in
+            self?.gestures.virtualButtonHeld = held
+        }
+        view.addSubview(virtualMouse)
+
         keyField.frame = CGRect(x: -100, y: -100, width: 10, height: 10)
         keyboard.send = { [weak self] e in self?.session.input(e) }
         keyField.onText = { [weak self] t in self?.keyboard.text(t) }
@@ -313,6 +327,20 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         addChild(overlayHost)
         view.addSubview(overlayHost.view)
         overlayHost.didMove(toParent: self)
+
+        unlockOverlayHost = UIHostingController(rootView: SessionUnlockOverlay(
+            app: app,
+            session: session,
+            onBlockingChange: { [weak self] blocking in
+                self?.unlockOverlayBlocking = blocking
+                self?.updateUnlockOverlayHitTesting()
+            }
+        ))
+        unlockOverlayHost.view.backgroundColor = .clear
+        addChild(unlockOverlayHost)
+        view.insertSubview(unlockOverlayHost.view, belowSubview: overlayHost.view)
+        unlockOverlayHost.didMove(toParent: self)
+        updateUnlockOverlayHitTesting()
 
         gestures.out = self
         session.onCursor = { [weak self] c in self?.cursorChanged(c) }
@@ -476,6 +504,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         _ = session.videoSize
         _ = session.mouseLock
         _ = session.hello
+        _ = session.lockState
         let extending = session.extensionState == .on
         if extending && !wasExtending { fitScreen() }
         wasExtending = extending
@@ -491,10 +520,12 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         updateOrientation()
         updateNavBar()
         updatePortraitDock()
+        updateLandscapeQuickBar()
         updateOverlay()
         view.setNeedsLayout()
         if session.phase != .live || session.viewOnly {
             game.releaseAll()
+            virtualMouse.reset()
             releaseKeys()
         }
     }
@@ -503,8 +534,43 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         let l = session.viewOnly || session.os.isPhone ? nil : app.games.active(session.code)
         game.apply(l)
         gestures.lookGain = l.map { CGFloat($0.lookSpeed) }
-        // 关掉了游戏按键、换成了没有手柄的方案：对方拔掉画面上的手柄（收起、松开时只是放回原位）
         if l?.usesPad != true { gamepads?.screen(nil) }
+        let m = session.viewOnly || session.os.isPhone ? nil : app.games.pref(session.code).mouse
+        virtualMouse.apply(m)
+        ui.virtualMouseOn = m?.enabled == true
+        updatePortraitDock()
+        updateLandscapeQuickBar()
+    }
+
+    private func toggleVirtualMouse() {
+        guard !session.viewOnly, !session.os.isPhone else { return }
+        var m = app.games.pref(session.code).mouse ?? VirtualMouse()
+        m.enabled.toggle()
+        app.games.setMouse(session.code, m)
+        app.show(m.enabled ? "已开启悬浮虚拟鼠标（顶部横条可拖动）" : "已关闭悬浮虚拟鼠标")
+    }
+
+    private func openShortcutsPanel() {
+        guard !session.viewOnly, ShortcutProfiles.supports(session.os) else { return }
+        if keyField.isFirstResponder && inputPage.selected == 1 {
+            setKeyboard(false)
+            return
+        }
+        setInputPage(1)
+        setKeyboard(true)
+    }
+
+    private func updateUnlockOverlayHitTesting() {
+        let locked = session.lockState?.locked == true
+        let hasToast = session.lockState?.result == "unlocked"
+        unlockOverlayHost?.view.isHidden = !locked && !hasToast
+        unlockOverlayHost?.view.isUserInteractionEnabled = locked
+        if unlockOverlayBlocking {
+            game.releaseAll()
+            virtualMouse.reset()
+            releaseKeys()
+        }
+        view.setNeedsLayout()
     }
 
     private func updateOverlay() {
@@ -512,6 +578,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         let hide = live && ui.hasVideo && (session.extensionSize == nil || session.extensionState == .on)
         overlayHost.view.isHidden = hide
         menuButton.isHidden = !live
+        updateUnlockOverlayHitTesting()
     }
 
     private var showsPortraitDock: Bool {
@@ -522,16 +589,31 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             && keyboardHeight == 0
     }
 
+    private var showsLandscapeQuickBar: Bool {
+        view.bounds.width > view.bounds.height
+            && session.phase == .live
+            && !session.os.isPhone
+            && keyboardHeight == 0
+    }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         followDisplayOrientation()
         updatePortraitDock()
+        updateLandscapeQuickBar()
         let b = view.bounds
         overlayHost.view.frame = b
+        if session.lockState?.locked == true && !unlockOverlayBlocking {
+            // 锁屏提示收起为顶部胶囊时，仅占顶部 64pt，下方远端桌面保持 100% 可触控
+            unlockOverlayHost.view.frame = CGRect(x: 0, y: view.safeAreaInsets.top, width: b.width, height: 64)
+        } else {
+            unlockOverlayHost.view.frame = b
+        }
         game.frame = availableRect()
         game.setNeedsLayout()
         var menuArea = b.inset(by: view.safeAreaInsets)
         menuArea.size.height = max(0, min(menuArea.maxY, game.frame.maxY) - menuArea.minY)
+        virtualMouse.place(in: menuArea)
         menuButton.layoutIn(menuArea)
         let bannerSize = bannerHost.view.intrinsicContentSize
         let w = min(b.width - 32, max(bannerSize.width, 10))
@@ -545,6 +627,15 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             dock.view.frame = CGRect(x: 0, y: b.height - h, width: b.width, height: h)
             dock.view.isHidden = !showsPortraitDock
         }
+        if let lq = landscapeQuickHost {
+            let s = lq.view.intrinsicContentSize
+            let qw = min(b.width - 32, max(s.width, 46))
+            let qh = max(s.height, 44)
+            let x = b.maxX - view.safeAreaInsets.right - qw - 14
+            let y = b.maxY - view.safeAreaInsets.bottom - qh - 10
+            lq.view.frame = CGRect(x: max(view.safeAreaInsets.left + 12, x), y: max(view.safeAreaInsets.top + 10, y), width: qw, height: qh)
+            lq.view.isHidden = !showsLandscapeQuickBar
+        }
         layoutVideo()
     }
 
@@ -557,12 +648,21 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         return r
     }
 
-    /// 画面整个按比例放进可用区域（适应屏幕）
+    /// 画面整个按比例放进可用区域：竖屏单手看宽屏电脑时靠上展示，把下半屏自然留作不挡画面的大面积拇指触控区！
     private func fittedRect() -> CGRect {
         let avail = availableRect()
         guard let vs = session.videoSize, vs.width > 0, vs.height > 0 else { return avail }
         let s = min(avail.width / vs.width, avail.height / vs.height)
         let size = CGSize(width: vs.width * s, height: vs.height * s)
+        let isPortraitPhoneWideHost = UIDevice.current.userInterfaceIdiom == .phone
+            && avail.height > avail.width
+            && vs.width > vs.height
+            && keyboardHeight == 0
+            && (avail.height - size.height) > 120
+        if isPortraitPhoneWideHost {
+            let topY = avail.minY + max(view.safeAreaInsets.top + 10, 24)
+            return CGRect(x: avail.midX - size.width / 2, y: topY, width: size.width, height: size.height)
+        }
         return CGRect(x: avail.midX - size.width / 2, y: avail.midY - size.height / 2, width: size.width, height: size.height)
     }
 
@@ -690,6 +790,9 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     func setMode(_ m: String) {
         ui.mode = m
+        if app.settings.touchMode != m {
+            app.settings.touchMode = m
+        }
         updateMode()
     }
 
@@ -718,27 +821,60 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     private func updatePortraitDock() {
         let shouldExist = UIDevice.current.userInterfaceIdiom == .phone && !session.os.isPhone
+        let root = PortraitControlDock(
+            session: session,
+            ui: ui,
+            virtualMouseOn: ui.virtualMouseOn,
+            onToggleMode: { [weak self] in
+                guard let self else { return }
+                self.setMode(self.ui.effectiveMode == "touch" ? "trackpad" : "touch")
+            },
+            onKeyboard: { [weak self] in self?.setKeyboard(true) },
+            onShortcuts: { [weak self] in self?.openShortcutsPanel() },
+            onToggleMouse: { [weak self] in self?.toggleVirtualMouse() },
+            onRotate: { [weak self] in self?.rotate() },
+            onMenu: { [weak self] in self?.openMenu() }
+        )
         if shouldExist, portraitDockHost == nil {
-            let h = UIHostingController(rootView: PortraitControlDock(
-                session: session,
-                ui: ui,
-                onToggleMode: { [weak self] in
-                    guard let self else { return }
-                    self.setMode(self.ui.effectiveMode == "touch" ? "trackpad" : "touch")
-                },
-                onKeyboard: { [weak self] in self?.setKeyboard(true) },
-                onUnlock: { [weak self] in self?.openUnlockSheet() },
-                onQuality: { [weak self] in self?.openQualitySheet() },
-                onRotate: { [weak self] in self?.rotate() },
-                onMenu: { [weak self] in self?.openMenu() }
-            ))
+            let h = UIHostingController(rootView: root)
             h.view.backgroundColor = .clear
             addChild(h)
-            view.insertSubview(h.view, belowSubview: overlayHost.view)
+            view.insertSubview(h.view, belowSubview: unlockOverlayHost.view)
             h.didMove(toParent: self)
             portraitDockHost = h
+        } else if let h = portraitDockHost {
+            h.rootView = root
         }
         portraitDockHost?.view.isHidden = !showsPortraitDock
+    }
+
+    private func updateLandscapeQuickBar() {
+        let shouldExist = !session.os.isPhone
+        let root = LandscapeQuickBar(
+            session: session,
+            ui: ui,
+            virtualMouseOn: ui.virtualMouseOn,
+            onKeyboard: { [weak self] in self?.setKeyboard(true) },
+            onShortcuts: { [weak self] in self?.openShortcutsPanel() },
+            onToggleMode: { [weak self] in
+                guard let self else { return }
+                self.setMode(self.ui.effectiveMode == "touch" ? "trackpad" : "touch")
+            },
+            onToggleMouse: { [weak self] in self?.toggleVirtualMouse() },
+            onMenu: { [weak self] in self?.openMenu() }
+        )
+        if shouldExist, landscapeQuickHost == nil {
+            let h = UIHostingController(rootView: root)
+            h.view.backgroundColor = .clear
+            h.sizingOptions = [.intrinsicContentSize]
+            addChild(h)
+            view.insertSubview(h.view, belowSubview: unlockOverlayHost.view)
+            h.didMove(toParent: self)
+            landscapeQuickHost = h
+        } else if let h = landscapeQuickHost {
+            h.rootView = root
+        }
+        landscapeQuickHost?.view.isHidden = !showsLandscapeQuickBar
     }
 
     // ───────────────────────────── 光标 ─────────────────────────────
@@ -1044,9 +1180,30 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         }
         if inputPage.selected == 0, h > 0 { systemKeyboardHeight = h }
         if h == keyboardHeight { return }
+        let wasVisible = keyboardHeight > 0
         keyboardHeight = h
-        // 打字的时候游戏按键收起来（画面缩到键盘上面了，按钮挤在一起也按不准）
-        game.isHidden = h > 0
+        let nowVisible = h > 0
+        // 打字的时候游戏按键与悬浮鼠标收起，避免挤在键盘上方误触
+        game.isHidden = nowVisible
+        virtualMouse.isHidden = nowVisible || !ui.virtualMouseOn
+        if nowVisible && !wasVisible {
+            // 智能焦点避让：若光标位于屏幕下半区，自动微放大并居中到键盘上方可视区
+            preKeyboardView = (zoom, offset)
+            if gestures.cursorY > 0.5 && session.videoSize != nil {
+                zoom = max(zoom, view.bounds.height > view.bounds.width ? 1.4 : 1.25)
+                let avail = availableRect()
+                let fit = fittedRect()
+                let size = CGSize(width: fit.width * zoom, height: fit.height * zoom)
+                let cursorInContentX = (gestures.cursorX - 0.5) * size.width
+                let cursorInContentY = (gestures.cursorY - 0.5) * size.height
+                offset.x = avail.midX - (fit.midX + cursorInContentX)
+                offset.y = avail.midY - (fit.midY + cursorInContentY)
+            }
+        } else if !nowVisible && wasVisible, let prev = preKeyboardView {
+            preKeyboardView = nil
+            zoom = prev.zoom
+            offset = prev.offset
+        }
         UIView.animate(withDuration: 0.25) {
             self.view.setNeedsLayout()
             self.view.layoutIfNeeded()
@@ -1206,6 +1363,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             closeMenu: { [weak self] in self?.dismissThen() },
             keyboard: { [weak self] in self?.dismissThen { self?.setKeyboard(true) } },
             unlock: !session.os.isPhone && !session.viewOnly ? { [weak self] in self?.dismissThen { self?.openUnlockSheet() } } : nil,
+            toggleVirtualMouse: !session.os.isPhone && !session.viewOnly ? { [weak self] in self?.dismissThen { self?.toggleVirtualMouse() } } : nil,
             fit: { [weak self] in self?.dismissThen { self?.fitScreen() } },
             rotate: UIDevice.current.userInterfaceIdiom == .phone ? { [weak self] in self?.dismissThen { self?.rotate() } } : nil,
             files: { [weak self] in self?.dismissThen { self?.pickFiles() } },
@@ -1330,6 +1488,7 @@ final class SessionUIState {
     /// 菜单里选的操作方式（电脑）：trackpad / touch；nil = 按设置
     var mode: String?
     var effectiveMode = "trackpad"
+    var virtualMouseOn = false
 }
 
 final class FilePickerDelegate: NSObject, UIDocumentPickerDelegate {

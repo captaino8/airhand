@@ -407,6 +407,16 @@ fn api_call(
             let bytes = serde_json::to_vec(&body.cloned().unwrap_or_else(|| json!({})))?;
             req.send(&bytes[..])?
         }
+        "PUT" => {
+            let mut req = agent
+                .put(&url)
+                .header("Content-Type", "application/json");
+            if let Some(t) = token {
+                req = req.header("Authorization", &format!("Bearer {t}"));
+            }
+            let bytes = serde_json::to_vec(&body.cloned().unwrap_or_else(|| json!({})))?;
+            req.send(&bytes[..])?
+        }
         _ => {
             let mut req = agent
                 .post(&url)
@@ -644,18 +654,45 @@ pub fn list_devices() -> Result<Vec<CloudDevice>> {
     Ok(serde_json::from_value(list)?)
 }
 
+pub fn get_preferences() -> Result<Value> {
+    let sess = current_session()?;
+    api_call("GET", &sess.server_url, "/api/v1/preferences", Some(&sess.token), None)
+}
+
+pub fn save_preferences(patch: Value) -> Result<Value> {
+    let sess = current_session()?;
+    api_call(
+        "PUT",
+        &sess.server_url,
+        "/api/v1/preferences",
+        Some(&sess.token),
+        Some(&json!({ "preferences": patch })),
+    )
+}
+
 pub fn patch_device(
     device_id: &str,
     alias: Option<String>,
     group_name: Option<String>,
+    config: Option<Value>,
 ) -> Result<()> {
     let sess = current_session()?;
+    let mut payload = serde_json::Map::new();
+    if let Some(a) = alias {
+        payload.insert("alias".into(), Value::String(a));
+    }
+    if let Some(g) = group_name {
+        payload.insert("groupName".into(), Value::String(g));
+    }
+    if let Some(c) = config {
+        payload.insert("config".into(), c);
+    }
     api_call(
         "PATCH",
         &sess.server_url,
         &format!("/api/v1/devices/{device_id}"),
         Some(&sess.token),
-        Some(&json!({ "alias": alias, "groupName": group_name })),
+        Some(&Value::Object(payload)),
     )?;
     Ok(())
 }

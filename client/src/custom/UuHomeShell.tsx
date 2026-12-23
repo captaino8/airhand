@@ -19,6 +19,11 @@ import {
   type LanPeer,
   type VaultEntryMeta,
 } from "./phase2-api";
+import {
+  ingestCloudDevices,
+  pullAccountPreferencesAndHydrate,
+  setAccountSignedInForSync,
+} from "./account-prefs-sync";
 
 type NavKey = "devices" | "code" | "lan" | "host";
 
@@ -260,12 +265,15 @@ export function UuHomeShell({
       setVaultMap(new Map(vm.map((e) => [e.hostKey, e])));
       setLanPeers(peers);
       if (st.signedIn) {
+        setAccountSignedInForSync(true);
         try {
           const list = await phase2Api.accountDevices();
           setDevices(list);
+          ingestCloudDevices(list);
         } catch (err) {
           // P1 #6: Auto-recover cleanly if the account token expired (HTTP 401).
           if (isAuthExpiredError(err)) {
+            setAccountSignedInForSync(false);
             const next = await phase2Api.accountLogout().catch(() => ({
               signedIn: false,
               serverUrl: st.serverUrl,
@@ -280,6 +288,7 @@ export function UuHomeShell({
           }
         }
       } else {
+        setAccountSignedInForSync(false);
         setDevices([]);
       }
     } catch (e) {
@@ -383,7 +392,7 @@ export function UuHomeShell({
     if (hostKey && hostKey.length === 64 && existing && !existing.hostKey) {
       existing.hostKey = hostKey;
     }
-    const q = resolveInitialQuality(existing?.quality, preset, decoders);
+    const q = resolveInitialQuality(existing?.quality, preset, decoders, hostKey, code);
     if (filesOnly) {
       markFilesOnlyLaunch(code);
       void openSession(
@@ -465,6 +474,7 @@ export function UuHomeShell({
       setStatus(next);
       setPassword("");
       await syncStoreServers();
+      await pullAccountPreferencesAndHydrate();
       setMsg({ tone: "good", text: `欢迎回来，${next.username}` });
       await refreshAll();
       // P0 #2: Pick up the immediate post-login heartbeat within ~1.2s so this machine appears right away.
@@ -480,6 +490,8 @@ export function UuHomeShell({
     setBusy(true);
     try {
       const next = await phase2Api.accountLogout();
+      setAccountSignedInForSync(false);
+      store.applyHydratedAccountPrefs({ signedIn: false });
       setStatus(next);
       setDevices([]);
       setSearchQuery("");

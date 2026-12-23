@@ -8,7 +8,15 @@ final class AppModel {
     static let shared = AppModel()
 
     var settings: AppSettings {
-        didSet { if settings != oldValue { settings.save() } }
+        didSet {
+            if settings != oldValue {
+                settings.save()
+                let snap = settings
+                Task { @MainActor [weak self] in
+                    self?.account.schedulePushMobilePreferences(settings: snap)
+                }
+            }
+        }
     }
 
     let devices = DeviceStore()

@@ -94,3 +94,30 @@ enum DeviceQualityStore {
         SharedStore.write(file, map)
     }
 }
+
+/// 按设备记住移动端会话偏好（远端分辨率、声音、自动静音、自动防窥），本地落盘并与账号云端同步。
+enum DeviceSessionPrefStore {
+    private static let file = "device-session-prefs.json"
+
+    static func load(code: String, hostKey: String?) -> CloudDeviceSlotPref? {
+        let map = SharedStore.read(file, as: [String: CloudDeviceSlotPref].self) ?? [:]
+        if let hk = hostKey?.lowercased(), !hk.isEmpty, let p = map["hk:\(hk)"] { return p }
+        return map["code:\(code)"]
+    }
+
+    static func merge(_ patch: CloudDeviceSlotPref, code: String?, hostKey: String?) {
+        var map = SharedStore.read(file, as: [String: CloudDeviceSlotPref].self) ?? [:]
+        func apply(to key: String) {
+            var cur = map[key] ?? CloudDeviceSlotPref()
+            if let q = patch.quality { cur.quality = q }
+            if let vd = patch.virtualDisplay { cur.virtualDisplay = vd }
+            if let a = patch.audio { cur.audio = a }
+            if let m = patch.hostMute { cur.hostMute = m }
+            if let p = patch.privacy { cur.privacy = p }
+            map[key] = cur
+        }
+        if let hk = hostKey?.lowercased(), !hk.isEmpty { apply(to: "hk:\(hk)") }
+        if let code, !code.isEmpty { apply(to: "code:\(code)") }
+        SharedStore.write(file, map)
+    }
+}

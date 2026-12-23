@@ -5,6 +5,7 @@ struct SessionMenuActions {
     var closeMenu: () -> Void
     var keyboard: () -> Void
     var unlock: (() -> Void)? = nil
+    var toggleVirtualMouse: (() -> Void)? = nil
     var fit: () -> Void
     var rotate: (() -> Void)?
     var files: () -> Void
@@ -134,6 +135,9 @@ struct SessionMenu: View {
             }
             if let unlock = actions.unlock {
                 tile("lock.open.fill", "锁屏解锁", tint: Theme.warn) { unlock() }
+            }
+            if let toggleMouse = actions.toggleVirtualMouse {
+                tile("computermouse.fill", "悬浮鼠标", on: ui.virtualMouseOn) { toggleMouse() }
             }
             tile(session.audioOn ? "speaker.wave.2.fill" : "speaker.slash", L.t("menu_sound"), on: session.audioOn) {
                 session.setAudio(!session.audioOn)
@@ -421,13 +425,10 @@ private struct CuratedResolution: Identifiable {
     let follow: Bool
 
     static let presets: [CuratedResolution] = [
-        .init(id: "follow", title: "跟随本机屏幕", subtitle: "自动适配手机比例", width: 0, height: 0, follow: true),
-        .init(id: "default", title: "被控端默认", subtitle: "保持主机原分辨率", width: 0, height: 0, follow: false),
-        .init(id: "1080p", title: "1920 × 1080", subtitle: "1080p 通用", width: 1920, height: 1080, follow: false),
-        .init(id: "2k", title: "2560 × 1440", subtitle: "2K 高清", width: 2560, height: 1440, follow: false),
-        .init(id: "retina1610", title: "2560 × 1600", subtitle: "Retina 16:10", width: 2560, height: 1600, follow: false),
-        .init(id: "mbp", title: "2880 × 1800", subtitle: "MacBook Pro", width: 2880, height: 1800, follow: false),
-        .init(id: "4k", title: "3840 × 2160", subtitle: "4K 超清", width: 3840, height: 2160, follow: false),
+        .init(id: "1080p", title: "1080p", subtitle: "1920×1080", width: 1920, height: 1080, follow: false),
+        .init(id: "2k", title: "2K 高清", subtitle: "2560×1440", width: 2560, height: 1440, follow: false),
+        .init(id: "retina1610", title: "16:10", subtitle: "2560×1600", width: 2560, height: 1600, follow: false),
+        .init(id: "4k", title: "4K 超清", subtitle: "3840×2160", width: 3840, height: 2160, follow: false),
     ]
 }
 
@@ -436,22 +437,43 @@ struct QualityPage: View {
     let session: RemoteSession
     @State private var screen = ExtensionResolution.localScreen()
     @State private var winScale: Int = 0
+    @State private var showAdvanced = false
 
     private let fpsOptions = [30, 60, 90, 120, 144]
     private let quickBitrates = [8000, 14000, 30000, 50000]
     private var hasHostResolution: Bool { session.virtualDisplay != nil && session.extensionSize == nil && !session.viewOnly }
 
+    private var liveSummary: String {
+        var parts: [String] = []
+        if let e = session.encoder {
+            parts.append("\(e.width)×\(e.height)")
+        } else if let vd = session.virtualDisplay, vd.width > 0 {
+            parts.append("\(vd.width)×\(vd.height)")
+        }
+        if let s = session.stats {
+            parts.append("\(Int(s.fps.rounded()))fps")
+            parts.append(s.kbps >= 1000 ? String(format: "%.1fM", s.kbps / 1000) : "\(Int(s.kbps))k")
+            if let rtt = s.rttMs { parts.append("\(Int(rtt.rounded()))ms") }
+        } else {
+            parts.append("\(session.quality.fps)fps")
+            parts.append("\(max(1, session.quality.kbps / 1000))M")
+        }
+        if let e = session.encoder { parts.append(e.codec.short) }
+        return parts.joined(separator: " · ")
+    }
+
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 14) {
+                liveStatusPill
+                clarityStrip
+                fpsStrip
                 if let vd = session.virtualDisplay, session.extensionSize == nil, !session.viewOnly {
                     resolutionSection(vd)
                 }
-                clarityPresetsSection
-                fpsAndBitrateSection
-                codecAndAudioSection
+                advancedDisclosure
             }
-            .padding(18)
+            .padding(16)
         }
         .background(Theme.bg.ignoresSafeArea())
         .navigationTitle(hasHostResolution ? "画质与分辨率" : L.t("menu_quality"))
@@ -463,47 +485,175 @@ struct QualityPage: View {
         .onGeometryChange(for: CGSize.self) { $0.size } action: { _ in screen = .localScreen() }
     }
 
-    private func resolutionSection(_ vd: VirtualDisplayStatus) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+    private var liveStatusPill: some View {
+        HStack(spacing: 8) {
+            Circle().fill(Theme.good).frame(width: 7, height: 7)
+            Text(liveSummary)
+                .font(.caption.weight(.medium)).monospacedDigit()
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            Text(app.account.isSignedIn ? "已同步账号" : "已记住本机")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(Theme.c3)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 3)
+                .background(Theme.c2.opacity(0.22), in: Capsule())
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Theme.stroke))
+    }
+
+    /// 首屏 1 行紧凑清晰度分段胶囊（省流 / 流畅 / 高清 / 超清 / 原画）
+    private var clarityStrip: some View {
+        let activePreset = Preset.match(session.quality, ignoreMaxShort: hasHostResolution)
+        return VStack(alignment: .leading, spacing: 8) {
             HStack {
-                SectionTitle(text: "远端桌面分辨率")
+                SectionTitle(text: "清晰度模式")
+                Spacer()
+                Text(activePreset.map { L.t("preset_\($0.rawValue)_desc") } ?? "自定义参数")
+                    .font(.caption2)
+                    .foregroundStyle(Theme.sub)
+                    .lineLimit(1)
+            }
+            HStack(spacing: 6) {
+                ForEach(Preset.allCases) { p in
+                    let active = activePreset == p
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        session.setQuality(p.quality(session.quality.codec, preserveNativeResolution: hasHostResolution))
+                        app.settings.preset = p.rawValue
+                    } label: {
+                        Text(L.t("preset_\(p.rawValue)"))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(active ? .white : Theme.text)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                            .frame(maxWidth: .infinity, minHeight: 38)
+                            .background(
+                                active ? AnyShapeStyle(Theme.gradient) : AnyShapeStyle(Theme.card),
+                                in: RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                    .stroke(active ? Color.clear : Theme.stroke)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private var fpsStrip: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                SectionTitle(text: "帧率上限")
+                Spacer()
+                Text("\(session.quality.fps) FPS")
+                    .font(.caption.weight(.semibold)).monospacedDigit()
+                    .foregroundStyle(Theme.c3)
+            }
+            HStack(spacing: 6) {
+                ForEach(fpsOptions, id: \.self) { fps in
+                    let active = session.quality.fps == fps
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        var q = session.quality
+                        q.fps = fps
+                        session.setQuality(q)
+                    } label: {
+                        Text("\(fps)")
+                            .font(.caption.weight(.semibold)).monospacedDigit()
+                            .foregroundStyle(active ? .white : Theme.text)
+                            .frame(maxWidth: .infinity, minHeight: 36)
+                            .background(
+                                active ? AnyShapeStyle(Theme.gradient) : AnyShapeStyle(Theme.card),
+                                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .stroke(active ? Color.clear : Theme.stroke)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private func resolutionSection(_ vd: VirtualDisplayStatus) -> some View {
+        let followActive = vd.size.follow
+        let defaultActive = !vd.size.follow && !vd.size.valid
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                SectionTitle(text: "远端分辨率")
                 Spacer()
                 if vd.state == "applying" {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 5) {
                         ProgressView().controlSize(.mini).tint(Theme.c3)
-                        Text("正在切换…").font(.caption).foregroundStyle(Theme.c3)
+                        Text("切换中…").font(.caption2).foregroundStyle(Theme.c3)
                     }
                 } else if vd.width > 0, vd.height > 0 {
-                    Text("\(vd.width) × \(vd.height)" + (vd.actualScale > 0 ? " · \(vd.actualScale)%" : ""))
-                        .font(.caption.monospacedDigit())
+                    Text("\(vd.width)×\(vd.height)" + (vd.actualScale > 0 ? " · \(vd.actualScale)%" : ""))
+                        .font(.caption2.monospacedDigit())
                         .foregroundStyle(vd.state == "failed" ? Theme.bad : Theme.good)
                 }
             }
 
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)], spacing: 10) {
+            HStack(spacing: 8) {
+                resolutionModeButton(
+                    title: "适配手机屏幕",
+                    subtitle: "\(screen.width)×\(screen.height)",
+                    active: followActive,
+                    disabled: !vd.editable
+                ) {
+                    applyResolution(CuratedResolution(id: "follow", title: "", subtitle: "", width: 0, height: 0, follow: true), vd: vd)
+                }
+                resolutionModeButton(
+                    title: "主机原始分辨率",
+                    subtitle: "不修改电脑屏幕",
+                    active: defaultActive,
+                    disabled: !vd.editable
+                ) {
+                    applyResolution(CuratedResolution(id: "default", title: "", subtitle: "", width: 0, height: 0, follow: false), vd: vd)
+                }
+            }
+
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
                 ForEach(CuratedResolution.presets) { item in
                     let active = isResolutionActive(item, vd: vd)
                     Button {
                         applyResolution(item, vd: vd)
                     } label: {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(item.title)
-                                .font(.subheadline.weight(.semibold))
-                                .foregroundStyle(active ? .white : Theme.text)
-                                .lineLimit(1)
-                                .minimumScaleFactor(0.85)
-                            Text(item.subtitle)
-                                .font(.caption2)
-                                .foregroundStyle(active ? .white.opacity(0.85) : Theme.sub)
-                                .lineLimit(1)
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.title)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(active ? .white : Theme.text)
+                                Text(item.subtitle)
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(active ? .white.opacity(0.82) : Theme.sub)
+                            }
+                            Spacer()
+                            if active {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.caption)
+                                    .foregroundStyle(.white)
+                            }
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 12)
-                        .padding(.vertical, 10)
-                        .background(active ? AnyShapeStyle(Theme.gradient) : AnyShapeStyle(Theme.card),
-                                    in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous)
-                            .stroke(active ? Color.clear : Theme.stroke))
+                        .padding(.vertical, 9)
+                        .background(
+                            active ? AnyShapeStyle(Theme.gradient) : AnyShapeStyle(Theme.card),
+                            in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                                .stroke(active ? Color.clear : Theme.stroke)
+                        )
                     }
                     .buttonStyle(.plain)
                     .disabled(!vd.editable)
@@ -512,9 +662,9 @@ struct QualityPage: View {
             }
 
             if session.os == .windows {
-                Card(padding: 12) {
+                Card(padding: 10) {
                     HStack {
-                        Text(L.t("virtual_scale")).font(.subheadline).foregroundStyle(Theme.text)
+                        Text(L.t("virtual_scale")).font(.caption.weight(.medium)).foregroundStyle(Theme.text)
                         Spacer()
                         Picker(L.t("virtual_scale"), selection: $winScale) {
                             Text(L.t("virtual_primary")).tag(0)
@@ -539,6 +689,35 @@ struct QualityPage: View {
         }
     }
 
+    private func resolutionModeButton(title: String, subtitle: String, active: Bool, disabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(active ? .white : Theme.text)
+                    .lineLimit(1)
+                Text(subtitle)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(active ? .white.opacity(0.82) : Theme.sub)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(
+                active ? AnyShapeStyle(Theme.gradient) : AnyShapeStyle(Theme.card),
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(active ? Color.clear : Theme.stroke)
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.55 : 1)
+    }
+
     private func isResolutionActive(_ item: CuratedResolution, vd: VirtualDisplayStatus) -> Bool {
         if item.follow { return vd.size.follow }
         if item.width == 0 && item.height == 0 { return !vd.size.follow && !vd.size.valid }
@@ -555,7 +734,6 @@ struct QualityPage: View {
         } else {
             target = ExtensionResolution(width: item.width, height: item.height)
         }
-        // 切换远端分辨率时保持推流不降采样（maxShort = 0），让新分辨率真清晰生效
         if session.quality.maxShort != 0 {
             var q = session.quality
             q.maxShort = 0
@@ -564,178 +742,141 @@ struct QualityPage: View {
         session.configureVirtualDisplay(target, scale: session.os == .windows ? winScale : 0)
     }
 
-    private var clarityPresetsSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SectionTitle(text: "清晰度档位（自动记住本设备偏好）")
-            VStack(spacing: 8) {
-                ForEach(Preset.allCases) { p in
-                    let active = Preset.match(session.quality, ignoreMaxShort: hasHostResolution) == p
-                    Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        session.setQuality(p.quality(session.quality.codec, preserveNativeResolution: hasHostResolution))
-                        app.settings.preset = p.rawValue
-                    } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(L.t("preset_\(p.rawValue)"))
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(active ? .white : Theme.text)
-                                Text(L.t("preset_\(p.rawValue)_desc"))
-                                    .font(.caption)
-                                    .foregroundStyle(active ? .white.opacity(0.85) : Theme.sub)
-                            }
-                            Spacer()
-                            if active {
-                                Image(systemName: "checkmark.circle.fill")
-                                    .font(.title3)
-                                    .foregroundStyle(.white)
-                            }
-                        }
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 12)
-                        .background(active ? AnyShapeStyle(Theme.gradient) : AnyShapeStyle(Theme.card),
-                                    in: RoundedRectangle(cornerRadius: 15, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous)
-                            .stroke(active ? Color.clear : Theme.stroke))
-                    }
-                    .buttonStyle(.plain)
+    /// 默认折叠的高级参数抽屉：码率上限、自适应码率、编码格式、音画同步
+    private var advancedDisclosure: some View {
+        VStack(spacing: 10) {
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                withAnimation(.spring(duration: 0.24)) { showAdvanced.toggle() }
+            } label: {
+                HStack {
+                    Label("高级参数", systemImage: "slider.horizontal.3")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(Theme.text)
+                    Spacer()
+                    Text("\(max(1, session.quality.kbps / 1000))M · \(session.encoder?.codec.short ?? session.quality.codec.short)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(Theme.sub)
+                    Image(systemName: showAdvanced ? "chevron.up" : "chevron.down")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.faint)
                 }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Theme.stroke))
             }
-        }
-    }
+            .buttonStyle(.plain)
 
-    private var fpsAndBitrateSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SectionTitle(text: "帧率与码率上限")
-            Card(padding: 16) {
-                VStack(alignment: .leading, spacing: 16) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("帧率").font(.caption).foregroundStyle(Theme.sub)
-                        HStack(spacing: 8) {
-                            ForEach(fpsOptions, id: \.self) { fps in
-                                let active = session.quality.fps == fps
-                                Button {
-                                    var q = session.quality
-                                    q.fps = fps
-                                    session.setQuality(q)
-                                } label: {
-                                    Text("\(fps)")
-                                        .font(.caption.weight(.semibold)).monospacedDigit()
-                                        .foregroundStyle(active ? .white : Theme.text)
-                                        .frame(maxWidth: .infinity, minHeight: 34)
-                                        .background(active ? AnyShapeStyle(Theme.gradient) : AnyShapeStyle(Theme.cardHi),
-                                                    in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            if showAdvanced {
+                Card(padding: 14) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack {
+                                Text("码率上限").font(.caption).foregroundStyle(Theme.sub)
+                                Spacer()
+                                Text(session.quality.kbps >= 1000 ? "\(session.quality.kbps / 1000) Mbps" : "\(session.quality.kbps) kbps")
+                                    .font(.subheadline.weight(.semibold)).monospacedDigit()
+                                    .foregroundStyle(Theme.c3)
+                            }
+                            Slider(
+                                value: Binding(
+                                    get: { Double(max(1000, min(100_000, session.quality.kbps))) / 1000.0 },
+                                    set: { mbps in
+                                        var q = session.quality
+                                        q.kbps = Int(mbps.rounded()) * 1000
+                                        session.setQuality(q)
+                                    }
+                                ),
+                                in: 1...100,
+                                step: 1
+                            )
+                            .tint(Theme.c2)
+
+                            HStack(spacing: 8) {
+                                ForEach(quickBitrates, id: \.self) { kbps in
+                                    let active = session.quality.kbps == kbps
+                                    Button {
+                                        var q = session.quality
+                                        q.kbps = kbps
+                                        session.setQuality(q)
+                                    } label: {
+                                        Text("\(kbps / 1000)M")
+                                            .font(.caption.weight(.semibold)).monospacedDigit()
+                                            .foregroundStyle(active ? .white : Theme.sub)
+                                            .frame(maxWidth: .infinity, minHeight: 30)
+                                            .background(active ? AnyShapeStyle(Theme.c2) : AnyShapeStyle(Theme.cardHi),
+                                                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                                    }
+                                    .buttonStyle(.plain)
                                 }
-                                .buttonStyle(.plain)
                             }
                         }
-                    }
 
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text("码率上限").font(.caption).foregroundStyle(Theme.sub)
-                            Spacer()
-                            Text(session.quality.kbps >= 1000 ? "\(session.quality.kbps / 1000) Mbps" : "\(session.quality.kbps) kbps")
-                                .font(.subheadline.weight(.semibold)).monospacedDigit()
-                                .foregroundStyle(Theme.c3)
+                        Divider().overlay(Theme.stroke)
+
+                        Toggle(isOn: Binding(
+                            get: { session.quality.adaptive },
+                            set: { on in
+                                var q = session.quality
+                                q.adaptive = on
+                                session.setQuality(q)
+                            }
+                        )) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("自适应码率").font(.subheadline).foregroundStyle(Theme.text)
+                                Text("弱网降码率保流畅，静止画面自动省流").font(.caption).foregroundStyle(Theme.sub)
+                            }
                         }
-                        Slider(
-                            value: Binding(
-                                get: { Double(max(1000, min(100_000, session.quality.kbps))) / 1000.0 },
-                                set: { mbps in
-                                    var q = session.quality
-                                    q.kbps = Int(mbps.rounded()) * 1000
-                                    session.setQuality(q)
-                                }
-                            ),
-                            in: 1...100,
-                            step: 1
-                        )
                         .tint(Theme.c2)
 
-                        HStack(spacing: 8) {
-                            ForEach(quickBitrates, id: \.self) { kbps in
-                                let active = session.quality.kbps == kbps
-                                Button {
-                                    var q = session.quality
-                                    q.kbps = kbps
-                                    session.setQuality(q)
-                                } label: {
-                                    Text("\(kbps / 1000)M")
-                                        .font(.caption.weight(.semibold)).monospacedDigit()
-                                        .foregroundStyle(active ? .white : Theme.sub)
-                                        .frame(maxWidth: .infinity, minHeight: 30)
-                                        .background(active ? AnyShapeStyle(Theme.c2) : AnyShapeStyle(Theme.cardHi),
-                                                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        Divider().overlay(Theme.stroke)
+
+                        let usable = session.usableCodecs
+                        let auto = app.settings.codec.isEmpty || !usable.contains(where: { $0.wire == app.settings.codec })
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text(L.t("codec")).font(.caption).foregroundStyle(Theme.sub)
+                            HStack(spacing: 6) {
+                                codecChip(title: "自动", selected: auto) { session.setCodec(nil) }
+                                ForEach(usable) { c in
+                                    codecChip(title: c.short, selected: !auto && session.quality.codec == c) {
+                                        session.setCodec(c)
+                                    }
                                 }
-                                .buttonStyle(.plain)
+                            }
+                            if let e = session.encoder {
+                                Text(L.t("encoder_info", e.codec.label, e.width, e.height, e.name, e.hardware ? L.t("hardware") : L.t("software")))
+                                    .font(.caption2).foregroundStyle(Theme.faint)
                             }
                         }
-                    }
 
-                    Divider().overlay(Theme.stroke)
+                        Divider().overlay(Theme.stroke)
 
-                    Toggle(isOn: Binding(
-                        get: { session.quality.adaptive },
-                        set: { on in
-                            var q = session.quality
-                            q.adaptive = on
-                            session.setQuality(q)
+                        Toggle(isOn: Binding(get: { session.avSyncOn }, set: { session.setAvSync($0) })) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(L.t("av_sync")).font(.subheadline).foregroundStyle(Theme.text)
+                                Text(L.t("av_sync_desc")).font(.caption).foregroundStyle(Theme.sub)
+                            }
                         }
-                    )) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("自适应码率").font(.subheadline).foregroundStyle(Theme.text)
-                            Text("弱网自动降码率保流畅，画面静止自动省流").font(.caption).foregroundStyle(Theme.sub)
-                        }
+                        .tint(Theme.c2)
                     }
-                    .tint(Theme.c2)
                 }
+                .transition(.opacity.combined(with: .move(edge: .top)))
             }
         }
     }
 
-    private var codecAndAudioSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            SectionTitle(text: L.t("codec"))
-            Card(padding: 14) {
-                VStack(alignment: .leading, spacing: 10) {
-                    let usable = session.usableCodecs
-                    let auto = app.settings.codec.isEmpty || !usable.contains(where: { $0.wire == app.settings.codec })
-                    codecRow(title: L.t("codec_auto_value", usable.first?.short ?? "H.264"), selected: auto) {
-                        session.setCodec(nil)
-                    }
-                    ForEach(usable) { c in
-                        Divider().overlay(Theme.stroke)
-                        codecRow(title: c.label, selected: !auto && session.quality.codec == c) {
-                            session.setCodec(c)
-                        }
-                    }
-                    if let e = session.encoder {
-                        Divider().overlay(Theme.stroke)
-                        Text(L.t("encoder_info", e.codec.label, e.width, e.height, e.name, e.hardware ? L.t("hardware") : L.t("software")))
-                            .font(.caption).foregroundStyle(Theme.sub)
-                    }
-                    Divider().overlay(Theme.stroke)
-                    Toggle(isOn: Binding(get: { session.avSyncOn }, set: { session.setAvSync($0) })) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(L.t("av_sync")).font(.subheadline).foregroundStyle(Theme.text)
-                            Text(L.t("av_sync_desc")).font(.caption).foregroundStyle(Theme.sub)
-                        }
-                    }
-                    .tint(Theme.c2)
-                }
-            }
-        }
-    }
-
-    private func codecRow(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack {
-                Text(title).font(.subheadline).foregroundStyle(Theme.text)
-                Spacer()
-                if selected { Image(systemName: "checkmark").foregroundStyle(Theme.c3) }
-            }
-            .contentShape(Rectangle())
+    private func codecChip(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            action()
+        } label: {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(selected ? .white : Theme.text)
+                .frame(maxWidth: .infinity, minHeight: 32)
+                .background(selected ? AnyShapeStyle(Theme.c2) : AnyShapeStyle(Theme.cardHi),
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
         .buttonStyle(.plain)
     }

@@ -84,10 +84,25 @@ pub async fn custom_quality_prefs_get() -> super::hdr::QualityPrefs {
 
 #[tauri::command]
 pub async fn custom_quality_prefs_save(
-    enhance: Option<String>,
-    default_quality: Option<super::hdr::SavedQualityPref>,
+    patch: super::hdr::QualityPrefsPatch,
 ) -> super::hdr::QualityPrefs {
-    super::hdr::save_quality_prefs(enhance, default_quality)
+    super::hdr::save_quality_prefs_patch(patch)
+}
+
+#[tauri::command]
+pub async fn custom_account_preferences_get() -> Result<Value, String> {
+    tokio::task::spawn_blocking(super::account::get_preferences)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn custom_account_preferences_save(preferences: Value) -> Result<Value, String> {
+    tokio::task::spawn_blocking(move || super::account::save_preferences(preferences))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -111,9 +126,10 @@ pub async fn custom_account_patch_device(
     device_id: String,
     alias: Option<String>,
     group_name: Option<String>,
+    config: Option<Value>,
 ) -> Result<(), String> {
     tokio::task::spawn_blocking(move || {
-        super::account::patch_device(&device_id, alias, group_name)
+        super::account::patch_device(&device_id, alias, group_name, config)
     })
     .await
     .map_err(|e| e.to_string())?

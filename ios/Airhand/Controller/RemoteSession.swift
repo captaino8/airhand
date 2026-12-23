@@ -51,9 +51,16 @@ final class RemoteSession {
         }
     }
 
+    struct LockState: Equatable {
+        let locked: Bool
+        let canUnlock: Bool
+        var result: String?
+    }
+
     let code: String
     let sameAccount: Bool
     private(set) var activeHostKey: String?
+    private(set) var lockState: LockState?
     private(set) var phase: Phase = .connecting
     var hostName: String
     private(set) var hostOs: String
@@ -149,6 +156,8 @@ final class RemoteSession {
     @ObservationIgnored private var sentAudio = false
     /// 要防窥模式（开关）：重连时在连接选项里带上，对方就一直保持着。跟着对方说的状态变。只在主线程上用
     @ObservationIgnored private var privacyWanted = false
+    @ObservationIgnored private var initialVirtualDisplayPref: CloudVirtualDisplayPref?
+    @ObservationIgnored private var appliedSavedVirtualDisplay = false
     @ObservationIgnored private var zoomShown: CGSize?
     @ObservationIgnored private var zoomWanted: CGSize?
     @ObservationIgnored private var zoomWork: DispatchWorkItem?
@@ -173,13 +182,20 @@ final class RemoteSession {
         saved = app.devices.get(code)
         hostName = saved?.title ?? app.account.matchesCloudDevice(code: code)?.displayName ?? Code.format(code)
         hostOs = saved?.hostOs ?? app.account.matchesCloudDevice(code: code)?.os ?? ""
-        audioOn = app.settings.audio
+        let savedSlot = DeviceSessionPrefStore.load(code: code, hostKey: hostKey)
+        audioOn = savedSlot?.audio ?? app.settings.audio
+        if let hm = savedSlot?.hostMute { hostMuteWanted = hm }
+        if let pr = savedSlot?.privacy { privacyWanted = pr }
+        initialVirtualDisplayPref = savedSlot?.virtualDisplay
         avSyncOn = app.settings.avSync
-        // 握手和 Hello 后使用同一套偏好，优先恢复该设备上次记住的画质。
+        // 握手和 Hello 后使用同一套偏好，优先恢复该设备上次记住的画质（本地或云端同步）。
         let codec = Self.preferredCodec(local: VideoDecoder.decodable, preferred: Codec.fromWire(app.settings.codec))
         if var remembered = DeviceQualityStore.load(code: code, hostKey: hostKey) {
             if !VideoDecoder.decodable.contains(remembered.codec) { remembered.codec = codec }
             quality = remembered
+        } else if let cq = savedSlot?.quality, let cc = Codec.fromWire(cq.codec) {
+            let resolvedCodec = VideoDecoder.decodable.contains(cc) ? cc : codec
+            quality = Quality(fps: cq.fps, kbps: cq.bitrateKbps, maxShort: cq.maxShort, adaptive: cq.adaptive, codec: resolvedCodec)
         } else {
             quality = Preset.of(app.settings.preset).quality(codec)
         }
@@ -272,6 +288,7 @@ final class RemoteSession {
                     self.stopMic()
                     self.hostMute = nil
                     self.privacyState = nil
+                    self.lockState = nil
                     self.extensionState = nil
                     self.virtualDisplay = nil
                     self.extensionRotatable = false
@@ -358,6 +375,7 @@ final class RemoteSession {
             self.hostMuteFailed = false
             // 防窥模式：对方在 Hello 之后重新说（要不要开着已经在握手里告诉它了）；手柄也是
             self.privacyState = nil
+            self.lockState = nil
             self.extensionState = nil
             self.virtualDisplay = nil
             self.privacyDetail = nil
@@ -541,7 +559,30 @@ final class RemoteSession {
             }
         case "virtualDisplay":
             let status = e.obj("status").flatMap(VirtualDisplayStatus.init)
-            main { if !self.viewOnly { self.virtualDisplay = status } }
+            main {
+                guard !self.viewOnly else { return }
+                self.virtualDisplay = status
+                if let st = status,
+                   !self.appliedSavedVirtualDisplay,
+                   self.extensionSize == nil,
+                   st.editable,
+                   let pref = self.initialVirtualDisplayPref {
+                    self.appliedSavedVirtualDisplay = true
+                    let target = ExtensionResolution(width: pref.width, height: pref.height, follow: pref.follow)
+                    if st.size != target || (self.os == .windows && st.scale != pref.scale) {
+                        if target.follow || target.valid || (target.width == 0 && st.size.valid) {
+                            self.command { Commands.virtualDisplay($0, target, pref.scale) }
+                        }
+                    }
+                }
+            }
+        case "lockState":
+            let locked = e.bool("locked")
+            let canUnlock = e.bool("canUnlock")
+            let result = e.str("result")
+            main {
+                self.lockState = LockState(locked: locked, canUnlock: canUnlock, result: result)
+            }
         case "extension":
             let state = ExtensionState.fromWire(e.str("state"))
             let wide = e["landscape"] as? Bool
@@ -671,6 +712,12 @@ final class RemoteSession {
     func setQuality(_ q: Quality) {
         quality = q
         DeviceQualityStore.save(q, code: code, hostKey: activeHostKey)
+        let cq = CloudQualityPref(fps: q.fps, bitrateKbps: q.kbps, maxShort: q.maxShort, adaptive: q.adaptive, codec: q.codec.wire)
+        let hk = activeHostKey
+        let c = code
+        Task { @MainActor [weak app] in
+            app?.account.schedulePushDeviceMobilePref(hostKey: hk, code: c, patch: CloudDeviceSlotPref(quality: cq))
+        }
         sendSettings()
     }
 
@@ -721,6 +768,14 @@ final class RemoteSession {
     func configureVirtualDisplay(_ size: ExtensionResolution, scale: Int) {
         guard !viewOnly, phase == .live, virtualDisplay?.editable == true,
               size == ExtensionResolution(width: 0, height: 0) || (extensionSize == nil && size.valid) else { return }
+        appliedSavedVirtualDisplay = true
+        let pref = CloudVirtualDisplayPref(width: size.width, height: size.height, scale: scale, follow: size.follow)
+        initialVirtualDisplayPref = pref
+        let hk = activeHostKey
+        let c = code
+        Task { @MainActor [weak app] in
+            app?.account.schedulePushDeviceMobilePref(hostKey: hk, code: c, patch: CloudDeviceSlotPref(virtualDisplay: pref))
+        }
         command { Commands.virtualDisplay($0, size, scale) }
     }
 
@@ -762,11 +817,21 @@ final class RemoteSession {
     func setHostMute(_ on: Bool) {
         guard !viewOnly, hostMute != nil else { return }
         hostMuteWanted = on
+        let hk = activeHostKey
+        let c = code
+        Task { @MainActor [weak app] in
+            app?.account.schedulePushDeviceMobilePref(hostKey: hk, code: c, patch: CloudDeviceSlotPref(hostMute: on))
+        }
         command { Commands.hostMute($0, on) }
     }
 
     func setAudio(_ on: Bool) {
         audioOn = on
+        let hk = activeHostKey
+        let c = code
+        Task { @MainActor [weak app] in
+            app?.account.schedulePushDeviceMobilePref(hostKey: hk, code: c, patch: CloudDeviceSlotPref(audio: on))
+        }
         if on { startAudio() } else { stopAudio() }
     }
 
@@ -884,10 +949,25 @@ final class RemoteSession {
         guard !viewOnly, extensionSize == nil else { return }
         if let s = privacyState, !s.usable { return }
         privacyWanted = on
+        let hk = activeHostKey
+        let c = code
+        Task { @MainActor [weak app] in
+            app?.account.schedulePushDeviceMobilePref(hostKey: hk, code: c, patch: CloudDeviceSlotPref(privacy: on))
+        }
         guard privacyState != nil, handle != 0, sid >= 0, !closed else { return }
         command { Commands.privacy($0, on) }
         privacyDetail = nil
         privacyState = on ? .starting : .off
+    }
+
+    /// Fork Phase 2: send E2E unlock credentials directly to the host's privileged unlock service.
+    func sendUnlock(_ password: String) {
+        guard !viewOnly, !password.isEmpty, handle != 0, sid >= 0, !closed else { return }
+        command { Commands.unlock($0, password) }
+    }
+
+    func clearLockResult() {
+        lockState?.result = nil
     }
 
     // ── 其他 ──

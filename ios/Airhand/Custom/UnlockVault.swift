@@ -22,10 +22,28 @@ public enum UnlockVaultError: LocalizedError {
     }
 }
 
+public struct UnlockVaultMeta: Codable, Equatable, Sendable {
+    public var autoUnlock: Bool
+    public var requireBiometric: Bool
+    public var updatedAt: Int64
+
+    public init(autoUnlock: Bool = true, requireBiometric: Bool = false, updatedAt: Int64 = Int64(Date().timeIntervalSince1970)) {
+        self.autoUnlock = autoUnlock
+        self.requireBiometric = requireBiometric
+        self.updatedAt = updatedAt
+    }
+}
+
 public enum UnlockVault {
     private static let service = "app.airhand.client.unlock"
+    private static let metaPrefix = "airhand.unlock.meta."
 
-    public static func save(hostKey: String, password: String) throws {
+    public static func save(
+        hostKey: String,
+        password: String,
+        autoUnlock: Bool = true,
+        requireBiometric: Bool = false
+    ) throws {
         let key = try validateHostKey(hostKey)
         guard let data = password.data(using: .utf8), !data.isEmpty else { return }
 
@@ -43,6 +61,24 @@ public enum UnlockVault {
         guard status == errSecSuccess else {
             throw UnlockVaultError.keychainError(status)
         }
+        saveMeta(UnlockVaultMeta(autoUnlock: autoUnlock, requireBiometric: requireBiometric), for: key)
+    }
+
+    public static func meta(hostKey: String) -> UnlockVaultMeta? {
+        guard let key = try? validateHostKey(hostKey), hasPassword(hostKey: key) else { return nil }
+        if let data = UserDefaults.standard.data(forKey: metaPrefix + key),
+           let decoded = try? JSONDecoder().decode(UnlockVaultMeta.self, from: data) {
+            return decoded
+        }
+        return UnlockVaultMeta(autoUnlock: true, requireBiometric: false)
+    }
+
+    public static func updateFlags(hostKey: String, autoUnlock: Bool, requireBiometric: Bool) throws -> UnlockVaultMeta {
+        let key = try validateHostKey(hostKey)
+        guard hasPassword(hostKey: key) else { throw UnlockVaultError.notFound }
+        let updated = UnlockVaultMeta(autoUnlock: autoUnlock, requireBiometric: requireBiometric)
+        saveMeta(updated, for: key)
+        return updated
     }
 
     public static func hasPassword(hostKey: String) -> Bool {
@@ -65,9 +101,20 @@ public enum UnlockVault {
             kSecAttrAccount as String: key,
         ]
         let status = SecItemDelete(query as CFDictionary)
+        UserDefaults.standard.removeObject(forKey: metaPrefix + key)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw UnlockVaultError.keychainError(status)
         }
+    }
+
+    /// Reads the saved password; prompts Face ID / Touch ID / passcode only when `requireBiometric` is enabled.
+    public static func readForUnlock(hostKey: String, reason: String) async throws -> String {
+        let key = try validateHostKey(hostKey)
+        let m = meta(hostKey: key) ?? UnlockVaultMeta()
+        if m.requireBiometric {
+            return try await readWithBiometrics(hostKey: key, reason: reason)
+        }
+        return try readRaw(key: key)
     }
 
     /// Reads the saved password after verifying Face ID / Touch ID / device passcode.
@@ -78,14 +125,17 @@ public enum UnlockVault {
         if context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &authError) {
             let ok = try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
             guard ok else {
-                throw UnlockVaultError.biometricFailed("Authentication cancelled")
+                throw UnlockVaultError.biometricFailed("已取消生物识别验证")
             }
         } else {
             #if !targetEnvironment(simulator)
-            throw UnlockVaultError.biometricFailed(authError?.localizedDescription ?? "Device authentication unavailable")
+            throw UnlockVaultError.biometricFailed(authError?.localizedDescription ?? "本机身份验证不可用")
             #endif
         }
+        return try readRaw(key: key)
+    }
 
+    private static func readRaw(key: String) throws -> String {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -100,6 +150,12 @@ public enum UnlockVault {
             throw UnlockVaultError.keychainError(status)
         }
         return pw
+    }
+
+    private static func saveMeta(_ meta: UnlockVaultMeta, for key: String) {
+        if let data = try? JSONEncoder().encode(meta) {
+            UserDefaults.standard.set(data, forKey: metaPrefix + key)
+        }
     }
 
     private static func validateHostKey(_ raw: String) throws -> String {

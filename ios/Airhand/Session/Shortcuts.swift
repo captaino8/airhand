@@ -98,6 +98,28 @@ enum ShortcutProfiles {
     func save(_ items: [SavedShortcut], for os: OsKind) {
         profiles[os.rawValue] = items
         SharedStore.write(Self.file, profiles)
+        let snapshot = profiles
+        Task { @MainActor in
+            AppModel.shared.account.schedulePushMobilePreferences(
+                settings: AppModel.shared.settings,
+                shortcuts: snapshot
+            )
+        }
+    }
+
+    func hydrateFromCloud(_ cloudProfiles: [String: [SavedShortcut]]) {
+        guard !cloudProfiles.isEmpty else { return }
+        var changed = false
+        for (k, list) in cloudProfiles {
+            let valid = list.filter(\.isValid)
+            if !valid.isEmpty && profiles[k] != valid {
+                profiles[k] = valid
+                changed = true
+            }
+        }
+        if changed {
+            SharedStore.write(Self.file, profiles)
+        }
     }
 
     /// 改一个；新加的放在最后

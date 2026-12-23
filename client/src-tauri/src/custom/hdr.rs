@@ -1,5 +1,6 @@
 //! End-to-end 10-bit HDR10 (HEVC Main10 + BT.2020 + PQ ST.2084) and HEVC 4:4:4 chroma coordinator.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -20,11 +21,72 @@ pub struct SavedQualityPref {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct SavedVirtualDisplayPref {
+    pub width: u32,
+    pub height: u32,
+    pub scale: u32,
+    pub follow: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedDeviceSessionPref {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quality: Option<SavedQualityPref>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub virtual_display: Option<SavedVirtualDisplayPref>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_mute: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub privacy: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct QualityPrefs {
     #[serde(default)]
     pub enhance: Option<String>,
     #[serde(default)]
     pub default_quality: Option<SavedQualityPref>,
+    #[serde(default)]
+    pub local_cursor: Option<bool>,
+    #[serde(default)]
+    pub scroll_style: Option<String>,
+    #[serde(default)]
+    pub toolbar_edge: Option<String>,
+    #[serde(default)]
+    pub route: Option<String>,
+    #[serde(default)]
+    pub audio_default: Option<bool>,
+    #[serde(default)]
+    pub device_prefs: HashMap<String, SavedDeviceSessionPref>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QualityPrefsPatch {
+    #[serde(default)]
+    pub enhance: Option<String>,
+    #[serde(default)]
+    pub default_quality: Option<SavedQualityPref>,
+    #[serde(default)]
+    pub local_cursor: Option<bool>,
+    #[serde(default)]
+    pub scroll_style: Option<String>,
+    #[serde(default)]
+    pub toolbar_edge: Option<String>,
+    #[serde(default)]
+    pub route: Option<String>,
+    #[serde(default)]
+    pub audio_default: Option<bool>,
+    #[serde(default)]
+    pub device_key: Option<String>,
+    #[serde(default)]
+    pub device_pref: Option<SavedDeviceSessionPref>,
+    #[serde(default)]
+    pub device_prefs: Option<HashMap<String, SavedDeviceSessionPref>>,
 }
 
 fn quality_prefs_path() -> PathBuf {
@@ -41,18 +103,78 @@ pub fn load_quality_prefs() -> QualityPrefs {
         .unwrap_or_default()
 }
 
-pub fn save_quality_prefs(
-    enhance: Option<String>,
-    default_quality: Option<SavedQualityPref>,
-) -> QualityPrefs {
+fn merge_device_pref(dst: &mut SavedDeviceSessionPref, src: SavedDeviceSessionPref) {
+    if src.quality.is_some() {
+        dst.quality = src.quality;
+    }
+    if src.virtual_display.is_some() {
+        dst.virtual_display = src.virtual_display;
+    }
+    if src.audio.is_some() {
+        dst.audio = src.audio;
+    }
+    if src.host_mute.is_some() {
+        dst.host_mute = src.host_mute;
+    }
+    if src.privacy.is_some() {
+        dst.privacy = src.privacy;
+    }
+}
+
+pub fn save_quality_prefs_patch(patch: QualityPrefsPatch) -> QualityPrefs {
     let mut prefs = load_quality_prefs();
-    if let Some(e) = enhance {
+    if let Some(e) = patch.enhance {
         if matches!(e.as_str(), "off" | "low" | "medium" | "high") {
             prefs.enhance = Some(e);
         }
     }
-    if let Some(q) = default_quality {
+    if let Some(q) = patch.default_quality {
         prefs.default_quality = Some(q);
+    }
+    if let Some(lc) = patch.local_cursor {
+        prefs.local_cursor = Some(lc);
+    }
+    if let Some(ss) = patch.scroll_style {
+        if matches!(ss.as_str(), "auto" | "edge" | "proportional" | "drag") {
+            prefs.scroll_style = Some(ss);
+        }
+    }
+    if let Some(te) = patch.toolbar_edge {
+        if matches!(te.as_str(), "top" | "bottom" | "left" | "right") {
+            prefs.toolbar_edge = Some(te);
+        }
+    }
+    if let Some(rt) = patch.route {
+        if matches!(rt.as_str(), "auto" | "preferDirect" | "relayOnly") {
+            prefs.route = Some(rt);
+        }
+    }
+    if let Some(ad) = patch.audio_default {
+        prefs.audio_default = Some(ad);
+    }
+    if let (Some(key), Some(dp)) = (patch.device_key, patch.device_pref) {
+        let k = key.trim().to_ascii_lowercase();
+        if !k.is_empty() {
+            let entry = prefs.device_prefs.entry(k).or_default();
+            merge_device_pref(entry, dp);
+        }
+    }
+    if let Some(map) = patch.device_prefs {
+        for (raw_k, dp) in map {
+            let k = raw_k.trim().to_ascii_lowercase();
+            if !k.is_empty() {
+                let entry = prefs.device_prefs.entry(k).or_default();
+                merge_device_pref(entry, dp);
+            }
+        }
+    }
+    // Cap stored per-device entries to keep file compact.
+    if prefs.device_prefs.len() > 128 {
+        let overflow = prefs.device_prefs.len() - 128;
+        let drop_keys: Vec<String> = prefs.device_prefs.keys().take(overflow).cloned().collect();
+        for k in drop_keys {
+            prefs.device_prefs.remove(&k);
+        }
     }
     let path = quality_prefs_path();
     if let Some(parent) = path.parent() {

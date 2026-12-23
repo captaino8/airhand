@@ -259,6 +259,34 @@ export class RemoteSession implements GamepadTarget {
   /** 按设备记住的偏好，只在对方报告 mac 平台时用于输入 */
   swapCtrlCommand = false;
   onInputSettingsChange: ((s: RemoteSession) => void) | null = null;
+  /** 按设备记住的会话偏好（分辨率、声音、静音、防窥）变更回调 */
+  onSessionPrefsChange:
+    | ((
+        s: RemoteSession,
+        patch: {
+          virtualDisplay?: VirtualDisplaySettings;
+          audio?: boolean;
+          hostMute?: boolean;
+          privacy?: boolean;
+        },
+      ) => void)
+    | null = null;
+  /** 首次收到 virtualDisplay 状态时可自动恢复上次记住的被控端分辨率 */
+  private initialVirtualDisplayPref: VirtualDisplaySettings | null = null;
+  private appliedSavedVirtualDisplay = false;
+
+  /** Apply saved per-device preferences before opening a session (without triggering save callbacks). */
+  applyInitialDevicePrefs(prefs: {
+    virtualDisplay?: VirtualDisplaySettings | null;
+    audio?: boolean | null;
+    hostMute?: boolean | null;
+    privacy?: boolean | null;
+  }) {
+    if (prefs.virtualDisplay) this.initialVirtualDisplayPref = prefs.virtualDisplay;
+    if (typeof prefs.audio === "boolean") this.audioEnabled = prefs.audio;
+    if (typeof prefs.hostMute === "boolean") this.hostMuteWanted = prefs.hostMute;
+    if (typeof prefs.privacy === "boolean") this.privacyWanted = prefs.privacy;
+  }
   /** 系统快捷键只对本次连接生效（包括它的独立窗口），不影响其它电脑。 */
   shortcutMode: ShortcutMode = "fullscreen";
   /** Fork Phase 2: remote host screen lock status and last unlock result. */
@@ -872,6 +900,26 @@ export class RemoteSession implements GamepadTarget {
       case "virtualDisplay":
         if (this.viewOnly || this.application) return;
         this.virtualDisplay = ev.status;
+        if (
+          ev.status &&
+          !this.appliedSavedVirtualDisplay &&
+          !this.extension &&
+          this.initialVirtualDisplayPref &&
+          ev.status.state !== "applying" &&
+          ev.status.state !== "shared"
+        ) {
+          this.appliedSavedVirtualDisplay = true;
+          const pref = this.initialVirtualDisplayPref;
+          const cur = ev.status.settings;
+          const differs =
+            cur.follow !== pref.follow ||
+            cur.width !== pref.width ||
+            cur.height !== pref.height ||
+            cur.scale !== pref.scale;
+          if (differs && (pref.follow || pref.width > 0 || (pref.width === 0 && cur.width > 0))) {
+            this.command({ cmd: "virtualDisplay", sid: this.sid!, settings: pref });
+          }
+        }
         break;
       case "extension": {
         if (!this.extension) return;
@@ -1537,7 +1585,12 @@ export class RemoteSession implements GamepadTarget {
     if (!status || status.state === "shared" || status.state === "applying"
       || this.sid === null || this.disposed || this.state !== "live" || this.viewOnly || this.application
       || (this.extension && (settings.width !== 0 || settings.height !== 0))) return;
+    this.appliedSavedVirtualDisplay = true;
+    this.initialVirtualDisplayPref = settings;
     this.command({ cmd: "virtualDisplay", sid: this.sid, settings });
+    if (!this.extension) {
+      this.onSessionPrefsChange?.(this, { virtualDisplay: settings });
+    }
   }
 
   get extensionOrientation(): Orientation {
@@ -1573,6 +1626,7 @@ export class RemoteSession implements GamepadTarget {
       this.privacyDetail = null;
       this.privacyWarning = false;
     }
+    this.onSessionPrefsChange?.(this, { privacy: on });
     this.emit();
   }
 
@@ -1617,6 +1671,7 @@ export class RemoteSession implements GamepadTarget {
     this.audioEnabled = v;
     if (v && this.notice?.kind === "noOpus") this.notice = null;
     this.syncAudio();
+    this.onSessionPrefsChange?.(this, { audio: v });
     this.emit();
   }
 
@@ -1624,6 +1679,7 @@ export class RemoteSession implements GamepadTarget {
     if (this.viewOnly || this.application || this.hostMute === null || this.disposed) return;
     this.hostMuteWanted = on;
     if (this.sid !== null) this.command({ cmd: "hostMute", sid: this.sid, on });
+    this.onSessionPrefsChange?.(this, { hostMute: on });
   }
 
   /** 音画同步开关：打开后画面会推迟到与声音对齐（操作反馈也会跟着变慢） */

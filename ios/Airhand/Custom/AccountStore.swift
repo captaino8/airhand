@@ -21,6 +21,10 @@ final class AccountStore {
     private static let usernameKey = "airhand.custom.username"
     private static let accountUrlKey = "airhand.custom.accountUrl"
 
+    @ObservationIgnored private var prefSyncTask: Task<Void, Never>?
+    @ObservationIgnored private var deviceSyncTasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored var suppressPrefPush = false
+
     init() {
         let savedUrl = UserDefaults.standard.string(forKey: Self.accountUrlKey)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -91,6 +95,7 @@ final class AccountStore {
             statusMessage = "已登录，同账号设备免协助码直连"
             await syncRelays(onSyncRelay: onSyncRelay)
             await refreshDevices()
+            await pullPreferencesAndHydrate(app: AppModel.shared)
             return true
         } catch {
             errorMessage = Self.friendlyError(error)
@@ -124,6 +129,7 @@ final class AccountStore {
                 if a.online != b.online { return a.online && !b.online }
                 return a.displayName.localizedCaseInsensitiveCompare(b.displayName) == .orderedAscending
             }
+            ingestCloudDeviceConfigs(devices)
             errorMessage = nil
         } catch AccountClientError.unauthorized {
             token = ""
@@ -174,6 +180,140 @@ final class AccountStore {
 
     func matchesCloudDevice(code: String) -> CloudAccountDevice? {
         devices.first { $0.controlCode == code }
+    }
+
+    func matchesCloudDevice(hostKey: String?, code: String) -> CloudAccountDevice? {
+        if let hk = hostKey?.lowercased(), !hk.isEmpty,
+           let byKey = devices.first(where: { $0.hostKey.lowercased() == hk }) {
+            return byKey
+        }
+        return devices.first { $0.controlCode == code }
+    }
+
+    private func ingestCloudDeviceConfigs(_ list: [CloudAccountDevice]) {
+        for dev in list {
+            guard let slot = dev.config?.mobile else { continue }
+            DeviceSessionPrefStore.merge(slot, code: dev.controlCode, hostKey: dev.hostKey)
+            if let q = slot.quality, let codec = Codec.fromWire(q.codec) {
+                let quality = Quality(fps: q.fps, kbps: q.bitrateKbps, maxShort: q.maxShort, adaptive: q.adaptive, codec: codec)
+                DeviceQualityStore.save(quality, code: dev.controlCode, hostKey: dev.hostKey)
+            }
+        }
+    }
+
+    /// 拉取账号级偏好（移动端设置、共享默认画质/路线、自定义快捷键），合并到本机设置
+    @MainActor
+    func pullPreferencesAndHydrate(app: AppModel) async {
+        guard isSignedIn else { return }
+        do {
+            let data = try await makeClient().fetchPreferencesData()
+            guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let prefs = root["preferences"] as? [String: Any] else { return }
+            let mobile = prefs["mobile"] as? [String: Any]
+            let shared = prefs["shared"] as? [String: Any]
+
+            suppressPrefPush = true
+            defer { suppressPrefPush = false }
+
+            var s = app.settings
+            if let tm = mobile?["touchMode"] as? String, ["auto", "trackpad", "touch"].contains(tm) {
+                s.touchMode = tm
+            }
+            if let fpo = mobile?["followPhoneOrientation"] as? Bool {
+                s.followPhoneOrientation = fpo
+            }
+            if let aud = (mobile?["audio"] as? Bool) ?? (shared?["audio"] as? Bool) {
+                s.audio = aud
+            }
+            if let av = mobile?["avSync"] as? Bool {
+                s.avSync = av
+            }
+            if let lc = mobile?["localCursor"] as? Bool {
+                s.localCursor = lc
+            }
+            if let codec = mobile?["codec"] as? String {
+                s.codec = codec
+            }
+            if let preset = (mobile?["preset"] as? String) ?? (shared?["preset"] as? String),
+               Preset(rawValue: preset) != nil {
+                s.preset = preset
+            }
+            if let routeRaw = (mobile?["route"] as? String) ?? (shared?["route"] as? String),
+               let route = RoutePolicy(rawValue: routeRaw) {
+                s.route = route
+            }
+            if s != app.settings {
+                app.settings = s
+            }
+            if let shortcutsRaw = mobile?["shortcuts"],
+               let sData = try? JSONSerialization.data(withJSONObject: shortcutsRaw),
+               let decoded = try? JSONDecoder().decode([String: [SavedShortcut]].self, from: sData) {
+                ShortcutStore.shared.hydrateFromCloud(decoded)
+            }
+        } catch {
+            // Older server or offline: keep local preferences smoothly.
+        }
+    }
+
+    /// 节流上传移动端账号偏好到 `PUT /api/v1/preferences`
+    @MainActor
+    func schedulePushMobilePreferences(settings: AppSettings, shortcuts: [String: [SavedShortcut]]? = nil) {
+        guard isSignedIn, !suppressPrefPush else { return }
+        prefSyncTask?.cancel()
+        let client = makeClient()
+        prefSyncTask = Task {
+            try? await Task.sleep(for: .milliseconds(650))
+            guard !Task.isCancelled else { return }
+            var mobileDict: [String: Any] = [
+                "touchMode": settings.touchMode,
+                "followPhoneOrientation": settings.followPhoneOrientation,
+                "audio": settings.audio,
+                "avSync": settings.avSync,
+                "localCursor": settings.localCursor,
+                "codec": settings.codec,
+                "preset": settings.preset,
+                "route": settings.route.rawValue,
+            ]
+            if let shortcuts,
+               let sData = try? JSONEncoder().encode(shortcuts),
+               let sObj = try? JSONSerialization.jsonObject(with: sData) {
+                mobileDict["shortcuts"] = sObj
+            }
+            let payload: [String: Any] = [
+                "preferences": [
+                    "mobile": mobileDict,
+                    "shared": [
+                        "preset": settings.preset,
+                        "audio": settings.audio,
+                        "route": settings.route.rawValue,
+                    ],
+                ],
+            ]
+            if let data = try? JSONSerialization.data(withJSONObject: payload) {
+                try? await client.savePreferencesData(data)
+            }
+        }
+    }
+
+    /// 节流上传单台设备的移动端专属配置到 `PATCH /api/v1/devices/:id` (`config.mobile`)
+    @MainActor
+    func schedulePushDeviceMobilePref(hostKey: String?, code: String, patch: CloudDeviceSlotPref) {
+        DeviceSessionPrefStore.merge(patch, code: code, hostKey: hostKey)
+        guard isSignedIn, let dev = matchesCloudDevice(hostKey: hostKey, code: code) else { return }
+        let devId = dev.id
+        deviceSyncTasks[devId]?.cancel()
+        let client = makeClient()
+        deviceSyncTasks[devId] = Task {
+            try? await Task.sleep(for: .milliseconds(650))
+            guard !Task.isCancelled else { return }
+            struct PatchPayload: Encodable {
+                struct Cfg: Encodable { let mobile: CloudDeviceSlotPref }
+                let config: Cfg
+            }
+            if let data = try? JSONEncoder().encode(PatchPayload(config: .init(mobile: patch))) {
+                try? await client.patchDeviceConfigData(deviceId: devId, jsonData: data)
+            }
+        }
     }
 
     private static func friendlyError(_ error: Error) -> String {

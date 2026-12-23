@@ -24,6 +24,7 @@ struct AirhandApp: App {
                 if app.account.isSignedIn {
                     Task { @MainActor in
                         await app.account.refreshDevices(silent: true)
+                        await app.account.pullPreferencesAndHydrate(app: app)
                     }
                 }
             }
