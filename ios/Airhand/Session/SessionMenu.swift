@@ -428,7 +428,9 @@ private struct CuratedResolution: Identifiable {
         .init(id: "1080p", title: "1080p", subtitle: "1920×1080", width: 1920, height: 1080, follow: false),
         .init(id: "2k", title: "2K 高清", subtitle: "2560×1440", width: 2560, height: 1440, follow: false),
         .init(id: "retina1610", title: "16:10", subtitle: "2560×1600", width: 2560, height: 1600, follow: false),
+        .init(id: "mbp", title: "MacBook", subtitle: "2880×1800", width: 2880, height: 1800, follow: false),
         .init(id: "4k", title: "4K 超清", subtitle: "3840×2160", width: 3840, height: 2160, follow: false),
+        .init(id: "5k", title: "5K Retina", subtitle: "5120×2880", width: 5120, height: 2880, follow: false),
     ]
 }
 
@@ -447,6 +449,8 @@ struct QualityPage: View {
         var parts: [String] = []
         if let e = session.encoder {
             parts.append("\(e.width)×\(e.height)")
+        } else if let vs = session.videoSize, vs.width > 0, vs.height > 0 {
+            parts.append("\(Int(vs.width))×\(Int(vs.height))")
         } else if let vd = session.virtualDisplay, vd.width > 0 {
             parts.append("\(vd.width)×\(vd.height)")
         }
@@ -584,6 +588,14 @@ struct QualityPage: View {
         }
     }
 
+    private var nativeDisplaySubtitle: String {
+        if let d = session.displays.first(where: { $0.index == session.currentDisplay }) ?? session.displays.first,
+           d.width > 0, d.height > 0 {
+            return "原生 \(d.width)×\(d.height)"
+        }
+        return "不修改电脑屏幕"
+    }
+
     private func resolutionSection(_ vd: VirtualDisplayStatus) -> some View {
         let followActive = vd.size.follow
         let defaultActive = !vd.size.follow && !vd.size.valid
@@ -614,7 +626,7 @@ struct QualityPage: View {
                 }
                 resolutionModeButton(
                     title: "主机原始分辨率",
-                    subtitle: "不修改电脑屏幕",
+                    subtitle: nativeDisplaySubtitle,
                     active: defaultActive,
                     disabled: !vd.editable
                 ) {

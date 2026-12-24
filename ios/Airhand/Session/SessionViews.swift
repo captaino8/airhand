@@ -70,26 +70,36 @@ struct SessionOverlay: View {
 struct SessionBanner: View {
     let session: RemoteSession
     let app: AppModel
+    var onLayoutChange: (() -> Void)? = nil
     @State private var hidden: Set<String> = []
 
     private var lines: [(String, String, Color)] {
         var out: [(String, String, Color)] = []
         if session.viewOnly, session.phase == .live {
-            out.append(("viewOnly", session.viewOnlyLabel, Theme.sub))
+            let label = session.viewOnlyLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !label.isEmpty { out.append(("viewOnly", label, Theme.sub)) }
         }
         for (k, n) in session.notices.sorted(by: { $0.key < $1.key }) {
             if session.viewOnly && n.kind == "missingPermissions" && !n.screen { continue }
-            if let text = Messages.notice(n, host: session.os) { out.append((k, text, Theme.warn)) }
+            if let text = Messages.notice(n, host: session.os)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+                out.append((k, text, Theme.warn))
+            }
         }
-        if let e = session.audioError { out.append(("audio", L.t("audio_playback_failed", e), Theme.warn)) }
+        if let e = session.audioError {
+            let text = L.t("audio_playback_failed", e).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty { out.append(("audio", text, Theme.warn)) }
+        }
         return out.filter { !hidden.contains($0.0) }
     }
 
     var body: some View {
         VStack(spacing: 8) {
-            if let t = app.toast {
+            if let t = app.toast, !t.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 HStack(spacing: 10) {
-                    Text(t.text).font(.footnote.weight(.medium)).foregroundStyle(.white)
+                    Text(t.text)
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.white)
+                        .fixedSize(horizontal: false, vertical: true)
                     if let a = t.action {
                         Button(a) {
                             app.toastAction?()
@@ -110,9 +120,18 @@ struct SessionBanner: View {
                     withAnimation { _ = hidden.insert(k) }
                 } label: {
                     HStack(alignment: .top, spacing: 8) {
-                        Image(systemName: color == Theme.warn ? "exclamationmark.triangle.fill" : "eye").foregroundStyle(color)
-                        Text(text).font(.footnote).foregroundStyle(.white).multilineTextAlignment(.leading)
-                        Image(systemName: "xmark").font(.caption2).foregroundStyle(Theme.faint)
+                        Image(systemName: color == Theme.warn ? "exclamationmark.triangle.fill" : "eye")
+                            .foregroundStyle(color)
+                            .padding(.top, 1)
+                        Text(text)
+                            .font(.footnote)
+                            .foregroundStyle(.white)
+                            .multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Image(systemName: "xmark")
+                            .font(.caption2)
+                            .foregroundStyle(Theme.faint)
+                            .padding(.top, 2)
                     }
                     .padding(.horizontal, 14).padding(.vertical, 10)
                     .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -122,6 +141,8 @@ struct SessionBanner: View {
         }
         .frame(maxWidth: 560)
         .animation(.spring(duration: 0.3), value: app.toast)
+        .onChange(of: lines.map(\.0)) { _, _ in onLayoutChange?() }
+        .onChange(of: app.toast?.id) { _, _ in onLayoutChange?() }
         .preferredColorScheme(.dark)
     }
 }
@@ -223,6 +244,7 @@ struct LandscapeQuickBar: View {
     let onToggleMode: () -> Void
     let onToggleMouse: () -> Void
     let onMenu: () -> Void
+    var onLayoutChange: (() -> Void)? = nil
 
     @State private var expanded = true
     @State private var dimmed = false
@@ -270,6 +292,7 @@ struct LandscapeQuickBar: View {
             try? await Task.sleep(for: .seconds(3.5))
             if !Task.isCancelled { dimmed = true }
         }
+        .onChange(of: expanded) { _, _ in onLayoutChange?() }
         .preferredColorScheme(.dark)
     }
 

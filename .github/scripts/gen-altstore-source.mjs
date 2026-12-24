@@ -63,10 +63,11 @@ const newEntry = {
   date: nowIso,
   localizedDescription:
     `Airhand ${tag} (Build ${buildVersion})\n` +
-    `• 同账号设备免协助码直连（含桌面端即时信任同步）\n` +
-    `• 支持竖屏查看电脑 + 竖屏底部快捷控制栏 & 一键横竖屏切换\n` +
-    `• 统一「画质与分辨率」面板（精选分辨率 + 清晰度档位 + 按设备记忆）\n` +
-    `• 本机钥匙串 Face ID / 触控 ID 一键锁屏解锁`,
+    `• 账号云端配置同步（画质/帧率/编码/分辨率/触控模式跨端记住）\n` +
+    `• 真实端到端锁屏自动解锁与 UU 风格毛玻璃解锁浮层（支持 Face ID）\n` +
+    `• 修复连接后顶部空白警告条与横屏快捷胶囊折叠布局\n` +
+    `• 竖屏上半画面+下半触控板、悬浮虚拟鼠标、5K/6K 原生分辨率展示\n` +
+    `• 集成上游 v0.5.x 核心优化（macOS Metal 硬件直渲染、合盖唤醒等）`,
   downloadURL,
   size: ipaSize,
   minOSVersion: "17.0",
