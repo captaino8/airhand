@@ -108,7 +108,9 @@ struct SessionBanner: View {
                     }
                 }
                 .padding(.horizontal, 14).padding(.vertical, 9)
-                .background(.ultraThinMaterial, in: Capsule())
+                .background(Color(hex: 0x101422).opacity(0.92), in: Capsule())
+                .overlay(Capsule().stroke(Color.white.opacity(0.18), lineWidth: 1))
+                .shadow(color: .black.opacity(0.45), radius: 12, y: 4)
                 .transition(.move(edge: .top).combined(with: .opacity))
                 .task(id: t.id) {
                     try? await Task.sleep(for: .seconds(t.action == nil ? 2.4 : 6))
@@ -134,7 +136,9 @@ struct SessionBanner: View {
                             .padding(.top, 2)
                     }
                     .padding(.horizontal, 14).padding(.vertical, 10)
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .background(Color(hex: 0x101422).opacity(0.92), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Color.white.opacity(0.18), lineWidth: 1))
+                    .shadow(color: .black.opacity(0.45), radius: 12, y: 4)
                 }
                 .buttonStyle(.plain)
             }
@@ -273,19 +277,20 @@ struct LandscapeQuickBar: View {
             } label: {
                 Image(systemName: expanded ? "chevron.right" : "keyboard.fill")
                     .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(expanded ? Theme.sub : .white)
+                    .foregroundStyle(.white)
                     .frame(width: 34, height: 34)
-                    .background(expanded ? Color.white.opacity(0.08) : Theme.c2.opacity(0.9), in: Circle())
+                    .background(expanded ? Color.white.opacity(0.16) : Theme.c2, in: Circle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(expanded ? "收起快捷栏" : "展开快捷栏")
         }
-        .padding(.horizontal, 6)
-        .padding(.vertical, 5)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().stroke(Color.white.opacity(0.16), lineWidth: 1))
-        .shadow(color: .black.opacity(0.4), radius: 12, y: 4)
-        .opacity(dimmed ? 0.45 : 0.96)
+        .fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 6)
+        .background(Color(hex: 0x0F1320).opacity(0.92), in: Capsule())
+        .overlay(Capsule().stroke(Color.white.opacity(0.24), lineWidth: 1))
+        .shadow(color: .black.opacity(0.55), radius: 14, y: 4)
+        .opacity(dimmed ? 0.86 : 1.0)
         .animation(.easeOut(duration: 0.25), value: dimmed)
         .task(id: idleTick) {
             dimmed = false
@@ -298,22 +303,23 @@ struct LandscapeQuickBar: View {
 
     private func ping() { idleTick += 1 }
 
-    private func pillBtn(_ icon: String, _ label: String, active: Bool = false, tint: Color = Theme.text, action: @escaping () -> Void) -> some View {
+    private func pillBtn(_ icon: String, _ label: String, active: Bool = false, tint: Color = .white, action: @escaping () -> Void) -> some View {
         Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             action()
         } label: {
-            HStack(spacing: 4) {
+            HStack(spacing: 5) {
                 Image(systemName: icon)
                     .font(.system(size: 13, weight: .semibold))
                 Text(label)
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.system(size: 12, weight: .semibold))
                     .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
-            .foregroundStyle(active ? Theme.c3 : tint)
-            .padding(.horizontal, 9)
+            .foregroundStyle(active ? .white : tint)
+            .padding(.horizontal, 10)
             .frame(height: 34)
-            .background(active ? Theme.c2.opacity(0.28) : Color.white.opacity(0.08), in: Capsule())
+            .background(active ? Theme.c2.opacity(0.88) : Color.white.opacity(0.14), in: Capsule())
         }
         .buttonStyle(.plain)
     }
