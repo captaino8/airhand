@@ -169,6 +169,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private var navHost: UIHostingController<NavKeysBar>?
     private var portraitDockHost: UIHostingController<PortraitControlDock>?
     private var landscapeQuickHost: UIHostingController<LandscapeQuickBar>?
+    private var zoomBadgeHost: UIHostingController<ZoomBadgePill>!
     private var accessory: UIHostingController<KeyBar>!
     private var shortcutsInput: UIHostingController<ShortcutInputPanel>!
     private var shortcutsInputView: UIInputView!
@@ -326,6 +327,12 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         addChild(bannerHost)
         view.addSubview(bannerHost.view)
         bannerHost.didMove(toParent: self)
+
+        zoomBadgeHost = UIHostingController(rootView: ZoomBadgePill(ui: ui, onReset: { [weak self] in self?.fitScreen() }))
+        zoomBadgeHost.view.backgroundColor = .clear
+        addChild(zoomBadgeHost)
+        view.addSubview(zoomBadgeHost.view)
+        zoomBadgeHost.didMove(toParent: self)
 
         overlayHost = UIHostingController(rootView: SessionOverlay(session: session, ui: ui, close: { [weak self] in self?.close() }))
         overlayHost.view.backgroundColor = .clear
@@ -632,6 +639,17 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             bannerHost.view.isHidden = false
             let w = min(maxBannerW, bannerSize.width)
             bannerHost.view.frame = CGRect(x: (b.width - w) / 2, y: view.safeAreaInsets.top + 8, width: w, height: bannerSize.height)
+        }
+        let zoomBadgeY = bannerHost.view.isHidden ? view.safeAreaInsets.top + 10 : bannerHost.view.frame.maxY + 8
+        let zoomSize = zoomBadgeHost.sizeThatFits(in: CGSize(width: 240, height: 40))
+        if ui.zoomScale > 1.05 && zoomSize.width > 1 && zoomSize.height > 1 {
+            zoomBadgeHost.view.isHidden = false
+            let zw = max(zoomSize.width, 120)
+            let zh = max(zoomSize.height, 34)
+            zoomBadgeHost.view.frame = CGRect(x: (b.width - zw) / 2, y: zoomBadgeY, width: zw, height: zh)
+        } else {
+            zoomBadgeHost.view.isHidden = true
+            zoomBadgeHost.view.frame = .zero
         }
         if let nav = navHost {
             let h: CGFloat = 52 + view.safeAreaInsets.bottom
@@ -1097,6 +1115,9 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     }
 
     private func zoomChanged() {
+        ui.zoomScale = zoom
+        ui.zoomPulse += 1
+        view.setNeedsLayout()
         let r = contentRect
         let s = view.window?.screen.scale ?? UIScreen.main.scale
         session.setZoom(zoom > 1.05, shown: CGSize(width: r.width * s, height: r.height * s))
@@ -1427,6 +1448,15 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         let host = UIHostingController(rootView: rootView)
         host.view.backgroundColor = UIColor(Theme.bg)
         host.overrideUserInterfaceStyle = .dark
+        // 横屏模式下以右侧半屏侧边抽屉呈现，不遮挡左侧远端桌面，调节画质/分辨率时可实时观察画面变化
+        if view.bounds.width > view.bounds.height {
+            let drawer = SideDrawerHostController(content: host) { [weak self] in
+                self?.menuButton.menuOpen = false
+                if self?.keyField.isFirstResponder == false { self?.becomeFirstResponder() }
+            }
+            present(drawer, animated: false)
+            return
+        }
         if let sheet = host.sheetPresentationController {
             sheet.detents = detents
             sheet.prefersGrabberVisible = true
@@ -1444,7 +1474,13 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     }
 
     private func dismissThen(_ f: @escaping () -> Void = {}) {
-        if let p = presentedViewController {
+        if let drawer = presentedViewController as? SideDrawerHostController {
+            drawer.dismissDrawer { [weak self] in
+                self?.menuButton.menuOpen = false
+                if self?.keyField.isFirstResponder == false { self?.becomeFirstResponder() }
+                f()
+            }
+        } else if let p = presentedViewController {
             p.dismiss(animated: true) { [weak self] in
                 self?.menuButton.menuOpen = false
                 if self?.keyField.isFirstResponder == false { self?.becomeFirstResponder() }
@@ -1508,6 +1544,104 @@ final class SessionUIState {
     var mode: String?
     var effectiveMode = "trackpad"
     var virtualMouseOn = false
+    var zoomScale: CGFloat = 1
+    var zoomPulse: Int = 0
+}
+
+/// 横屏专用右侧半屏滑出抽屉容器：保留左侧实时桌面预览，支持点空白处或向右轻扫关闭
+final class SideDrawerHostController: UIViewController {
+    private let contentVC: UIViewController
+    private let onDidDismiss: () -> Void
+    private let backdrop = UIView()
+    private let drawerContainer = UIView()
+    private var shown = false
+
+    init(content: UIViewController, onDidDismiss: @escaping () -> Void) {
+        self.contentVC = content
+        self.onDidDismiss = onDidDismiss
+        super.init(nibName: nil, bundle: nil)
+        modalPresentationStyle = .overFullScreen
+        overrideUserInterfaceStyle = .dark
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var prefersStatusBarHidden: Bool { true }
+    override var prefersHomeIndicatorAutoHidden: Bool { true }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .clear
+
+        backdrop.backgroundColor = UIColor.black.withAlphaComponent(0.38)
+        backdrop.alpha = 0
+        let tap = UITapGestureRecognizer(target: self, action: #selector(handleBackdropTap))
+        backdrop.addGestureRecognizer(tap)
+        view.addSubview(backdrop)
+
+        drawerContainer.backgroundColor = UIColor(Theme.bg)
+        drawerContainer.layer.cornerRadius = 22
+        drawerContainer.layer.maskedCorners = [.layerMinXMinYCorner, .layerMinXMaxYCorner]
+        drawerContainer.layer.borderWidth = 1
+        drawerContainer.layer.borderColor = UIColor.white.withAlphaComponent(0.14).cgColor
+        drawerContainer.clipsToBounds = true
+        view.addSubview(drawerContainer)
+
+        let swipe = UISwipeGestureRecognizer(target: self, action: #selector(handleBackdropTap))
+        swipe.direction = .right
+        drawerContainer.addGestureRecognizer(swipe)
+
+        addChild(contentVC)
+        drawerContainer.addSubview(contentVC.view)
+        contentVC.didMove(toParent: self)
+    }
+
+    private func drawerWidth(for bounds: CGRect) -> CGFloat {
+        min(max(bounds.width * 0.45, 330), min(430, bounds.width - 64))
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        let b = view.bounds
+        backdrop.frame = b
+        let w = drawerWidth(for: b)
+        let targetFrame = CGRect(x: b.width - w, y: 0, width: w, height: b.height)
+        if shown {
+            drawerContainer.frame = targetFrame
+        } else {
+            drawerContainer.frame = targetFrame.offsetBy(dx: w, dy: 0)
+        }
+        contentVC.view.frame = drawerContainer.bounds
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        guard !shown else { return }
+        shown = true
+        let b = view.bounds
+        let w = drawerWidth(for: b)
+        drawerContainer.frame = CGRect(x: b.width, y: 0, width: w, height: b.height)
+        UIView.animate(withDuration: 0.26, delay: 0, usingSpringWithDamping: 0.92, initialSpringVelocity: 0.4) {
+            self.backdrop.alpha = 1
+            self.drawerContainer.frame = CGRect(x: b.width - w, y: 0, width: w, height: b.height)
+        }
+    }
+
+    @objc private func handleBackdropTap() {
+        dismissDrawer()
+    }
+
+    func dismissDrawer(completion: (() -> Void)? = nil) {
+        UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseIn]) {
+            self.backdrop.alpha = 0
+            self.drawerContainer.frame.origin.x = self.view.bounds.width + 8
+        } completion: { _ in
+            self.dismiss(animated: false) {
+                self.onDidDismiss()
+                completion?()
+            }
+        }
+    }
 }
 
 final class FilePickerDelegate: NSObject, UIDocumentPickerDelegate {

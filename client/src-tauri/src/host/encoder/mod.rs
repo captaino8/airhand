@@ -395,7 +395,6 @@ impl Encoder {
         };
         let gpu = gpu.is_some() && inner.takes_gpu();
         let i = inner.info();
-        let (w, h) = (i.width, i.height);
         let took_ms = started.elapsed().as_millis() as u64;
         info!(encoder = %i.name, hw = i.hardware, gpu, codec = ?i.codec, src_w, src_h, w = i.width, h = i.height, kbps, took_ms, "encoder created");
         Ok(Self {

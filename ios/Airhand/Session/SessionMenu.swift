@@ -76,19 +76,94 @@ struct SessionMenu: View {
 
     // ── 顶部 ──
 
+    @State private var showRouteHelp = false
+
     private var header: some View {
-        HStack(spacing: 14) {
-            DeviceIcon(os: session.os, size: 48)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(statsLine).font(.caption).foregroundStyle(Theme.sub).lineLimit(2)
-                if let stats = session.stats, let details = routeDetails(stats) {
-                    Text(details).font(.caption).foregroundStyle(Theme.sub)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 14) {
+                DeviceIcon(os: session.os, size: 46)
+                VStack(alignment: .leading, spacing: 6) {
+                    if let s = session.stats {
+                        HStack(spacing: 6) {
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(s.direct ? Theme.good : Theme.c3)
+                                    .frame(width: 7, height: 7)
+                                Text(s.direct ? "P2P 直连" : "中继 Relay")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(.white)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background((s.direct ? Theme.good : Theme.c2).opacity(0.22), in: Capsule())
+
+                            if let r = s.rttMs {
+                                Text("\(Int(r.rounded())) ms")
+                                    .font(.caption2.weight(.semibold).monospacedDigit())
+                                    .foregroundStyle(r < 35 ? Theme.good : (r < 85 ? Theme.c3 : Theme.warn))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .background(Color.white.opacity(0.08), in: Capsule())
+                            }
+                            if let e = session.encoder {
+                                Text(e.codec.short)
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(Theme.sub)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .background(Color.white.opacity(0.08), in: Capsule())
+                            }
+                        }
+                    }
+                    Text(statsLine).font(.caption).foregroundStyle(Theme.sub).lineLimit(2)
+                    if let stats = session.stats, let details = routeDetails(stats) {
+                        HStack(spacing: 6) {
+                            Text(details).font(.caption).foregroundStyle(Theme.sub)
+                            if ["punchFailed", "handshakeFailed", "noAnswer"].contains(stats.routeState) {
+                                Button {
+                                    withAnimation(.easeInOut(duration: 0.2)) { showRouteHelp.toggle() }
+                                } label: {
+                                    Label(showRouteHelp ? "收起排查" : "排查原因", systemImage: "questionmark.circle")
+                                        .font(.caption2.weight(.semibold))
+                                        .foregroundStyle(Theme.c3)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    if session.phase == .live, let code = session.safety {
+                        SafetyCodeButton(code: code, remote: session.os).id(code)
+                    }
                 }
-                if session.phase == .live, let code = session.safety {
-                    SafetyCodeButton(code: code, remote: session.os).id(code)
-                }
+                Spacer(minLength: 0)
             }
-            Spacer(minLength: 0)
+
+            if showRouteHelp, let stats = session.stats, ["punchFailed", "handshakeFailed", "noAnswer"].contains(stats.routeState) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("为何未能建立 P2P 直连？")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                    Text("1. 请确认 iOS「设置 → 隐私与安全性 → 本地网络 → Airhand」已开启（同局域网直连必需）。\n2. 开启代理 VPN 或 WireGuard 隧道时，UDP 探测包会被重定向，关闭后即可恢复局域网直连。\n3. 4G/5G 蜂窝网络对称 NAT 会阻断 IPv4 打洞，当前已自动无缝走低延迟中继。")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.sub)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if let url = URL(string: UIApplication.openSettingsURLString) {
+                        Button {
+                            UIApplication.shared.open(url)
+                        } label: {
+                            Label("打开 iOS 系统设置检查本地网络权限", systemImage: "gear")
+                                .font(.caption2.weight(.semibold))
+                                .foregroundStyle(Theme.c3)
+                                .padding(.top, 2)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+                .padding(11)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Theme.card, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.white.opacity(0.1), lineWidth: 1))
+            }
         }
     }
 

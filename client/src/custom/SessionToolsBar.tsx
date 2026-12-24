@@ -7,6 +7,8 @@
 // * Remote laptop low-battery (<15%) warning banner
 import { useEffect, useRef, useState } from "react";
 import type { RemoteSession } from "../lib/session";
+import { CODEC_LABEL } from "../lib/presets";
+import { fmtKbps } from "../components/QualityPanel";
 import { isDesktopCustomAvailable } from "./phase2-api";
 import { FileManagerDrawer } from "./FileManagerDrawer";
 import { UNLOCK_MANAGE_EVENT } from "./SessionUnlockBar";
@@ -22,10 +24,20 @@ import {
 } from "./phase3-api";
 
 const DROP_CHUNK = 192 * 1024;
+const HUD_STORAGE_KEY = "airhand.custom.telemetryHud";
+
+function loadHudPref(): boolean {
+  try {
+    return window.localStorage.getItem(HUD_STORAGE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
 
 export function SessionToolsBar({ s }: { s: RemoteSession }) {
   const [fmOpen, setFmOpen] = useState(false);
   const [dockOpen, setDockOpen] = useState(false);
+  const [hudOpen, setHudOpen] = useState<boolean>(loadHudPref);
   const [clipPaused, setClipPaused] = useState(false);
   const [clipToast, setClipToast] = useState<string | null>(null);
   const [macOffer, setMacOffer] = useState<MacClipFilesStatus | null>(null);
@@ -181,9 +193,51 @@ export function SessionToolsBar({ s }: { s: RemoteSession }) {
 
   const battery = s.hostBattery;
   const lowBattery = !!battery && !battery.charging && battery.percent < 15;
+  const st = s.stats;
+  const rttMs = st.rttMs != null ? Math.round(st.rttMs) : null;
+  const toggleHud = () => {
+    setHudOpen((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(HUD_STORAGE_KEY, next ? "1" : "0");
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
 
   return (
     <>
+      {hudOpen && s.state === "live" && (
+        <div className="custom-hud-card" role="status" aria-label="实时性能监控">
+          <div className="custom-hud-row">
+            <span className={`custom-hud-dot ${st.direct ? "direct" : "relay"}`} />
+            <span className="custom-hud-mode">{st.direct ? "P2P 直连" : "中继 Relay"}</span>
+            {rttMs != null && (
+              <span className={`custom-hud-rtt ${rttMs < 45 ? "good" : rttMs < 110 ? "ok" : "bad"}`}>
+                {rttMs} ms
+              </span>
+            )}
+            <button
+              type="button"
+              className="custom-hud-close"
+              title="关闭性能监控"
+              aria-label="关闭性能监控"
+              onClick={toggleHud}
+            >
+              ×
+            </button>
+          </div>
+          <div className="custom-hud-metrics">
+            <span>{Math.round(st.fps)} FPS</span>
+            <span>{fmtKbps(st.kbps)}</span>
+            {st.width > 0 && <span>{st.width}×{st.height}</span>}
+            {s.encoder && <span>{CODEC_LABEL[s.encoder.codec]}{s.encoder.hardware ? " 硬编" : " 软编"}</span>}
+          </div>
+        </div>
+      )}
+
       {lowBattery && (
         <div role="alert" className="custom-stage-pill custom-stage-warn">
           被控笔记本电量低（{battery.percent}% · 未充电），请及时插电避免意外休眠
@@ -276,6 +330,17 @@ export function SessionToolsBar({ s }: { s: RemoteSession }) {
                 <span className="custom-tools-meta">双栏续传</span>
               </button>
             )}
+            <button
+              type="button"
+              className={`custom-tools-row ${hudOpen ? "active" : ""}`}
+              onClick={() => {
+                toggleHud();
+                setDockOpen(false);
+              }}
+            >
+              <span>实时性能 HUD</span>
+              <span className="custom-tools-meta">{hudOpen ? "开启" : "关闭"}</span>
+            </button>
             <button
               type="button"
               className="custom-tools-row"

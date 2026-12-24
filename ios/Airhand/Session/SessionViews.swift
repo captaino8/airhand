@@ -275,11 +275,25 @@ struct LandscapeQuickBar: View {
                 ping()
                 withAnimation(.spring(duration: 0.24)) { expanded.toggle() }
             } label: {
-                Image(systemName: expanded ? "chevron.right" : "keyboard.fill")
-                    .font(.system(size: 13, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 34, height: 34)
-                    .background(expanded ? Color.white.opacity(0.16) : Theme.c2, in: Circle())
+                if expanded {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 13, weight: .bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 34, height: 34)
+                        .background(Color.white.opacity(0.16), in: Circle())
+                } else {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(session.stats?.direct == true ? Theme.good : Theme.c3)
+                            .frame(width: 7, height: 7)
+                        Image(systemName: "keyboard.fill")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(.white)
+                    }
+                    .padding(.horizontal, 11)
+                    .frame(height: 34)
+                    .background(Theme.c2.opacity(0.92), in: Capsule())
+                }
             }
             .buttonStyle(.plain)
             .accessibilityLabel(expanded ? "收起快捷栏" : "展开快捷栏")
@@ -322,6 +336,55 @@ struct LandscapeQuickBar: View {
             .background(active ? Theme.c2.opacity(0.88) : Color.white.opacity(0.14), in: Capsule())
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// 捏合缩放时的实时倍率胶囊，点一下即可 1:1 复原画面
+struct ZoomBadgePill: View {
+    let ui: SessionUIState
+    let onReset: () -> Void
+    @State private var visible = false
+
+    var body: some View {
+        Group {
+            if ui.zoomScale > 1.05 && visible {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    onReset()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "magnifyingglass")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(Theme.c3)
+                        Text(String(format: "%.1f×", ui.zoomScale))
+                            .font(.system(size: 12, weight: .bold, design: .monospaced))
+                            .foregroundStyle(.white)
+                        Text("点此复原")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.78))
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(Color(hex: 0x0F1320).opacity(0.92), in: Capsule())
+                    .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 1))
+                    .shadow(color: .black.opacity(0.45), radius: 10, y: 3)
+                }
+                .buttonStyle(.plain)
+                .transition(.scale(scale: 0.92).combined(with: .opacity))
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: visible)
+        .task(id: ui.zoomPulse) {
+            guard ui.zoomScale > 1.05 else {
+                visible = false
+                return
+            }
+            visible = true
+            try? await Task.sleep(for: .seconds(2.4))
+            if !Task.isCancelled { visible = false }
+        }
+        .preferredColorScheme(.dark)
     }
 }
 
