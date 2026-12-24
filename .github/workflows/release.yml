@@ -384,12 +384,15 @@ jobs:
           set -euo pipefail
           STAGE="$(mktemp -d)"
           cp dist/altstore-source.json "$STAGE/altstore-source.json"
+          cp ios/Airhand/Assets.xcassets/AppIcon.appiconset/AppIcon.png "$STAGE/AppIcon.png"
+          cp "dist/Airhand_${VERSION}_ios-unsigned.ipa" "$STAGE/Airhand_${VERSION}_ios-unsigned.ipa"
           cd "$STAGE"
           git init -b altstore
           git config user.name "${GITHUB_REPOSITORY_OWNER}"
           git config user.email "${GITHUB_REPOSITORY_OWNER}@users.noreply.github.com"
-          git add altstore-source.json
+          git add altstore-source.json AppIcon.png "Airhand_${VERSION}_ios-unsigned.ipa"
           git commit -m "chore(altstore): publish Airhand ${TAG} (build ${BUILD_NUMBER})"
           git remote add origin "https://x-access-token:${GH_TOKEN}@github.com/${GH_REPO}.git"
           git push --force origin altstore
+          curl -fsSL "https://purge.jsdelivr.net/gh/${GH_REPO}@altstore/altstore-source.json" || true
           rm -rf "$STAGE"
