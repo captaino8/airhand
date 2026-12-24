@@ -54,8 +54,14 @@ const ipaFile = ipaPath.split("/").pop();
 const ipaSize = statSync(ipaPath).size;
 const owner = repo.split("/")[0] || "airhand";
 const nowIso = new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
-const iconURL = `https://raw.githubusercontent.com/${repo}/dev/ios/Airhand/Assets.xcassets/AppIcon.appiconset/AppIcon.png`;
-const downloadURL = `https://github.com/${repo}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(ipaFile)}`;
+const useCdn = args.cdn !== "false";
+const cdnBase = `https://cdn.jsdelivr.net/gh/${repo}@altstore`;
+const iconURL = useCdn
+  ? `${cdnBase}/AppIcon.png`
+  : `https://raw.githubusercontent.com/${repo}/dev/ios/Airhand/Assets.xcassets/AppIcon.appiconset/AppIcon.png`;
+const downloadURL = useCdn
+  ? `${cdnBase}/${encodeURIComponent(ipaFile)}`
+  : `https://github.com/${repo}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(ipaFile)}`;
 
 const newEntry = {
   version: shortVersion,
