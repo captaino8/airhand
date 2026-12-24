@@ -1155,6 +1155,7 @@ function AboutPage() {
   const t = useT();
   const app = useStore((s) => s.app);
   const host = useStore((s) => s.host);
+  const update = useStore((s) => s.update);
   const web = api.kind === "web";
   return (
     <>
@@ -1167,6 +1168,24 @@ function AboutPage() {
           <div className="row-desc">{t(web ? "about.web" : "about.desktop", { version: app?.version ?? "—" })}</div>
         </div>
       </div>
+
+      {!web && api.updates && update?.enabled && (
+        <Group title={t("settings.updates")}>
+          <div className="row">
+            <div className="row-text">
+              <div className={`row-title update-state ${update.state}`}>{updateStateText(update)}</div>
+              <div className="row-desc">
+                {update.state === "available"
+                  ? t("update.restartHint")
+                  : t("about.desktop", { version: update.current })}
+              </div>
+            </div>
+            <div className="row-control">
+              <UpdateButton u={update} />
+            </div>
+          </div>
+        </Group>
+      )}
 
       {/* 设置、本机的控制码、我的设备都在这个文件里 */}
       {app?.configPath && (

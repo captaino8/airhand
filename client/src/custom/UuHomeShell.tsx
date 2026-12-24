@@ -91,6 +91,7 @@ export function UuHomeShell({
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ tone: "good" | "bad" | "muted"; text: string } | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
+  const [onlineOnly, setOnlineOnly] = useState(false);
   const [recentOpen, setRecentOpen] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
 
@@ -158,6 +159,8 @@ export function UuHomeShell({
   const decoders = useStore((s) => s.decoders);
   const codec = bestCodec(decoders);
   const localDevicesCount = useStore((s) => s.devices.length);
+  const appInfo = useStore((s) => s.app);
+  const updateState = useStore((s) => s.update);
   const lastHandledErrorRef = useRef<typeof draftError>(null);
 
   useEffect(() => {
@@ -317,15 +320,15 @@ export function UuHomeShell({
     [status?.deviceId, host?.code],
   );
 
-  // P1 #5: Filter by search query + sort online first, remote devices before self, then name.
+  // P1 #5: Filter by search query + online-only toggle + sort online first, remote devices before self, then name.
   const grouped = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const filtered = q
-      ? devices.filter((d) => {
-          const hay = `${d.alias ?? ""} ${d.name} ${d.groupName ?? ""} ${d.os} ${d.platform} ${d.controlCode}`.toLowerCase();
-          return hay.includes(q);
-        })
-      : devices;
+    const filtered = devices.filter((d) => {
+      if (onlineOnly && !d.online) return false;
+      if (!q) return true;
+      const hay = `${d.alias ?? ""} ${d.name} ${d.groupName ?? ""} ${d.os} ${d.platform} ${d.controlCode}`.toLowerCase();
+      return hay.includes(q);
+    });
 
     const groups = new Map<string, CloudDevice[]>();
     for (const d of filtered) {
@@ -344,7 +347,7 @@ export function UuHomeShell({
       });
     }
     return [...groups.entries()];
-  }, [devices, searchQuery, isSelfDevice]);
+  }, [devices, searchQuery, onlineOnly, isSelfDevice]);
 
   const onlineCloudCount = useMemo(() => devices.filter((d) => d.online).length, [devices]);
   const cloudHostKeys = useMemo(() => new Set(devices.map((d) => d.hostKey.toLowerCase())), [devices]);
@@ -882,6 +885,22 @@ export function UuHomeShell({
             </div>
           </div>
         )}
+
+        {appInfo?.version && (
+          <button
+            type="button"
+            className={`uu-sidebar-ver ${updateState?.state === "available" ? "has-update" : ""}`}
+            title={updateState?.state === "available" ? `发现新版本 v${updateState.release.version}，点击立即更新` : "查看版本与检查更新"}
+            onClick={() => store.openSettings(updateState?.enabled ? "updates" : "about")}
+          >
+            <span className="uu-ver-text">v{appInfo.version}</span>
+            {updateState?.state === "available" ? (
+              <span className="uu-ver-pill">新版本 {updateState.release.version}</span>
+            ) : updateState?.enabled ? (
+              <span className="uu-ver-sub">检查更新</span>
+            ) : null}
+          </button>
+        )}
       </aside>
 
       <section className="uu-workspace">
@@ -1034,6 +1053,24 @@ export function UuHomeShell({
                 </p>
               </div>
               <div className="custom-form-row">
+                {devices.length >= 2 && (
+                  <div className="custom-seg" role="group" aria-label="设备状态筛选">
+                    <button
+                      type="button"
+                      className={`custom-seg-btn ${!onlineOnly ? "active" : ""}`}
+                      onClick={() => setOnlineOnly(false)}
+                    >
+                      全部 ({devices.length})
+                    </button>
+                    <button
+                      type="button"
+                      className={`custom-seg-btn ${onlineOnly ? "active" : ""}`}
+                      onClick={() => setOnlineOnly(true)}
+                    >
+                      在线 ({onlineCloudCount})
+                    </button>
+                  </div>
+                )}
                 {devices.length >= 2 && (
                   <search className="device-search uu-search-box">
                     <input
