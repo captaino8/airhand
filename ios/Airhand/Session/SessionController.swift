@@ -315,9 +315,14 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         menuButton.onTap = { [weak self] in self?.openMenu() }
         view.addSubview(menuButton)
 
-        bannerHost = UIHostingController(rootView: SessionBanner(session: session, app: app))
+        bannerHost = UIHostingController(rootView: SessionBanner(
+            session: session,
+            app: app,
+            onLayoutChange: { [weak self] in
+                DispatchQueue.main.async { self?.view.setNeedsLayout() }
+            }
+        ))
         bannerHost.view.backgroundColor = .clear
-        bannerHost.sizingOptions = [.intrinsicContentSize]
         addChild(bannerHost)
         view.addSubview(bannerHost.view)
         bannerHost.didMove(toParent: self)
@@ -505,6 +510,9 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         _ = session.mouseLock
         _ = session.hello
         _ = session.lockState
+        _ = session.notices
+        _ = session.audioError
+        _ = app.toast
         let extending = session.extensionState == .on
         if extending && !wasExtending { fitScreen() }
         wasExtending = extending
@@ -615,9 +623,16 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         menuArea.size.height = max(0, min(menuArea.maxY, game.frame.maxY) - menuArea.minY)
         virtualMouse.place(in: menuArea)
         menuButton.layoutIn(menuArea)
-        let bannerSize = bannerHost.view.intrinsicContentSize
-        let w = min(b.width - 32, max(bannerSize.width, 10))
-        bannerHost.view.frame = CGRect(x: (b.width - w) / 2, y: view.safeAreaInsets.top + 8, width: w, height: max(bannerSize.height, 0))
+        let maxBannerW = min(560, max(120, b.width - 32))
+        let bannerSize = bannerHost.sizeThatFits(in: CGSize(width: maxBannerW, height: .greatestFiniteMagnitude))
+        if bannerSize.height < 1 || bannerSize.width < 1 {
+            bannerHost.view.isHidden = true
+            bannerHost.view.frame = .zero
+        } else {
+            bannerHost.view.isHidden = false
+            let w = min(maxBannerW, bannerSize.width)
+            bannerHost.view.frame = CGRect(x: (b.width - w) / 2, y: view.safeAreaInsets.top + 8, width: w, height: bannerSize.height)
+        }
         if let nav = navHost {
             let h: CGFloat = 52 + view.safeAreaInsets.bottom
             nav.view.frame = CGRect(x: 0, y: b.height - h - keyboardHeight, width: b.width, height: h)
@@ -628,8 +643,9 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             dock.view.isHidden = !showsPortraitDock
         }
         if let lq = landscapeQuickHost {
-            let s = lq.view.intrinsicContentSize
-            let qw = min(b.width - 32, max(s.width, 46))
+            let maxQuickW = max(46, b.width - 32)
+            let s = lq.sizeThatFits(in: CGSize(width: maxQuickW, height: 60))
+            let qw = min(maxQuickW, max(s.width, 46))
             let qh = max(s.height, 44)
             let x = b.maxX - view.safeAreaInsets.right - qw - 14
             let y = b.maxY - view.safeAreaInsets.bottom - qh - 10
@@ -861,7 +877,10 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
                 self.setMode(self.ui.effectiveMode == "touch" ? "trackpad" : "touch")
             },
             onToggleMouse: { [weak self] in self?.toggleVirtualMouse() },
-            onMenu: { [weak self] in self?.openMenu() }
+            onMenu: { [weak self] in self?.openMenu() },
+            onLayoutChange: { [weak self] in
+                DispatchQueue.main.async { self?.view.setNeedsLayout() }
+            }
         )
         if shouldExist, landscapeQuickHost == nil {
             let h = UIHostingController(rootView: root)
