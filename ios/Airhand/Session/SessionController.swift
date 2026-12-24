@@ -643,11 +643,11 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             dock.view.isHidden = !showsPortraitDock
         }
         if let lq = landscapeQuickHost {
-            let maxQuickW = max(46, b.width - 32)
-            let s = lq.sizeThatFits(in: CGSize(width: maxQuickW, height: 60))
-            let qw = min(maxQuickW, max(s.width, 46))
-            let qh = max(s.height, 44)
-            let x = b.maxX - view.safeAreaInsets.right - qw - 14
+            let maxQuickW = max(46, b.width - view.safeAreaInsets.left - view.safeAreaInsets.right - 24)
+            let s = lq.sizeThatFits(in: CGSize(width: CGFloat.greatestFiniteMagnitude, height: 64))
+            let qw = min(maxQuickW, max(s.width, 48))
+            let qh = max(s.height, 46)
+            let x = b.maxX - view.safeAreaInsets.right - qw - 12
             let y = b.maxY - view.safeAreaInsets.bottom - qh - 10
             lq.view.frame = CGRect(x: max(view.safeAreaInsets.left + 12, x), y: max(view.safeAreaInsets.top + 10, y), width: qw, height: qh)
             lq.view.isHidden = !showsLandscapeQuickBar

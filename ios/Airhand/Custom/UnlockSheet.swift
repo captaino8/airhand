@@ -90,9 +90,9 @@ struct SessionUnlockOverlay: View {
                             }
                             .padding(.horizontal, 16)
                             .padding(.vertical, 10)
-                            .background(.ultraThinMaterial, in: Capsule())
-                            .overlay(Capsule().stroke(Theme.warn.opacity(0.45), lineWidth: 1))
-                            .shadow(color: .black.opacity(0.35), radius: 12, y: 4)
+                            .background(Color(hex: 0x101422).opacity(0.92), in: Capsule())
+                            .overlay(Capsule().stroke(Theme.warn.opacity(0.55), lineWidth: 1))
+                            .shadow(color: .black.opacity(0.45), radius: 12, y: 4)
                         }
                         .buttonStyle(.plain)
                         .padding(.top, 14)
@@ -120,9 +120,9 @@ struct SessionUnlockOverlay: View {
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 10)
-                    .background(.ultraThinMaterial, in: Capsule())
-                    .overlay(Capsule().stroke(Theme.good.opacity(0.45), lineWidth: 1))
-                    .shadow(color: .black.opacity(0.3), radius: 10, y: 4)
+                    .background(Color(hex: 0x101422).opacity(0.92), in: Capsule())
+                    .overlay(Capsule().stroke(Theme.good.opacity(0.55), lineWidth: 1))
+                    .shadow(color: .black.opacity(0.45), radius: 10, y: 4)
                     .padding(.top, 14)
                     .onTapGesture {
                         withAnimation { self.statusToast = nil }
@@ -364,7 +364,7 @@ struct SessionUnlockOverlay: View {
         }
         .padding(20)
         .frame(maxWidth: 360)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+        .background(Color(hex: 0x111524).opacity(0.94), in: RoundedRectangle(cornerRadius: 24, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 24, style: .continuous)
                 .stroke(Color.white.opacity(0.16), lineWidth: 1)
