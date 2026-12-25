@@ -68,6 +68,22 @@ struct SettingsView: View {
                         Text(L.t("mode_trackpad")).tag("trackpad")
                         Text(L.t("mode_touch")).tag("touch")
                     }
+                    Picker("滚动方向", selection: $app.settings.naturalScroll) {
+                        Text("Mac 自然滚动").tag(true)
+                        Text("Windows 传统滚轮").tag(false)
+                    }
+                    Picker("滚动灵敏度", selection: $app.settings.scrollSpeed) {
+                        Text("细腻 (0.7×)").tag(0.7)
+                        Text("标准 (1.0×)").tag(1.0)
+                        Text("快速 (1.6×)").tag(1.6)
+                    }
+                    Toggle(isOn: $app.settings.edgeScrollBar) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("右侧单指滚轮条")
+                            Text("在画面边缘显示半透明单指滚动条，大拇指上下滑即可顺滑翻页")
+                                .font(.caption).foregroundStyle(Theme.sub)
+                        }
+                    }
                     Picker(L.t("codec"), selection: $app.settings.codec) {
                         Text(L.t("codec_auto")).tag("")
                         ForEach(VideoDecoder.decodable) { c in Text(c.label).tag(c.wire) }

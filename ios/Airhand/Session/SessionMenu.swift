@@ -6,6 +6,7 @@ struct SessionMenuActions {
     var keyboard: () -> Void
     var unlock: (() -> Void)? = nil
     var toggleVirtualMouse: (() -> Void)? = nil
+    var toggleScrollBar: (() -> Void)? = nil
     var fit: () -> Void
     var rotate: (() -> Void)?
     var files: () -> Void
@@ -41,6 +42,9 @@ struct SessionMenu: View {
                         .disabled(locked || session.viewOnlyPending || session.phase != .live)
                     }
                     tiles
+                    if computer && !session.viewOnly {
+                        scrollQuickCard
+                    }
                     if let size = session.extensionSize, size.width != size.height, session.extensionState == .on {
                         VStack(alignment: .leading, spacing: 8) {
                             Text("\(L.t("extension_orientation")) · \(size.width) × \(size.height) px").font(.subheadline)
@@ -214,6 +218,9 @@ struct SessionMenu: View {
             if let toggleMouse = actions.toggleVirtualMouse {
                 tile("computermouse.fill", "悬浮鼠标", on: ui.virtualMouseOn) { toggleMouse() }
             }
+            if let toggleScroll = actions.toggleScrollBar {
+                tile("arrow.up.arrow.down.circle.fill", "单指滚轮条", on: ui.edgeScrollBarOn) { toggleScroll() }
+            }
             tile(session.audioOn ? "speaker.wave.2.fill" : "speaker.slash", L.t("menu_sound"), on: session.audioOn) {
                 session.setAudio(!session.audioOn)
             }
@@ -262,6 +269,49 @@ struct SessionMenu: View {
             .opacity(dim ? 0.5 : 1)
         }
         .buttonStyle(.plain)
+    }
+
+    private var scrollQuickCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Label("滚轮方向与手感", systemImage: "arrow.up.arrow.down")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(Theme.sub)
+                Spacer()
+                Text(app.settings.naturalScroll ? "Mac 自然滚动" : "Windows 传统滚轮")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(Theme.c3)
+            }
+            Picker("滚动方向", selection: Binding(
+                get: { app.settings.naturalScroll },
+                set: { app.settings.naturalScroll = $0 }
+            )) {
+                Text("Mac 自然滚动").tag(true)
+                Text("Windows 传统滚轮").tag(false)
+            }
+            .pickerStyle(.segmented)
+
+            HStack(spacing: 6) {
+                Text("灵敏度").font(.caption).foregroundStyle(Theme.sub)
+                Spacer()
+                ForEach([(0.7, "细腻"), (1.0, "标准"), (1.6, "快速")], id: \.0) { val, label in
+                    let on = abs(app.settings.scrollSpeed - val) < 0.05
+                    Button(label) {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        app.settings.scrollSpeed = val
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(on ? .white : Theme.sub)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(on ? Theme.c2 : Color.white.opacity(0.08), in: Capsule())
+                    .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(12)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Theme.stroke))
     }
 
     // ── 子页面 ──

@@ -74,6 +74,12 @@ struct AppSettings: Codable, Equatable {
     /// auto / trackpad / touch
     var touchMode: String = "auto"
     var followPhoneOrientation: Bool = true
+    /// 滚动方向：true = Mac 触控板自然滚动；false = Windows 传统鼠标滚轮方向
+    var naturalScroll: Bool = true
+    /// 滚动灵敏度：0.7（细腻）/ 1.0（标准）/ 1.6（快速）
+    var scrollSpeed: Double = 1.0
+    /// 画面右侧单指专用滚轮条（UU 远程同款）
+    var edgeScrollBar: Bool = false
     var audio: Bool = true
     var avSync: Bool = false
     var navKeys: Bool = true
@@ -106,6 +112,9 @@ struct AppSettings: Codable, Equatable {
         codec = (try? c.decode(String.self, forKey: .codec)) ?? d.codec
         touchMode = (try? c.decode(String.self, forKey: .touchMode)) ?? d.touchMode
         followPhoneOrientation = (try? c.decode(Bool.self, forKey: .followPhoneOrientation)) ?? d.followPhoneOrientation
+        naturalScroll = (try? c.decode(Bool.self, forKey: .naturalScroll)) ?? d.naturalScroll
+        scrollSpeed = (try? c.decode(Double.self, forKey: .scrollSpeed)).flatMap { (0.4...2.5).contains($0) ? $0 : nil } ?? d.scrollSpeed
+        edgeScrollBar = (try? c.decode(Bool.self, forKey: .edgeScrollBar)) ?? d.edgeScrollBar
         audio = (try? c.decode(Bool.self, forKey: .audio)) ?? d.audio
         avSync = (try? c.decode(Bool.self, forKey: .avSync)) ?? d.avSync
         navKeys = (try? c.decode(Bool.self, forKey: .navKeys)) ?? d.navKeys

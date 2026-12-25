@@ -40,6 +40,10 @@ final class Gestures {
     var mode = Mode.trackpad
     var relative = false
     var lookGain: CGFloat?
+    /// 滚动方向：true = Mac 触控板自然滚动，false = Windows 传统滚轮方向
+    var naturalScroll = true
+    /// 滚动灵敏度倍率（0.7 / 1.0 / 1.6）
+    var scrollSpeed: CGFloat = 1.0
     let slop: CGFloat
 
     private(set) var cursorX: CGFloat = 0.5
@@ -75,6 +79,8 @@ final class Gestures {
     private var twoStartT: Double = 0, twoStartSpan: CGFloat = 0, twoStartCx: CGFloat = 0, twoStartCy: CGFloat = 0
     private var twoLastSpan: CGFloat = 0, twoLastCx: CGFloat = 0, twoLastCy: CGFloat = 0
     private var twoKind = 0
+    /// 双指滚动主轴锁定：0 未定 / 1 竖向锁定（防止误触横向后退） / 2 横向锁定
+    private var twoAxis = 0
     private var twoMoved = false
     private var maxFingers = 0
     private var wheelAccX: CGFloat = 0, wheelAccY: CGFloat = 0
@@ -189,6 +195,7 @@ final class Gestures {
             twoStartCx = cx; twoStartCy = cy; twoStartSpan = span
             twoLastCx = cx; twoLastCy = cy; twoLastSpan = span
             twoKind = mode == .passthrough ? 2 : 0
+            twoAxis = 0
             twoMoved = moved
             wheelAccX = 0; wheelAccY = 0; velX = 0; velY = 0
         }
@@ -282,9 +289,12 @@ final class Gestures {
         guard let out else { return }
         let (cx, cy, span) = centroid(ps)
         if twoKind == 0 {
-            if abs(span - twoStartSpan) > slop * 2.5 {
+            let spanDelta = abs(span - twoStartSpan)
+            let moveDelta = hypot(cx - twoStartCx, cy - twoStartCy)
+            // 明显捏合（间距变化 > 4×slop 且大于中心位移）才进缩放，普通双指上下滑优先稳稳锁为滚动
+            if spanDelta > slop * 4.0 && spanDelta > moveDelta * 1.15 {
                 twoKind = 2; twoMoved = true
-            } else if hypot(cx - twoStartCx, cy - twoStartCy) > slop {
+            } else if moveDelta > slop {
                 twoKind = 1; twoMoved = true
             }
         }
@@ -292,11 +302,22 @@ final class Gestures {
         let dt = CGFloat(max(1, t - lastT))
         switch twoKind {
         case 1:
-            wheelAccY += dy * Self.wheelPerPx
-            wheelAccX -= dx * Self.wheelPerPx
+            if twoAxis == 0 {
+                let totalX = abs(cx - twoStartCx), totalY = abs(cy - twoStartCy)
+                if max(totalX, totalY) > slop * 1.5 {
+                    if totalY >= totalX * 1.6 { twoAxis = 1 }
+                    else if totalX >= totalY * 1.6 { twoAxis = 2 }
+                }
+            }
+            let dir: CGFloat = naturalScroll ? 1 : -1
+            let gain = Self.wheelPerPx * scrollSpeed * dir
+            let effDx: CGFloat = (twoAxis == 1) ? 0 : dx
+            let effDy: CGFloat = (twoAxis == 2) ? 0 : dy
+            wheelAccY += effDy * gain
+            wheelAccX -= effDx * gain
             flushWheel()
-            velX = 0.6 * velX + 0.4 * (dx / dt)
-            velY = 0.6 * velY + 0.4 * (dy / dt)
+            velX = 0.6 * velX + 0.4 * (effDx / dt)
+            velY = 0.6 * velY + 0.4 * (effDy / dt)
         case 2:
             if twoLastSpan > 0, span > 0 { out.zoom(span / twoLastSpan, CGPoint(x: cx, y: cy)) }
             out.pan(dx, dy)
@@ -417,6 +438,8 @@ final class Gestures {
 
     private func startFling() {
         guard hypot(velX, velY) >= Self.flingMin else { return }
+        let dir: CGFloat = naturalScroll ? 1 : -1
+        let gain = Self.wheelPerPx * scrollSpeed * dir
         func tick() {
             velX *= Self.flingDecay
             velY *= Self.flingDecay
@@ -424,8 +447,8 @@ final class Gestures {
                 flingTimer = nil
                 return
             }
-            wheelAccY += velY * Self.frameMs * Self.wheelPerPx
-            wheelAccX -= velX * Self.frameMs * Self.wheelPerPx
+            wheelAccY += velY * Self.frameMs * gain
+            wheelAccX -= velX * Self.frameMs * gain
             flushWheel()
             flingTimer = after(Double(Self.frameMs)) { tick() }
         }
