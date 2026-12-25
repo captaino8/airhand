@@ -205,6 +205,10 @@ enum Input {
                 pending[pending.count - 1] = delta((last.int("dx") ?? 0) + (e.int("dx") ?? 0), (last.int("dy") ?? 0) + (e.int("dy") ?? 0))
                 return
             }
+            if t == "wheel" {
+                pending[pending.count - 1] = wheel((last.int("dx") ?? 0) + (e.int("dx") ?? 0), (last.int("dy") ?? 0) + (e.int("dy") ?? 0))
+                return
+            }
         }
         pending.append(e)
     }
@@ -350,12 +354,12 @@ enum KeyMap {
         if code.hasPrefix("Numpad"), code.count == 7 { return "Num" + String(code.dropFirst(6)) }
         let mac = os == .mac
         switch code {
-        case "ControlLeft", "ControlRight": return mac ? "⌃" : "Ctrl"
-        case "ShiftLeft", "ShiftRight": return mac ? "⇧" : "Shift"
-        case "AltLeft", "AltRight": return mac ? "⌥" : "Alt"
-        case "MetaLeft", "MetaRight": return mac ? "⌘" : "Win"
+        case "ControlLeft", "ControlRight": return "Ctrl"
+        case "ShiftLeft", "ShiftRight": return "Shift"
+        case "AltLeft", "AltRight": return mac ? "⌥Opt" : "Alt"
+        case "MetaLeft", "MetaRight": return mac ? "⌘Cmd" : (os == .linux ? "Super" : "Win")
         case "Escape": return "Esc"
-        case "Enter": return "↵"
+        case "Enter": return "Enter"
         case "Backspace": return "⌫"
         case "Delete": return "Del"
         case "Space": return L.zh ? "空格" : "Space"

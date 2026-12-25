@@ -184,9 +184,11 @@ struct PortraitControlDock: View {
     let session: RemoteSession
     let ui: SessionUIState
     let virtualMouseOn: Bool
+    let scrollBarOn: Bool
     let onToggleMode: () -> Void
     let onKeyboard: () -> Void
     let onShortcuts: () -> Void
+    let onToggleScrollBar: () -> Void
     let onToggleMouse: () -> Void
     let onRotate: () -> Void
     let onMenu: () -> Void
@@ -203,7 +205,8 @@ struct PortraitControlDock: View {
                         action: onToggleMode
                     )
                     dockButton(icon: "keyboard", label: "键盘", action: onKeyboard)
-                    dockButton(icon: "command", label: "快捷键", action: onShortcuts)
+                    dockButton(icon: "command", label: "组合键", action: onShortcuts)
+                    dockButton(icon: "arrow.up.arrow.down.circle.fill", label: "滚轮条", active: scrollBarOn, action: onToggleScrollBar)
                     dockButton(icon: "computermouse.fill", label: "虚拟鼠", active: virtualMouseOn, action: onToggleMouse)
                 }
                 dockButton(icon: "rectangle.landscape.rotate", label: "横屏", tint: Theme.c3, action: onRotate)
@@ -243,9 +246,11 @@ struct LandscapeQuickBar: View {
     let session: RemoteSession
     let ui: SessionUIState
     let virtualMouseOn: Bool
+    let scrollBarOn: Bool
     let onKeyboard: () -> Void
     let onShortcuts: () -> Void
     let onToggleMode: () -> Void
+    let onToggleScrollBar: () -> Void
     let onToggleMouse: () -> Void
     let onMenu: () -> Void
     var onLayoutChange: (() -> Void)? = nil
@@ -259,7 +264,8 @@ struct LandscapeQuickBar: View {
             if expanded {
                 if !session.viewOnly {
                     pillBtn("keyboard", "键盘", tint: .white) { ping(); onKeyboard() }
-                    pillBtn("command", "快捷", tint: .white) { ping(); onShortcuts() }
+                    pillBtn("command", "组合键", tint: .white) { ping(); onShortcuts() }
+                    pillBtn("arrow.up.arrow.down", "滚轮", active: scrollBarOn) { ping(); onToggleScrollBar() }
                     pillBtn(
                         ui.effectiveMode == "touch" ? "hand.point.up.left.fill" : "rectangle.and.hand.point.up.left.fill",
                         ui.effectiveMode == "touch" ? "直触" : "触控",
@@ -409,23 +415,45 @@ struct KeyBar: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if !state.composing.isEmpty {
+            if !state.activeModifiers.isEmpty {
+                HStack(spacing: 8) {
+                    Image(systemName: "command.square.fill")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.c3)
+                    Text("组合待命：" + state.activeModifiers.map { KeyMap.label($0, os: os) }.joined(separator: " + ") + " + 任意键/点击")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Button("取消") {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        state.clearModifiers()
+                    }
+                    .font(.caption.weight(.bold))
+                    .foregroundStyle(Theme.warn)
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 5)
+                .background(Color(hex: 0x151B2E).opacity(0.96))
+            } else if !state.composing.isEmpty {
                 Text(state.composing).font(.callout).foregroundStyle(.white)
                     .padding(.horizontal, 12).padding(.vertical, 4)
-                    .background(Theme.c2.opacity(0.5), in: Capsule())
+                    .background(Theme.c2.opacity(0.55), in: Capsule())
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 8).padding(.bottom, 4)
             }
             HStack(spacing: 4) {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 5) {
-                        keyButton("Esc", highlight: .off) { press("Escape") }
-                        keyButton("Tab", highlight: .off) { press("Tab") }
                         modButton("ControlLeft")
                         modButton("MetaLeft")
                         modButton("AltLeft")
                         modButton("ShiftLeft")
 
                         Rectangle().fill(Color.white.opacity(0.18)).frame(width: 1, height: 22).padding(.horizontal, 2)
+
+                        keyButton("Esc", highlight: .off) { press("Escape") }
+                        keyButton("Tab", highlight: .off) { press("Tab") }
 
                         // 一键高频物理组合键：中文输入法下也能直接发送 ⌘/Ctrl+C/V/Z/A，无需切换面板
                         comboChip("复制") { state.chord([primaryMod, "KeyC"]) }
@@ -450,15 +478,16 @@ struct KeyBar: View {
                         HStack(spacing: 3) {
                             Image(systemName: page.selected == 1 ? "keyboard" : "command")
                                 .font(.system(size: 13, weight: .semibold))
-                            Text(page.selected == 1 ? "键盘" : "快捷")
+                            Text(page.selected == 1 ? "输入法" : "组合键")
                                 .font(.system(size: 12, weight: .semibold))
+                                .fixedSize(horizontal: true, vertical: false)
                         }
                         .foregroundStyle(.white)
                         .padding(.horizontal, 9)
                         .frame(height: 36)
                         .background(
                             RoundedRectangle(cornerRadius: 9, style: .continuous)
-                                .fill(page.selected == 1 ? Theme.c2 : Color.white.opacity(0.16))
+                                .fill(page.selected == 1 ? Theme.c2 : Color.white.opacity(0.18))
                         )
                     }
                     .buttonStyle(.plain)
@@ -468,12 +497,12 @@ struct KeyBar: View {
                     Image(systemName: "keyboard.chevron.compact.down")
                         .font(.system(size: 17, weight: .semibold))
                         .foregroundStyle(.white)
-                        .frame(width: 42, height: 38)
+                        .frame(width: 40, height: 38)
                 }
                 .accessibilityLabel(L.t("hide_keyboard"))
             }
             .frame(height: 50)
-            .background(.ultraThinMaterial)
+            .background(Color(hex: 0x0F1320).opacity(0.96))
         }
         .preferredColorScheme(.dark)
     }
@@ -523,7 +552,9 @@ struct KeyBar: View {
     }
 }
 
-/// 快捷键抽屉面板：顶部集成高频方向导航条，下方展示带键帽徽章的 2 列快捷键网格，支持自定义/排序。
+/// UU 远程风格双标签「组合快捷键 & 自由组合键盘」抽屉：
+/// - Tab 0「常用组合键」：置顶「+ 新建组合快捷键」按钮 + 高对比度 2 列快捷网格 + 管理/排序；
+/// - Tab 1「自由组合键盘」：独立内置实体键布局（Ctrl / ⌘Cmd / ⌥Opt / Shift + QWERTY + F1-F12），彻底绕开中文输入法，任意多键组合随点随发。
 struct ShortcutInputPanel: View {
     let state: KeyboardState
     let os: OsKind
@@ -531,7 +562,9 @@ struct ShortcutInputPanel: View {
     let switchPage: (Int) -> Void
     let hide: () -> Void
     let edit: (SavedShortcut) -> Void
+    @State private var tab = 0 // 0 = 常用组合键, 1 = 自由组合键盘
     @State private var editing = false
+    @State private var showFnLayer = false
     @State private var flashedShortcut: String?
     @State private var flashGeneration = 0
 
@@ -539,35 +572,107 @@ struct ShortcutInputPanel: View {
         let store = ShortcutStore.shared
         let items = store.list(for: os)
         VStack(spacing: 0) {
-            KeyBar(state: state, os: os, page: page, switchPage: switchPage, hide: hide)
+            // 顶部切换栏：常用组合键 / 自由组合键盘 + 切回系统输入法 / 收起
+            HStack(spacing: 8) {
+                HStack(spacing: 3) {
+                    tabPill("常用组合键", selected: tab == 0) { tab = 0 }
+                    tabPill("自由组合键盘", selected: tab == 1) { tab = 1 }
+                }
+                .padding(3)
+                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
-            // 紧凑方向与终端导航条（免切回键盘即可精准移动光标/翻页）
-            HStack(spacing: 6) {
-                navKey("←", "ArrowLeft")
-                navKey("↑", "ArrowUp")
-                navKey("↓", "ArrowDown")
-                navKey("→", "ArrowRight")
                 Spacer(minLength: 4)
-                navKey("Home", "Home")
-                navKey("End", "End")
-                navKey("Del", "Delete")
-                Button { edit(SavedShortcut.custom()) } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundStyle(Theme.c3)
-                        .frame(width: 32, height: 30)
-                        .background(Theme.c2.opacity(0.22), in: RoundedRectangle(cornerRadius: 8))
+
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    switchPage(0)
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "keyboard").font(.system(size: 12, weight: .semibold))
+                        Text("输入法").font(.caption.weight(.semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 10)
+                    .frame(height: 32)
+                    .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
                 .buttonStyle(.plain)
-                Button(editing ? L.t("done") : "管理") {
+
+                Button(action: hide) {
+                    Image(systemName: "keyboard.chevron.compact.down")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 34, height: 32)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(Color(hex: 0x0F1320))
+
+            if tab == 0 {
+                presetsView(store: store, items: items)
+            } else {
+                freeComboKeyboardView
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .background(Theme.bg)
+        .ignoresSafeArea(.container, edges: .top)
+        .preferredColorScheme(.dark)
+    }
+
+    private func tabPill(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            action()
+        } label: {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(selected ? .white : Theme.sub)
+                .padding(.horizontal, 11)
+                .frame(height: 28)
+                .background(selected ? Theme.c2 : Color.clear, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func presetsView(store: ShortcutStore, items: [SavedShortcut]) -> some View {
+        VStack(spacing: 0) {
+            // 置顶操作栏：醒目的「+ 新建组合快捷键」+ 方向导航 + 管理排序
+            HStack(spacing: 6) {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    edit(SavedShortcut.custom())
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "plus.circle.fill").font(.system(size: 13, weight: .bold))
+                        Text("新建组合键").font(.caption.weight(.bold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 11)
+                    .frame(height: 30)
+                    .background(Theme.c2, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
+
+                Button(editing ? "完成" : "管理") {
                     editing.toggle()
                 }
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(editing ? Theme.c3 : Theme.sub)
-                .padding(.horizontal, 8)
+                .padding(.horizontal, 9)
                 .frame(height: 30)
-                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 8))
+                .background(Color.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .buttonStyle(.plain)
+
+                Spacer(minLength: 4)
+
+                navKey("←", "ArrowLeft")
+                navKey("↑", "ArrowUp")
+                navKey("↓", "ArrowDown")
+                navKey("→", "ArrowRight")
+                navKey("Del", "Delete")
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
@@ -581,7 +686,7 @@ struct ShortcutInputPanel: View {
                                 HStack(spacing: 4) {
                                     VStack(alignment: .leading, spacing: 1) {
                                         Text(item.label()).font(.subheadline.weight(.medium)).lineLimit(1)
-                                        Text(chordBadge(item.codes)).font(.caption2).foregroundStyle(Theme.sub).lineLimit(1)
+                                        Text(chordBadge(item.codes)).font(.caption2).foregroundStyle(Theme.c3).lineLimit(1)
                                     }
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     action("pencil", L.t("shortcut_edit")) { edit(item) }
@@ -640,10 +745,128 @@ struct ShortcutInputPanel: View {
                 .padding(.bottom, 10)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(Theme.bg)
-        .ignoresSafeArea(.container, edges: .top)
-        .preferredColorScheme(.dark)
+    }
+
+    /// 内置实体键组合键盘：点修饰键（点 1 下单发，点 2 下锁定）+ 点任意字母/数字/功能键，彻底绕开中文输入法！
+    private var freeComboKeyboardView: some View {
+        VStack(spacing: 6) {
+            // 修饰键栏（明确显示 Ctrl / ⌘Cmd / ⌥Opt / Shift）+ 实时状态
+            HStack(spacing: 5) {
+                comboModKey("ControlLeft")
+                comboModKey("MetaLeft")
+                comboModKey("AltLeft")
+                comboModKey("ShiftLeft")
+                comboKey("Esc", "Escape", width: 42)
+                comboKey("Tab", "Tab", width: 40)
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    showFnLayer.toggle()
+                } label: {
+                    Text(showFnLayer ? "ABC" : "F1-12")
+                        .font(.caption.weight(.bold))
+                        .foregroundStyle(showFnLayer ? .white : Theme.c3)
+                        .frame(minWidth: 46, minHeight: 34)
+                        .background(showFnLayer ? Theme.c2 : Theme.c2.opacity(0.2),
+                                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 8)
+            .padding(.top, 6)
+
+            if !state.activeModifiers.isEmpty {
+                HStack(spacing: 6) {
+                    Text("已按住：" + state.activeModifiers.map { KeyMap.label($0, os: os) }.joined(separator: " + "))
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(Theme.c3)
+                    Text("（再点一下任意键即发送组合）")
+                        .font(.caption2)
+                        .foregroundStyle(Theme.sub)
+                    Spacer()
+                    Button("清空") { state.clearModifiers() }
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(Theme.warn)
+                        .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 10)
+            }
+
+            if showFnLayer {
+                VStack(spacing: 6) {
+                    keyRow((1...6).map { ("F\($0)", "F\($0)") })
+                    keyRow((7...12).map { ("F\($0)", "F\($0)") })
+                    keyRow([("Home", "Home"), ("End", "End"), ("PgUp", "PageUp"), ("PgDn", "PageDown"), ("Del", "Delete"), ("PrtSc", "PrintScreen")])
+                    keyRow([("-", "Minus"), ("=", "Equal"), ("[", "BracketLeft"), ("]", "BracketRight"), ("\\", "Backslash"), (";", "Semicolon"), ("'", "Quote"), (",", "Comma"), (".", "Period"), ("/", "Slash")])
+                }
+                .padding(.horizontal, 8)
+                .padding(.bottom, 8)
+            } else {
+                VStack(spacing: 5) {
+                    keyRow(["1","2","3","4","5","6","7","8","9","0"].map { ($0, "Digit\($0)") } + [("⌫", "Backspace")])
+                    keyRow(["Q","W","E","R","T","Y","U","I","O","P"].map { ($0, "Key\($0)") })
+                    keyRow(["A","S","D","F","G","H","J","K","L"].map { ($0, "Key\($0)") } + [("Enter", "Enter")])
+                    keyRow(["Z","X","C","V","B","N","M"].map { ($0, "Key\($0)") } + [("↑", "ArrowUp"), ("Del", "Delete")])
+                    HStack(spacing: 5) {
+                        comboKey("空格 Space", "Space", flex: true)
+                        comboKey("←", "ArrowLeft", width: 42)
+                        comboKey("↓", "ArrowDown", width: 42)
+                        comboKey("→", "ArrowRight", width: 42)
+                    }
+                }
+                .padding(.horizontal, 8)
+                .padding(.bottom, 8)
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func keyRow(_ keys: [(String, String)]) -> some View {
+        HStack(spacing: 4) {
+            ForEach(Array(keys.enumerated()), id: \.offset) { _, pair in
+                comboKey(pair.0, pair.1, flex: true)
+            }
+        }
+    }
+
+    private func comboModKey(_ code: String) -> some View {
+        let st = state.state(code)
+        return Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            state.toggle(code)
+        } label: {
+            Text(KeyMap.label(code, os: os))
+                .font(.caption.weight(.bold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+                .frame(maxWidth: .infinity, minHeight: 34)
+                .background(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(st == .off ? Color.white.opacity(0.14) : (st == .locked ? Theme.c2 : Theme.c2.opacity(0.6)))
+                )
+                .overlay(alignment: .bottom) {
+                    if st == .locked {
+                        Capsule().fill(.white).frame(width: 14, height: 2).padding(.bottom, 3)
+                    }
+                }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func comboKey(_ label: String, _ code: String, width: CGFloat? = nil, flex: Bool = false) -> some View {
+        Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.7)
+            state.press(code)
+        } label: {
+            Text(label)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .frame(maxWidth: flex ? .infinity : width, minHeight: 34)
+                .background(Color.white.opacity(0.13), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+        }
+        .buttonStyle(.plain)
     }
 
     private func navKey(_ title: String, _ code: String) -> some View {

@@ -43,6 +43,7 @@ final class KeyField: UITextField, UITextFieldDelegate {
     var onBackspace: () -> Void = {}
     var onEnter: () -> Void = {}
     var onComposing: (String) -> Void = { _ in }
+    var shouldInterceptComposing: () -> Bool = { false }
     var onPresses: (Set<UIPress>, Bool) -> Bool = { _, _ in false }
 
     override init(frame: CGRect) {
@@ -65,8 +66,18 @@ final class KeyField: UITextField, UITextFieldDelegate {
     required init?(coder: NSCoder) { fatalError() }
 
     @objc private func changed() {
+        // 中文拼音输入法修复：只要工具栏点亮了 Ctrl / ⌘Cmd / ⌥Opt 修饰键，
+        // 即使系统进入了拼音组字态（markedTextRange != nil），也直接截取输入的英文字母/数字发出组合键！
         if markedTextRange != nil {
-            onComposing(text ?? "")
+            let current = text ?? ""
+            if shouldInterceptComposing(), !current.isEmpty, current.allSatisfy(\.isASCII) {
+                unmarkText()
+                text = ""
+                onComposing("")
+                onText(current)
+                return
+            }
+            onComposing(current)
             return
         }
         onComposing("")
@@ -117,15 +128,24 @@ final class KeyboardState {
         }
     }
 
-    private var active: [String] { Self.mods.filter { state($0) != .off } }
+    var activeModifiers: [String] { Self.mods.filter { state($0) != .off } }
 
-    private func consumeOnce() {
+    /// 只要点亮了 Ctrl / ⌥Opt / ⌘Cmd，或者锁定了 Shift，就应绕过中文拼音组字直接触发物理组合键
+    var hasShortcutModifier: Bool {
+        state("ControlLeft") != .off || state("AltLeft") != .off || state("MetaLeft") != .off || state("ShiftLeft") == .locked
+    }
+
+    func clearModifiers() {
+        mods.removeAll()
+    }
+
+    func consumeOnce() {
         for m in Self.mods where state(m) == .once { mods[m] = .off }
     }
 
     /// 按一个键（带上按着的修饰键）
     func press(_ code: String, shift: Bool = false) {
-        var chord = active
+        var chord = activeModifiers
         if shift && !chord.contains("ShiftLeft") { chord.append("ShiftLeft") }
         send(Input.chord(chord + [code]))
         consumeOnce()
@@ -135,7 +155,7 @@ final class KeyboardState {
 
     /// 软键盘打的字：没有修饰键时按文字发（输入法打的中文也行），有修饰键时按键发（Ctrl + C 这样的）
     func text(_ s: String) {
-        let mods = active
+        let mods = activeModifiers
         if mods.isEmpty || mods == ["ShiftLeft"] && s.count > 1 {
             send([Input.text(s)])
             consumeOnce()
@@ -161,6 +181,8 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private let inputPage = InputPageState()
     private let game = GameLayerView()
     private lazy var virtualMouse = VirtualMouseView(output: game.output)
+    private let edgeScrollStrip = EdgeScrollStripView()
+    private var mouseModifierHold: [String: [String]] = [:]
     private let menuButton = FloatingMenuButton()
     private var overlayHost: UIHostingController<SessionOverlay>!
     private var unlockOverlayHost: UIHostingController<SessionUnlockOverlay>!
@@ -274,7 +296,15 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         virtualMouse.holding = { [weak self] held in
             self?.gestures.virtualButtonHeld = held
         }
+        virtualMouse.onWheel = { [weak self] dx, dy in
+            self?.wheel(dx, dy)
+        }
         view.addSubview(virtualMouse)
+
+        edgeScrollStrip.onWheel = { [weak self] dx, dy in
+            self?.wheel(dx, dy)
+        }
+        view.addSubview(edgeScrollStrip)
 
         keyField.frame = CGRect(x: -100, y: -100, width: 10, height: 10)
         keyboard.send = { [weak self] e in self?.session.input(e) }
@@ -282,6 +312,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         keyField.onBackspace = { [weak self] in self?.keyboard.press("Backspace") }
         keyField.onEnter = { [weak self] in self?.keyboard.press("Enter") }
         keyField.onComposing = { [weak self] s in self?.keyboard.composing = s }
+        keyField.shouldInterceptComposing = { [weak self] in self?.keyboard.hasShortcutModifier == true }
         keyField.onPresses = { [weak self] p, down in self?.hardwareKeys(p, down) ?? false }
         shortcutsInput = UIHostingController(rootView: ShortcutInputPanel(
             state: keyboard, os: session.os, page: inputPage,
@@ -531,6 +562,18 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             if wasViewOnly && keyField.isFirstResponder { setKeyboard(false) }
         }
         _ = app.settings.navKeys
+        let nat = app.settings.naturalScroll
+        let spd = CGFloat(app.settings.scrollSpeed)
+        let showStrip = app.settings.edgeScrollBar && session.phase == .live && !session.viewOnly && !session.os.isPhone && keyboardHeight == 0
+        gestures.naturalScroll = nat
+        gestures.scrollSpeed = spd
+        virtualMouse.naturalScroll = nat
+        virtualMouse.scrollSpeed = spd
+        edgeScrollStrip.naturalScroll = nat
+        edgeScrollStrip.scrollSpeed = spd
+        edgeScrollStrip.isHidden = !showStrip
+        if !showStrip { edgeScrollStrip.stopFling() }
+        ui.edgeScrollBarOn = app.settings.edgeScrollBar
         updateMode()
         updateOrientation()
         updateNavBar()
@@ -541,8 +584,15 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         if session.phase != .live || session.viewOnly {
             game.releaseAll()
             virtualMouse.reset()
+            edgeScrollStrip.stopFling()
             releaseKeys()
         }
+    }
+
+    private func toggleEdgeScrollBar() {
+        guard !session.viewOnly, !session.os.isPhone else { return }
+        app.settings.edgeScrollBar.toggle()
+        app.show(app.settings.edgeScrollBar ? "已开启右侧单指滚轮条（大拇指上下滑即可顺滑滚动）" : "已关闭右侧单指滚轮条")
     }
 
     private func gameChanged() {
@@ -629,6 +679,12 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         var menuArea = b.inset(by: view.safeAreaInsets)
         menuArea.size.height = max(0, min(menuArea.maxY, game.frame.maxY) - menuArea.minY)
         virtualMouse.place(in: menuArea)
+        let stripW: CGFloat = 38
+        let stripH: CGFloat = min(204, max(124, menuArea.height * 0.44))
+        let stripMaxY = showsLandscapeQuickBar ? (b.maxY - view.safeAreaInsets.bottom - 68) : (menuArea.maxY - 14)
+        let stripY = max(menuArea.minY + 12, min(menuArea.midY - stripH / 2, stripMaxY - stripH))
+        edgeScrollStrip.frame = CGRect(x: b.maxX - view.safeAreaInsets.right - stripW - 8, y: stripY, width: stripW, height: stripH)
+        edgeScrollStrip.isHidden = !(app.settings.edgeScrollBar && session.phase == .live && !session.viewOnly && !session.os.isPhone && keyboardHeight == 0)
         menuButton.layoutIn(menuArea)
         let maxBannerW = min(560, max(120, b.width - 32))
         let bannerSize = bannerHost.sizeThatFits(in: CGSize(width: maxBannerW, height: .greatestFiniteMagnitude))
@@ -859,12 +915,14 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             session: session,
             ui: ui,
             virtualMouseOn: ui.virtualMouseOn,
+            scrollBarOn: ui.edgeScrollBarOn,
             onToggleMode: { [weak self] in
                 guard let self else { return }
                 self.setMode(self.ui.effectiveMode == "touch" ? "trackpad" : "touch")
             },
             onKeyboard: { [weak self] in self?.setKeyboard(true) },
             onShortcuts: { [weak self] in self?.openShortcutsPanel() },
+            onToggleScrollBar: { [weak self] in self?.toggleEdgeScrollBar() },
             onToggleMouse: { [weak self] in self?.toggleVirtualMouse() },
             onRotate: { [weak self] in self?.rotate() },
             onMenu: { [weak self] in self?.openMenu() }
@@ -888,12 +946,14 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             session: session,
             ui: ui,
             virtualMouseOn: ui.virtualMouseOn,
+            scrollBarOn: ui.edgeScrollBarOn,
             onKeyboard: { [weak self] in self?.setKeyboard(true) },
             onShortcuts: { [weak self] in self?.openShortcutsPanel() },
             onToggleMode: { [weak self] in
                 guard let self else { return }
                 self.setMode(self.ui.effectiveMode == "touch" ? "trackpad" : "touch")
             },
+            onToggleScrollBar: { [weak self] in self?.toggleEdgeScrollBar() },
             onToggleMouse: { [weak self] in self?.toggleVirtualMouse() },
             onMenu: { [weak self] in self?.openMenu() },
             onLayoutChange: { [weak self] in
@@ -1078,8 +1138,33 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         delta(dx / size.width * g, dy / size.height * g)
     }
 
-    func button(_ b: String, _ down: Bool) { session.input([Input.button(b, down)]) }
-    func wheel(_ dx: Int, _ dy: Int) { session.input([Input.wheel(dx, dy)]) }
+    func button(_ b: String, _ down: Bool) {
+        if down {
+            let mods = keyboard.activeModifiers
+            if !mods.isEmpty {
+                mouseModifierHold[b] = mods
+                session.input(mods.map { Input.key($0, true) } + [Input.button(b, true)])
+            } else {
+                session.input([Input.button(b, true)])
+            }
+        } else {
+            if let mods = mouseModifierHold.removeValue(forKey: b) {
+                session.input([Input.button(b, false)] + mods.reversed().map { Input.key($0, false) })
+                keyboard.consumeOnce()
+            } else {
+                session.input([Input.button(b, false)])
+            }
+        }
+    }
+
+    func wheel(_ dx: Int, _ dy: Int) {
+        let mods = keyboard.activeModifiers
+        if !mods.isEmpty {
+            session.input(mods.map { Input.key($0, true) } + [Input.wheel(dx, dy)] + mods.reversed().map { Input.key($0, false) }, now: false)
+        } else {
+            session.input([Input.wheel(dx, dy)], now: false)
+        }
+    }
 
     func zoom(_ factor: CGFloat, _ focus: CGPoint) {
         let old = zoom
@@ -1404,6 +1489,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             keyboard: { [weak self] in self?.dismissThen { self?.setKeyboard(true) } },
             unlock: !session.os.isPhone && !session.viewOnly ? { [weak self] in self?.dismissThen { self?.openUnlockSheet() } } : nil,
             toggleVirtualMouse: !session.os.isPhone && !session.viewOnly ? { [weak self] in self?.dismissThen { self?.toggleVirtualMouse() } } : nil,
+            toggleScrollBar: !session.os.isPhone && !session.viewOnly ? { [weak self] in self?.dismissThen { self?.toggleEdgeScrollBar() } } : nil,
             fit: { [weak self] in self?.dismissThen { self?.fitScreen() } },
             rotate: UIDevice.current.userInterfaceIdiom == .phone ? { [weak self] in self?.dismissThen { self?.rotate() } } : nil,
             files: { [weak self] in self?.dismissThen { self?.pickFiles() } },
@@ -1544,6 +1630,7 @@ final class SessionUIState {
     var mode: String?
     var effectiveMode = "trackpad"
     var virtualMouseOn = false
+    var edgeScrollBarOn = false
     var zoomScale: CGFloat = 1
     var zoomPulse: Int = 0
 }

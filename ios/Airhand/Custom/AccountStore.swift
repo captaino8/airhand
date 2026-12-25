@@ -222,6 +222,15 @@ final class AccountStore {
             if let fpo = mobile?["followPhoneOrientation"] as? Bool {
                 s.followPhoneOrientation = fpo
             }
+            if let ns = mobile?["naturalScroll"] as? Bool {
+                s.naturalScroll = ns
+            }
+            if let ss = mobile?["scrollSpeed"] as? Double, (0.4...2.5).contains(ss) {
+                s.scrollSpeed = ss
+            }
+            if let esb = mobile?["edgeScrollBar"] as? Bool {
+                s.edgeScrollBar = esb
+            }
             if let aud = (mobile?["audio"] as? Bool) ?? (shared?["audio"] as? Bool) {
                 s.audio = aud
             }
@@ -267,6 +276,9 @@ final class AccountStore {
             var mobileDict: [String: Any] = [
                 "touchMode": settings.touchMode,
                 "followPhoneOrientation": settings.followPhoneOrientation,
+                "naturalScroll": settings.naturalScroll,
+                "scrollSpeed": settings.scrollSpeed,
+                "edgeScrollBar": settings.edgeScrollBar,
                 "audio": settings.audio,
                 "avSync": settings.avSync,
                 "localCursor": settings.localCursor,
