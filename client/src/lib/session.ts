@@ -47,6 +47,8 @@ import {
   type ExtensionPosition,
   type VirtualDisplaySettings,
   type VirtualDisplayStatus,
+  type VirtualLayoutStatus,
+  type VirtualMonitor,
   type GamepadSupport,
   type StreamView,
   type SystemAction,
@@ -58,7 +60,7 @@ import * as media from "./media";
 import { AudioOutput } from "./audio";
 import { MicCapture, type MicError } from "./mic";
 import { ConnectionAttempt } from "./connection-attempt";
-import { oriented, type ExtensionChoice, type Orientation } from "./connection-form";
+import { extensionResolution, oriented, validVirtualLayout, type ExtensionChoice, type Orientation } from "./connection-form";
 import { RemoteInput } from "./input";
 import type { Cursor, CursorShape } from "./cursor";
 import type { ShortcutMode } from "./keyboard-lock";
@@ -238,9 +240,17 @@ export class RemoteSession implements GamepadTarget {
   privacyWarning = false;
   /** 要防窥模式（开关）：重连时在连接选项里带上，对方就一直保持防窥。跟着对方说的状态变 */
   privacyWanted = false;
+  virtualDisplay: VirtualDisplayStatus | null = null;
+  virtualLayout: VirtualLayoutStatus | null = null;
+  /** 用户的选择和被控端的报告分开。每次连接只恢复一次，不用读回值覆盖偏好。 */
+  private virtualDisplayChoice: VirtualDisplaySettings | null = null;
+  private virtualLayoutChoice: VirtualMonitor[] = [];
+  private restoreLayoutPending = false;
+  private layoutRequested = false;
+  private restoreDisplayPending = false;
+  private stopDisplayFollow?: () => void;
   /** 重连沿用被控端确认的宽高。是否跟随本机方向只在控制端保存。 */
   extensionState: ExtensionState | null = null;
-  virtualDisplay: VirtualDisplayStatus | null = null;
   extension?: ExtensionChoice;
   extensionRotatable = false;
   extensionPositionSupported = false;
@@ -280,6 +290,7 @@ export class RemoteSession implements GamepadTarget {
         },
       ) => void)
     | null = null;
+  onDisplaySettingsChange: ((patch: Pick<SavedDevice, "viewStyle" | "virtualDisplay" | "virtualLayout">) => void) | null = null;
   /** 首次收到 virtualDisplay 状态时可自动恢复上次记住的被控端分辨率 */
   private initialVirtualDisplayPref: VirtualDisplaySettings | null = null;
   private appliedSavedVirtualDisplay = false;
@@ -446,6 +457,12 @@ export class RemoteSession implements GamepadTarget {
       this.hostName = saved.name;
       this.hostOs = saved.os;
       this.hostKey = saved.hostKey ?? null;
+      if (mode === "desktop" || mode === "viewOnly") {
+        this.scaleMode = saved.viewStyle?.mode ?? "fit";
+        this.zoom = saved.viewStyle?.mode === "native" ? saved.viewStyle.percent / 100 : 1;
+        this.virtualDisplayChoice = saved.virtualDisplay ?? null;
+        if (saved.virtualLayout && validVirtualLayout(saved.virtualLayout)) this.virtualLayoutChoice = saved.virtualLayout;
+      }
     }
     this.pairing = pairing ?? null;
     this.screen = document.createElement("div");
@@ -585,7 +602,7 @@ export class RemoteSession implements GamepadTarget {
     this.privacyDetail = null;
     this.privacyWarning = false;
     this.extensionState = null;
-    this.virtualDisplay = null;
+    this.resetVirtualDisplays();
     this.extensionRotatable = this.extensionShared = false;
     this.extensionPositionSupported = false;
     // 手柄也是：对方说了能接才发
@@ -798,6 +815,7 @@ export class RemoteSession implements GamepadTarget {
     this.stopNative();
     this.annotating = false;
     this.annotationGeneration = 0;
+    this.resetVirtualDisplays();
     this.attempt.invalidate();
     clearTimeout(this.retryTimer);
     this.input.dispose();
@@ -959,6 +977,12 @@ export class RemoteSession implements GamepadTarget {
           }
         }
         break;
+      case "virtualLayout":
+        if (this.mode !== "desktop") return;
+        this.layoutRequested = false;
+        this.virtualLayout = ev.status;
+        this.syncVirtualDisplay(ev.status ? this.virtualDisplay : null);
+        break;
       case "extension": {
         if (!this.extension) return;
         this.extensionState = ev.state;
@@ -1027,6 +1051,7 @@ export class RemoteSession implements GamepadTarget {
         this.stopNative(false);
         this.annotationGeneration = 0;
         this.annotating = false;
+        this.resetVirtualDisplays();
         this.attempt.invalidate();
         clearTimeout(this.retryTimer);
         for (const input of this.inputs) input.reset();
@@ -1736,6 +1761,40 @@ export class RemoteSession implements GamepadTarget {
     this.emit();
   }
 
+  private get virtualDisplayEditable() {
+    const status = this.virtualDisplay;
+    return !!status && !this.layoutRequested && !this.virtualLayout?.monitors.length
+      && this.virtualLayout?.state !== "shared"
+      && status.state !== "shared" && status.state !== "applying"
+      && !this.disposed && this.state === "live" && !this.viewOnly && !this.application;
+  }
+
+  private resetVirtualDisplays() {
+    this.virtualLayout = null;
+    this.layoutRequested = false;
+    this.restoreLayoutPending = !!this.virtualLayoutChoice?.length;
+    this.restoreDisplayPending = !!this.virtualDisplayChoice;
+    this.syncVirtualDisplay(null);
+  }
+
+  private get layoutEditable() {
+    const status = this.virtualLayout;
+    return this.mode === "desktop" && !this.disposed && this.state === "live"
+      && !!status && status.state !== "shared" && status.state !== "applying";
+  }
+
+  configureVirtualLayout(monitors: VirtualMonitor[]) {
+    if (this.sid === null || !this.layoutEditable || !validVirtualLayout(monitors)) return;
+    this.restoreLayoutPending = false;
+    this.virtualLayoutChoice = monitors;
+    this.restoreDisplayPending = !monitors.length && !!this.virtualDisplayChoice;
+    this.layoutRequested = true;
+    this.syncVirtualDisplay();
+    this.command({ cmd: "virtualLayout", sid: this.sid, monitors });
+    this.onDisplaySettingsChange?.({ virtualLayout: monitors });
+  }
+
+  /** 只有用户点“应用”才记住。跟随本机时下次重新读屏幕，不直接重放上次的宽高。 */
   configureVirtualDisplay(settings: VirtualDisplaySettings) {
     const status = this.virtualDisplay;
     if (!status || status.state === "shared" || status.state === "applying"
@@ -1744,8 +1803,47 @@ export class RemoteSession implements GamepadTarget {
     this.appliedSavedVirtualDisplay = true;
     this.initialVirtualDisplayPref = settings;
     this.command({ cmd: "virtualDisplay", sid: this.sid, settings });
-    if (!this.extension) {
-      this.onSessionPrefsChange?.(this, { virtualDisplay: settings });
+    if (this.extension) return;
+    this.onSessionPrefsChange?.(this, { virtualDisplay: settings });
+    this.restoreDisplayPending = false;
+    this.virtualDisplayChoice = settings.width === 0 && settings.scale === 0 ? null : settings;
+    this.syncVirtualDisplay();
+    this.onDisplaySettingsChange?.({ virtualDisplay: this.virtualDisplayChoice });
+  }
+
+  /** Hello、sid 和虚拟屏能力可能按不同顺序到达。只在独占且可编辑时恢复，之后不追着 Windows 的读数重发。 */
+  private syncVirtualDisplay(status = this.virtualDisplay) {
+    this.stopDisplayFollow?.();
+    this.stopDisplayFollow = undefined;
+    this.virtualDisplay = status;
+    const choice = this.virtualDisplayChoice;
+    const sid = this.sid;
+    // 新被控端先报告布局能力。恢复时只比较请求，不因读回值、共享状态变化或 DPI 失败反复重建。
+    if (sid !== null && this.restoreLayoutPending && this.layoutEditable && this.virtualLayout) {
+      const current = this.virtualLayout.monitors;
+      const monitors = this.virtualLayoutChoice;
+      this.restoreLayoutPending = false;
+      if (monitors.length !== current.length || monitors.some(({ settings, position }, i) => {
+        const old = current[i];
+        return position !== old.position || settings.width !== old.settings.width
+          || settings.height !== old.settings.height || settings.scale !== old.settings.scale;
+      })) {
+        this.layoutRequested = true;
+        this.command({ cmd: "virtualLayout", sid, monitors });
+      }
+    }
+    if (!choice || !status || sid === null || this.mode !== "desktop" || !this.virtualDisplayEditable) return;
+    let last = status.settings;
+    const apply = (settings: VirtualDisplaySettings) => {
+      this.restoreDisplayPending = false;
+      if (last.width === settings.width && last.height === settings.height
+        && last.scale === settings.scale && last.follow === settings.follow) return;
+      last = settings;
+      this.command({ cmd: "virtualDisplay", sid, settings });
+    };
+    if (!choice.follow) {
+      if (this.restoreDisplayPending) apply(choice);
+      return;
     }
   }
 
@@ -2264,13 +2362,16 @@ export class RemoteSession implements GamepadTarget {
       this.resumeClipboard = this.clipboardSync;
       this.clipboardSync = false;
       this.micEnabled = this.privacyWanted = this.hostMuteWanted = false;
-      this.micState = this.gamepadState = this.privacyState = this.hostMute = this.virtualDisplay = null;
+      this.micState = this.gamepadState = this.privacyState = this.hostMute = null;
+      this.resetVirtualDisplays();
       this.hostMuteFailed = this.privacyWarning = false;
       this.syncMic();
       if (this.notice?.kind === "androidNoInput" || this.notice?.kind === "gamepadUnavailable"
         || (this.notice?.kind === "missingPermissions" && !this.notice.screen)) this.notice = null;
     } else {
       this.clipboardSync = this.resumeClipboard;
+      this.restoreDisplayPending = !!this.virtualDisplayChoice;
+      this.restoreLayoutPending = !!this.virtualLayoutChoice?.length;
     }
     if (this.sid !== null) this.command({ cmd: "clipboardSync", sid: this.sid, enabled: this.clipboardSync });
     this.input.interactive = this.interactive && !on;
