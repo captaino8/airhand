@@ -71,14 +71,15 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use objc2_core_graphics::{
-    CGDirectDisplayID, CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayIsAsleep,
-    CGDisplayIsBuiltin, CGDisplayIsMain, CGDisplayMirrorsDisplay, CGDisplayMode,
-    CGDisplayScreenSize, CGMainDisplayID,
+    CGDirectDisplayID, CGDisplayBounds, CGDisplayCopyDisplayMode, CGDisplayIsActive,
+    CGDisplayIsAsleep, CGDisplayIsBuiltin, CGDisplayIsInMirrorSet, CGDisplayIsMain,
+    CGDisplayMirrorsDisplay, CGDisplayMode, CGDisplayScreenSize, CGMainDisplayID,
 };
 use tracing::{info, warn};
 
 use super::curtain::{self, Curtain};
-use super::{HUB, displays_changed as bump};
+use super::layout::Bounds;
+use super::{ExtensionLayout, HUB, displays_changed as bump};
 use crate::host::{macos, power};
 
 /// 有会话的时候多久看一次盖子、显示器、电源
@@ -135,6 +136,7 @@ unsafe extern "C" {
     ) -> *mut c_void;
     fn ah_vd_destroy(display: *mut c_void);
     fn ah_vd_mirror(display: u32, of: u32) -> i32;
+    fn ah_vd_position(display: u32, x: i32, y: i32) -> i32;
     fn ah_vd_mode(display: u32, out: *mut u32) -> c_int;
     fn ah_vd_set_mode(
         display: u32,
@@ -173,6 +175,49 @@ fn mirror(id: CGDirectDisplayID, of: CGDirectDisplayID) {
     } else {
         warn!(id, of, "can't mirror the virtual display: CGError {r}");
     }
+}
+
+/// CoreGraphics 的桌面坐标用点。等扩展屏退出镜像并切到请求的 1x 模式后才移动。
+fn position_extension(
+    id: CGDirectDisplayID,
+    local: &[CGDirectDisplayID],
+    layout: ExtensionLayout,
+) -> bool {
+    if !CGDisplayIsActive(id) || CGDisplayIsInMirrorSet(id) || CGDisplayIsMain(id) {
+        return false;
+    }
+    let current = CGDisplayBounds(id);
+    if (current.size.width as u32, current.size.height as u32)
+        != (layout.size.width, layout.size.height)
+    {
+        return false;
+    }
+    let screens = local
+        .iter()
+        .copied()
+        .filter(|&other| CGDisplayIsActive(other) && CGDisplayMirrorsDisplay(other) == 0)
+        .map(|other| {
+            let b = CGDisplayBounds(other);
+            Bounds {
+                x: b.origin.x as i32,
+                y: b.origin.y as i32,
+                width: b.size.width as u32,
+                height: b.size.height as u32,
+            }
+        });
+    let Some((x, y)) = layout.origin(screens) else {
+        return false;
+    };
+    if (current.origin.x as i32, current.origin.y as i32) == (x, y) {
+        return true;
+    }
+    let r = unsafe { ah_vd_position(id, x, y) };
+    if r != 0 {
+        warn!(id, x, y, "can't position the extended display: CGError {r}");
+        return false;
+    }
+    let applied = CGDisplayBounds(id).origin;
+    (applied.x as i32, applied.y as i32) == (x, y)
 }
 
 /// 这个 macOS 上能建虚拟显示器
@@ -887,7 +932,8 @@ fn run() {
             stopping,
             privacy,
             extend,
-            size,
+            extension,
+            placement_pending,
             desktop_req,
             has_desktop_ctrl,
             pending_apply,
@@ -909,7 +955,8 @@ fn run() {
                 w.stopping,
                 privacy,
                 w.extending() && !w.stopping && !privacy,
-                w.extension_size,
+                w.extension_layout,
+                w.placement_pending,
                 w.controls.desktop,
                 !w.controls.desktops.is_empty(),
                 pending_apply,
@@ -1006,14 +1053,14 @@ fn run() {
                 || (sessions && (fill || standby.is_some()))
                 || (ready && (standby.is_some() || (fill && filling.is_some()))));
         // 预备屏可能已镜像着内建屏。不能在镜像组里原地改模式；有本机屏时才可撤掉重建。
-        let custom = size.filter(|_| extend && !fill);
+        let custom = extension.filter(|_| extend && !fill);
         let fill_desktop_shape = if (fill || virtual_override) && !extend && has_desktop_ctrl {
             req_desktop_shape
         } else {
             None
         };
         let shape = custom
-            .map(Shape::extension)
+            .map(|layout| Shape::extension(layout.size))
             .or(fill_desktop_shape)
             .unwrap_or(shape);
         let needs_recreate = if wanted && !fill && !virtual_override {
@@ -1175,6 +1222,13 @@ fn run() {
                         follow_mode(&f.display, w);
                     }
                     mode_next = w.next;
+                }
+                if placement_pending
+                    && let Some(layout) = custom
+                    && main.is_some()
+                    && position_extension(f.display.id, &usable, layout)
+                {
+                    HUB.wants.lock().unwrap().placed(layout);
                 }
             }
         }
