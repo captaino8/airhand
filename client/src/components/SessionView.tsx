@@ -54,7 +54,7 @@ import { SessionToolsBar } from "../custom/SessionToolsBar";
 import { ShortcutPicker, SystemShortcuts } from "./SystemShortcuts";
 import { canSwapCtrlCommand } from "../custom/key-map";
 import { OS } from "../lib/platform";
-import { FullscreenControls, SessionToolbar } from "./SessionToolbar";
+import { SessionToolbar, ToolbarControls } from "./SessionToolbar";
 import { QualityPanel, fmtKbps } from "./QualityPanel";
 import { VirtualDisplayPanel, useVirtualDisplayFollow } from "./VirtualDisplayPanel";
 import { ExtensionPositionPicker } from "./ExtensionPositionPicker";
@@ -241,7 +241,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
   const rttClass = rtt == null ? "" : rtt < 60 ? "good" : rtt < 150 ? "ok" : "bad";
 
   return (
-    <div className={`session-view ${immersive ? "immersive" : ""}`}>
+    <div className="session-view">
       <SessionToolbar fullscreen={immersive}>
         {/* 像浏览器的地址栏：连的是哪台、现在怎么样 */}
         <div className="addr">
@@ -790,7 +790,8 @@ export function SessionView({ s }: { s: RemoteSession }) {
             </button>
             {menu === "scale" && <ScaleMenu s={s} onClose={closeMenu} />}
           </div>}
-          <FullscreenControls fullscreen={immersive} target={s} onToggle={fullscreen} />
+        </div>
+        <ToolbarControls fullscreen={immersive} target={s} onToggle={fullscreen}>
           <span className="tb-sep" />
           <button
             className="tb-btn icon danger"
@@ -800,7 +801,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
           >
             <IconPower size={17} />
           </button>
-        </div>
+        </ToolbarControls>
       </SessionToolbar>
 
       <div

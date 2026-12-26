@@ -1,6 +1,6 @@
 // 设置：齿轮按钮打开，占满窗口（不是弹出层），左边是各部分，右边是内容。Esc 或"返回"回到原来的页面。
 //
-// * 通用：外观（跟随系统 / 浅色 / 深色）、全屏悬浮条位置、语言、本机名称；
+// * 通用：外观（跟随系统 / 浅色 / 深色）、悬浮条位置、语言、本机名称；
 // * 本机（桌面版）：被控端的选项（开机自动启动、结束远程后锁屏、允许远程终端……）、控制码和配对码的更换、忘掉配对过的设备。
 //   以前这些都在托盘菜单里；
 // * 服务器：连接状态、地址和证书指纹（桌面版可以改）；
@@ -219,6 +219,7 @@ function CopyButton({ text }: { text: string }) {
 function GeneralPage() {
   const t = useT();
   const app = useStore((s) => s.app);
+  const toolbarSaveFailed = useStore((s) => s.toolbarSaveFailed);
   const web = api.kind === "web";
   return (
     <>
@@ -227,7 +228,7 @@ function GeneralPage() {
         <div className="row stack">
           <ThemePicker />
         </div>
-        <Row title={t("toolbar.position")} desc={t("toolbar.hint")}>
+        <Row title={t("toolbar.position")} desc={toolbarSaveFailed ? <span role="alert">{t("toolbar.saveFailed")}</span> : t("toolbar.hint")}>
           <ToolbarPositionPicker />
         </Row>
       </Group>

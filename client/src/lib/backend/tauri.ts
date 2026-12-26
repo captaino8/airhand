@@ -23,6 +23,7 @@ import type {
 import { ConsoleLink } from "../console";
 import type { Lang } from "../i18n";
 import type { ThemePref } from "../theme";
+import type { ToolbarPreferences } from "../toolbar";
 import { reportFirstPaint } from "../visibility";
 
 /** 把异步注册的监听变成同步返回的取消函数 */
@@ -131,13 +132,20 @@ class DesktopConsole extends ConsoleLink implements Backend {
   }
 
   // 快速连续切换时，不能让前一次的异步写入覆盖最后的选择。
-  private cursorSave = Promise.resolve();
-  saveSoftwareCursor(on: boolean) {
-    const save = this.cursorSave.then(() => invoke<void>("set_software_cursor", { on }));
-    this.cursorSave = save.catch(() => {});
+  private preferenceSave = Promise.resolve();
+  private savePreference(command: string, args: { on: boolean } | { theme: ThemePref } | { toolbar: ToolbarPreferences }) {
+    const save = this.preferenceSave.then(() => invoke<void>(command, args));
+    this.preferenceSave = save.catch(() => {});
     return save;
   }
 
+  saveSoftwareCursor(on: boolean) {
+    return this.savePreference("set_software_cursor", { on });
+  }
+
+  saveToolbar(toolbar: ToolbarPreferences) {
+    return this.savePreference("toolbar_save", { toolbar });
+  }
   onLangChanged(cb: (lang: Lang) => void) {
     return unlistenLater(listen<Lang>("lang-changed", (e) => cb(e.payload)));
   }
