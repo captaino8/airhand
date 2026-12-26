@@ -335,3 +335,16 @@ int ah_display_restore_mode(uint32_t display, uint32_t width, uint32_t height, u
         return error;
     }
 }
+
+// Move only our independent display, without saving the arrangement permanently.
+int ah_vd_position(uint32_t display, int32_t x, int32_t y) {
+    CGDisplayConfigRef config;
+    CGError error = CGBeginDisplayConfiguration(&config);
+    if (error) return error;
+    error = CGConfigureDisplayOrigin(config, display, x, y);
+    if (error) {
+        CGCancelDisplayConfiguration(config);
+        return error;
+    }
+    return CGCompleteDisplayConfiguration(config, kCGConfigureForSession);
+}

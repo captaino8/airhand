@@ -13,6 +13,7 @@ import { problemText } from "../lib/messages";
 import { CODEC_LABEL, PRESETS, presetDesc, presetName } from "../lib/presets";
 import { resolveInitialQuality, selectedRelay, store, useStore } from "../lib/store";
 import { IconAppWindow, IconArrowRight, IconClipboard, IconClose, IconExtension, IconEye, IconInfo, IconMonitor, IconTerminal, IconWarn } from "./Icons";
+import { ExtensionPositionPicker } from "./ExtensionPositionPicker";
 
 const MODES = [
   ["desktop", IconMonitor], ["viewOnly", IconEye], ["extension", IconExtension], ["application", IconAppWindow], ["terminal", IconTerminal],
@@ -113,7 +114,7 @@ function ResolutionFields() {
 
 export function ConnectCard() {
   const t = useT();
-  const { code, preset, mode, pairing, busy, error } = useStore((s) => s.draft);
+  const { code, preset, mode, pairing, busy, error, resolution } = useStore((s) => s.draft);
   const terminal = mode === "terminal";
   const application = mode === "application";
   const homeFocus = useStore((s) => s.homeFocus);
@@ -298,7 +299,11 @@ export function ConnectCard() {
           </div>
         )}
 
-        {mode === "extension" && <ResolutionFields />}
+        {mode === "extension" && <>
+          <ResolutionFields />
+          <ExtensionPositionPicker value={resolution.position} disabled={busy}
+            onChange={(position) => store.patchDraft({ resolution: { ...resolution, position } })} />
+        </>}
         {terminal ? (
           <div className="terminal-explainer"><IconInfo size={17} /><p>{t("connect.terminalTip")}</p></div>
         ) : (

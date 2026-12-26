@@ -282,6 +282,7 @@ impl Platform for Phone {
             Request::Privacy(_)
             | Request::Extend(_)
             | Request::OrientExtension(_)
+            | Request::PositionExtension(_)
             | Request::VirtualDisplay(_)
             | Request::HostMute(_)
             | Request::Annotate { .. } => {}
@@ -492,6 +493,7 @@ mod tests {
                 view: Vec::new(),
                 privacy: false,
                 mode: airhand_proto::handshake::SessionMode::ViewOnly,
+                extension_position: None,
             },
         ));
         let lists = |host: &Host| -> Vec<serde_json::Value> {
