@@ -98,8 +98,8 @@ use airhand_proto::handshake::{
 };
 use airhand_proto::media;
 use airhand_proto::session::{
-    ControllerMsg, DeviceActionStatus, HostMsg, InputEvent, MAX_CLIPBOARD_TEXT, QualitySettings,
-    StreamView, VirtualDisplaySettings,
+    Annotation, ControllerMsg, DeviceActionStatus, HostMsg, InputEvent, MAX_CLIPBOARD_TEXT,
+    QualitySettings, StreamView, VirtualDisplaySettings,
 };
 use airhand_proto::signal::{ClientMsg, ResumeToken, ServerMsg, SessionGrant, connect_outcome};
 use airhand_proto::terminal::{MAX_INPUT, Resume, TermRequest, TermSize};
@@ -272,6 +272,11 @@ pub enum Command {
         sid: u32,
         enabled: bool,
     },
+    Annotate {
+        sid: u32,
+        generation: u32,
+        action: Annotation,
+    },
     /// 打开 / 关闭被控端的防窥模式（见模块说明的"防窥模式"）。被控端不支持时什么也不做
     Privacy {
         sid: u32,
@@ -380,6 +385,7 @@ impl Command {
             | Command::FileManager { sid, .. }
             | Command::Hdr { sid, .. }
             | Command::Mic { sid, .. }
+            | Command::Annotate { sid, .. }
             | Command::Privacy { sid, .. }
             | Command::Extend { sid, .. }
             | Command::OrientExtension { sid, .. }
@@ -855,6 +861,16 @@ impl ControllerService {
             }
             Command::Audio { sid, enabled } => (sid, ControllerMsg::Audio { enabled }),
             Command::HostMute { sid, on } => (sid, ControllerMsg::HostMute { on }),
+            Command::Annotate {
+                sid,
+                generation,
+                action,
+            } => {
+                if generation == 0 || !action.valid() {
+                    return Ok(());
+                }
+                (sid, ControllerMsg::Annotate { generation, action })
+            }
             Command::ViewOnly { sid, on } => {
                 let sessions = self.inner.sessions.lock().unwrap();
                 let s = sessions.get(&sid).ok_or(Problem::NoSession)?;

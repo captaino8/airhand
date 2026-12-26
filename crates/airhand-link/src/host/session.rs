@@ -162,6 +162,10 @@ pub enum Request {
     ViewOnly(bool),
     /// 让被控端的默认输出静音，不改变声音订阅。仅观看不能使用。
     HostMute(bool),
+    Annotate {
+        generation: u32,
+        action: airhand_proto::session::Annotation,
+    },
     /// 打开 / 关闭控制端的麦克风（见 [`MicSink`]）
     Mic(bool),
     /// 打开 / 关闭防窥模式（见 `airhand_proto::session` 的"防窥模式"）。不支持的平台什么也不做
@@ -955,6 +959,10 @@ mod tests {
             ControllerMsg::OrientExtension { landscape: false },
             ControllerMsg::VirtualDisplay(Default::default()),
             ControllerMsg::Mic { enabled: true },
+            ControllerMsg::Annotate {
+                generation: 1,
+                action: airhand_proto::session::Annotation::Clear,
+            },
             ControllerMsg::Application { id: Some(7) },
             ControllerMsg::SelectDisplay { index: 1 },
             ControllerMsg::Settings(fast()),

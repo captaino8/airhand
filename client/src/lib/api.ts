@@ -553,6 +553,10 @@ export type SystemAction =
   | "volumeUp"
   | "volumeDown";
 
+/** 一笔是一条完整的折线。坐标相对单块显示器，两个轴分别为 0..65535。 */
+export type Annotation =
+  | { type: "stroke"; display: number; color: number; width: number; points: [number, number][] }
+  | { type: "undo" | "clear" };
 export type SessionEvent =
   | {
       type: "hello";
@@ -599,6 +603,7 @@ export type SessionEvent =
   /** 被控端能不能接本机的麦克风：会话开始时一次，之后有变化再来；对方的版本旧时没有。detail：出错时的技术信息 */
   | { type: "mic"; state: MicState; detail: string | null }
   | { type: "hostMute"; on: boolean; failed: boolean }
+  | { type: "annotation"; generation: number }
   | { type: "viewOnly"; on: boolean; locked: boolean }
   | {
       type: "lockState";
@@ -686,6 +691,7 @@ export type Command =
   /** 开启 / 关闭被控端的声音 */
   | { cmd: "audio"; sid: number; enabled: boolean }
   | { cmd: "hostMute"; sid: number; on: boolean }
+  | { cmd: "annotate"; sid: number; generation: number; action: Annotation }
   | { cmd: "viewOnly"; sid: number; on: boolean }
   | { cmd: "unlock"; sid: number; password: string }
   | { cmd: "fileManager"; sid: number; request: import("../custom/phase3-api").FsRequest }

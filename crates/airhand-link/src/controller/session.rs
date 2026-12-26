@@ -324,6 +324,7 @@ pub enum SessionEvent {
     },
     /// 本会话请求静音被控端的状态；不支持时不发
     HostMute { on: bool, failed: bool },
+    Annotation { generation: u32 },
     ViewOnly { on: bool, locked: bool },
     /// Fork Phase 2: remote host screen lock status / unlock outcome.
     LockState {
@@ -1010,6 +1011,11 @@ pub(super) async fn run(
                 }
                 HostMsg::HostMute { on, failed } => {
                     let _ = out.event(SessionEvent::HostMute { on, failed });
+                }
+                HostMsg::Annotation { generation } => {
+                    if !control_tx.view_only() {
+                        let _ = out.event(SessionEvent::Annotation { generation });
+                    }
                 }
                 HostMsg::VirtualDisplay(status) => {
                     let status = status.filter(|s| s.state.is_known() && s.settings.valid());
