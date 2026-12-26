@@ -275,7 +275,7 @@ export class RemoteSession implements GamepadTarget {
   onConnected: ((s: RemoteSession) => void) | null = null;
   /** 画质设置变了：记进我的设备，下次用同样的画质连 */
   onSettingsChange: ((s: RemoteSession) => void) | null = null;
-  /** 按设备记住的偏好，只在对方报告 mac 平台时用于输入 */
+  /** 按设备记住的偏好，收到 hello 后再按双方平台决定是否生效 */
   swapCtrlCommand = false;
   onInputSettingsChange: ((s: RemoteSession) => void) | null = null;
   /** 按设备记住的会话偏好（分辨率、声音、静音、防窥）变更回调 */
@@ -530,7 +530,7 @@ export class RemoteSession implements GamepadTarget {
       this.applyCursor();
       this.emit();
     };
-    input.shouldSwapCtrlCommand = () => canSwapCtrlCommand(OS, this.hostPlatform) && this.swapCtrlCommand;
+    input.shouldSwapCtrlCommand = () => this.canSwapCtrlCommand && this.swapCtrlCommand;
     // 让对方"释放所有按键"时它也把手柄放回了原位：之后重新发一遍手柄现在的样子（按着不动的也得告诉它）
     input.onReleaseAll = () => {
       if (this.gamepadClaimed) gamepads.resync(this);
@@ -2503,8 +2503,12 @@ export class RemoteSession implements GamepadTarget {
     if (piece) this.enqueue([{ type: "text", text: piece }], true);
   }
 
+  get canSwapCtrlCommand() {
+    return this.hostPlatform === "mac" || (OS === "mac" && this.hostPlatform === "windows");
+  }
+
   setSwapCtrlCommand(enabled: boolean) {
-    if (!canSwapCtrlCommand(OS, this.hostPlatform) || this.swapCtrlCommand === enabled) return;
+    if (!this.canSwapCtrlCommand || this.swapCtrlCommand === enabled) return;
     this.swapCtrlCommand = enabled;
     this.onInputSettingsChange?.(this);
     this.emit();

@@ -152,6 +152,7 @@ const MOUSE_ICONS: Record<MouseMode, typeof IconMouse> = { auto: IconMouse, desk
 
 export function SessionView({ s }: { s: RemoteSession }) {
   const hostMuteId = useId();
+  const swapId = useId();
   // 订阅语言切换（文案直接用导入的 t）
   useT();
   useSession(s);
@@ -548,12 +549,14 @@ export function SessionView({ s }: { s: RemoteSession }) {
                       </button>
                     ))}
                 <ShortcutPicker s={s} />
-                {canSwapCtrlCommand(OS, s.hostPlatform) && (
+                {s.canSwapCtrlCommand && (
                   <>
                     <div className="dd-sep" />
-                    <label className="dd-item toggle">
+                    <label className="dd-item toggle" htmlFor={swapId}>
                       <span>{t("session.swapCtrlCommand")}</span>
                       <input
+                        id={swapId}
+                        aria-describedby={s.hostPlatform === "windows" ? `${swapId}-hint` : undefined}
                         type="checkbox"
                         className="switch"
                         checked={s.swapCtrlCommand}
@@ -564,6 +567,9 @@ export function SessionView({ s }: { s: RemoteSession }) {
                         }}
                       />
                     </label>
+                    {s.hostPlatform === "windows" && (
+                      <div id={`${swapId}-hint`} className="dd-foot muted small">{t("session.swapCtrlCommandWindowsHint")}</div>
+                    )}
                   </>
                 )}
               </Dropdown>
