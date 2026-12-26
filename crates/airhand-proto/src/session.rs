@@ -375,6 +375,12 @@ pub enum HostMsg {
         #[n(2)]
         detail: Option<String>,
     },
+    /// 屏幕标注：非零是当前桌面布局的代号。切屏、权限变化时清除旧笔迹；0 撤回能力。
+    #[n(27)]
+    Annotation {
+        #[n(0)]
+        generation: u32,
+    },
 }
 
 #[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -821,6 +827,7 @@ impl HostMsg {
             | HostMsg::MediaPath { .. }
             | HostMsg::PathReport(_)
             | HostMsg::Mic { .. }
+            | HostMsg::Annotation { .. }
             | HostMsg::Privacy { .. }
             | HostMsg::HostMute { .. }
             | HostMsg::ViewOnly { .. }
@@ -1137,6 +1144,47 @@ impl Codec {
     }
 }
 
+/// 屏幕标注。每次落笔提交一条完整折线（箭头、方框等由控制端生成），不靠配对的按下 / 松开。
+/// 撤销和清空只影响本次会话，绝不注入键鼠。
+#[derive(Encode, Decode, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum Annotation {
+    #[n(0)]
+    Stroke {
+        /// 正在看的显示器序号，不是视频流序号。
+        #[n(0)]
+        display: u8,
+        /// 0xRRGGBB，线宽以显示器物理像素为单位。
+        #[n(1)]
+        color: u32,
+        #[n(2)]
+        width: u8,
+        /// 相对该屏的横纵坐标，0 和 65535 分别为首尾像素。
+        #[n(3)]
+        points: Vec<(u16, u16)>,
+    },
+    #[n(1)]
+    Undo,
+    #[n(2)]
+    Clear,
+}
+
+impl Annotation {
+    pub fn valid(&self) -> bool {
+        match self {
+            Self::Stroke {
+                color,
+                width,
+                points,
+                ..
+            } => {
+                *color <= 0xffffff && (1..=32).contains(width) && (2..=2048).contains(&points.len())
+            }
+            Self::Undo | Self::Clear => true,
+        }
+    }
+}
+
 /// 控制端 → 被控端。变体的编号是线上的类型，不能改、不能复用。走哪条通道见模块说明
 #[derive(Encode, Decode, Debug, Clone)]
 pub enum ControllerMsg {
@@ -1258,6 +1306,14 @@ pub enum ControllerMsg {
         #[n(0)]
         enabled: bool,
     },
+    /// 只在收到 [`HostMsg::Annotation`] 的非零代号后发送。
+    #[n(22)]
+    Annotate {
+        #[n(0)]
+        generation: u32,
+        #[n(1)]
+        action: Annotation,
+    },
 }
 
 impl ControllerMsg {
@@ -1279,6 +1335,7 @@ impl ControllerMsg {
             | Self::Hdr { .. }
             | Self::Direct(_)
             | Self::Mic { .. }
+            | Self::Annotate { .. }
             | Self::Privacy { .. }
             | Self::Extend { .. }
             | Self::OrientExtension { .. }
