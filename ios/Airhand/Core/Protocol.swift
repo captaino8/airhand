@@ -94,6 +94,7 @@ enum Commands {
     static func input(_ sid: UInt32, _ events: [JSON]) -> JSON { var c = cmd("input", sid); c["events"] = events; return c }
     static func settings(_ sid: UInt32, _ q: Quality) -> JSON { var c = cmd("settings", sid); c["settings"] = q.json; return c }
     static func keyframe(_ sid: UInt32) -> JSON { cmd("keyframe", sid) }
+    static func fileManager(_ sid: UInt32, _ request: JSON) -> JSON { var c = cmd("fileManager", sid); c["request"] = request; return c }
     static func display(_ sid: UInt32, _ index: Int) -> JSON { var c = cmd("display", sid); c["index"] = index; return c }
     static func audio(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("audio", sid); c["enabled"] = on; return c }
     static func hostMute(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("hostMute", sid); c["on"] = on; return c }

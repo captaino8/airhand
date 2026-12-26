@@ -357,7 +357,7 @@ struct Desktop {
     )>,
     #[cfg(any(windows, target_os = "macos"))]
     virtual_sent: Option<airhand_proto::session::VirtualDisplayStatus>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     layout_sent: Option<airhand_proto::session::VirtualLayoutStatus>,
     extended_view: ExtendedView,
     /// 控制端在握手里带的重连状态。它和本机的自动防窥策略都要等到确认握手才执行。
@@ -506,7 +506,7 @@ impl Desktop {
             extension_sent: None,
             #[cfg(any(windows, target_os = "macos"))]
             virtual_sent: None,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             layout_sent: None,
             extended_view: ExtendedView::default(),
             privacy_at_start: false,
@@ -907,7 +907,7 @@ impl Desktop {
             self.privacy_at_start = false;
             self.privacy_sent = None;
             self.extension_sent = None;
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             {
                 self.virtual_sent = None;
                 self.layout_sent = None;

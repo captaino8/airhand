@@ -190,7 +190,9 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private var bannerHost: UIHostingController<SessionBanner>!
     private var navHost: UIHostingController<NavKeysBar>?
     private var portraitDockHost: UIHostingController<PortraitControlDock>?
-    private var landscapeQuickHost: UIHostingController<LandscapeQuickBar>?
+    private var leftWingHost: UIHostingController<LandscapeLeftWing>?
+    private var rightWingHost: UIHostingController<LandscapeRightWing>?
+    private var wingLeftButtonHeld = false
     private var zoomBadgeHost: UIHostingController<ZoomBadgePill>!
     private var accessory: UIHostingController<KeyBar>!
     private var shortcutsInput: UIHostingController<ShortcutInputPanel>!
@@ -240,6 +242,9 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     deinit {
         gamepads?.release()
+        DispatchQueue.main.async {
+            UIApplication.shared.isIdleTimerDisabled = false
+        }
     }
 
     override var prefersStatusBarHidden: Bool { true }
@@ -386,6 +391,9 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         updateUnlockOverlayHitTesting()
 
         gestures.out = self
+        gestures.doubleTapDragEnabled = true
+        gestures.twoFingerDoubleTapZoom = true
+        gestures.threeFingerSwipeDesktop = true
         session.onCursor = { [weak self] c in self?.cursorChanged(c) }
 
         let hover = UIHoverGestureRecognizer(target: self, action: #selector(hover(_:)))
@@ -464,6 +472,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         }
         becomeFirstResponder()
         onScreen = true
+        updateIdleTimer()
         followDisplayOrientation()
         gamepadsChanged()
         #if DEBUG
@@ -522,6 +531,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         game.releaseAll()
         releaseKeys()
         onScreen = false
+        UIApplication.shared.isIdleTimerDisabled = false
         gamepadsChanged()
     }
 
@@ -564,7 +574,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         _ = app.settings.navKeys
         let nat = app.settings.naturalScroll
         let spd = CGFloat(app.settings.scrollSpeed)
-        let showStrip = app.settings.edgeScrollBar && session.phase == .live && !session.viewOnly && !session.os.isPhone && keyboardHeight == 0
+        let showStrip = app.settings.edgeScrollBar && showsPortraitDock && !session.viewOnly
         gestures.naturalScroll = nat
         gestures.scrollSpeed = spd
         virtualMouse.naturalScroll = nat
@@ -578,15 +588,34 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         updateOrientation()
         updateNavBar()
         updatePortraitDock()
-        updateLandscapeQuickBar()
+        updateLandscapeWings()
         updateOverlay()
         view.setNeedsLayout()
         if session.phase != .live || session.viewOnly {
+            releaseWingLeftHold()
             game.releaseAll()
             virtualMouse.reset()
             edgeScrollStrip.stopFling()
             releaseKeys()
         }
+    }
+
+    private func setWingLeftHold(_ down: Bool) {
+        if down {
+            guard !wingLeftButtonHeld, session.phase == .live, !session.viewOnly else { return }
+            wingLeftButtonHeld = true
+            gestures.virtualButtonHeld = true
+            button("left", true)
+        } else {
+            releaseWingLeftHold()
+        }
+    }
+
+    private func releaseWingLeftHold() {
+        guard wingLeftButtonHeld else { return }
+        wingLeftButtonHeld = false
+        gestures.virtualButtonHeld = false
+        button("left", false)
     }
 
     private func toggleEdgeScrollBar() {
@@ -604,7 +633,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         virtualMouse.apply(m)
         ui.virtualMouseOn = m?.enabled == true
         updatePortraitDock()
-        updateLandscapeQuickBar()
+        updateLandscapeWings()
     }
 
     private func toggleVirtualMouse() {
@@ -638,11 +667,18 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         view.setNeedsLayout()
     }
 
+    private func updateIdleTimer() {
+        UIApplication.shared.isIdleTimerDisabled = onScreen && session.phase == .live
+    }
+
     private func updateOverlay() {
         let live = session.phase == .live
+        updateIdleTimer()
         let hide = live && ui.hasVideo && (session.extensionSize == nil || session.extensionState == .on)
         overlayHost.view.isHidden = hide
-        menuButton.isHidden = !live
+        // 横屏双翼与竖屏底栏均已内置「更多」入口，移除多余的画面悬浮圆球；仅在控手机或键盘遮挡底栏时保留
+        let hasDockMenu = showsPortraitDock || showsLandscapeWings
+        menuButton.isHidden = !live || hasDockMenu
         updateUnlockOverlayHitTesting()
     }
 
@@ -654,7 +690,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             && keyboardHeight == 0
     }
 
-    private var showsLandscapeQuickBar: Bool {
+    private var showsLandscapeWings: Bool {
         view.bounds.width > view.bounds.height
             && session.phase == .live
             && !session.os.isPhone
@@ -665,7 +701,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         super.viewDidLayoutSubviews()
         followDisplayOrientation()
         updatePortraitDock()
-        updateLandscapeQuickBar()
+        updateLandscapeWings()
         let b = view.bounds
         overlayHost.view.frame = b
         if session.lockState?.locked == true && !unlockOverlayBlocking {
@@ -679,13 +715,14 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         var menuArea = b.inset(by: view.safeAreaInsets)
         menuArea.size.height = max(0, min(menuArea.maxY, game.frame.maxY) - menuArea.minY)
         virtualMouse.place(in: menuArea)
+        // 独立单指滚轮条仅在竖屏显示（横屏已直接内嵌在右翼边栏中）
         let stripW: CGFloat = 38
-        let stripH: CGFloat = min(204, max(124, menuArea.height * 0.44))
-        let stripMaxY = showsLandscapeQuickBar ? (b.maxY - view.safeAreaInsets.bottom - 68) : (menuArea.maxY - 14)
-        let stripY = max(menuArea.minY + 12, min(menuArea.midY - stripH / 2, stripMaxY - stripH))
+        let stripH: CGFloat = min(204, max(124, menuArea.height * 0.42))
+        let stripY = max(menuArea.minY + 12, min(menuArea.maxY - stripH - 14, menuArea.midY))
         edgeScrollStrip.frame = CGRect(x: b.maxX - view.safeAreaInsets.right - stripW - 8, y: stripY, width: stripW, height: stripH)
-        edgeScrollStrip.isHidden = !(app.settings.edgeScrollBar && session.phase == .live && !session.viewOnly && !session.os.isPhone && keyboardHeight == 0)
+        edgeScrollStrip.isHidden = !(app.settings.edgeScrollBar && showsPortraitDock && !session.viewOnly)
         menuButton.layoutIn(menuArea)
+        menuButton.isHidden = session.phase != .live || showsPortraitDock || showsLandscapeWings
         let maxBannerW = min(560, max(120, b.width - 32))
         let bannerSize = bannerHost.sizeThatFits(in: CGSize(width: maxBannerW, height: .greatestFiniteMagnitude))
         if bannerSize.height < 1 || bannerSize.width < 1 {
@@ -716,15 +753,26 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             dock.view.frame = CGRect(x: 0, y: b.height - h, width: b.width, height: h)
             dock.view.isHidden = !showsPortraitDock
         }
-        if let lq = landscapeQuickHost {
-            let maxQuickW = max(46, b.width - view.safeAreaInsets.left - view.safeAreaInsets.right - 24)
-            let s = lq.sizeThatFits(in: CGSize(width: CGFloat.greatestFiniteMagnitude, height: 64))
-            let qw = min(maxQuickW, max(s.width, 48))
-            let qh = max(s.height, 46)
-            let x = b.maxX - view.safeAreaInsets.right - qw - 12
-            let y = b.maxY - view.safeAreaInsets.bottom - qh - 10
-            lq.view.frame = CGRect(x: max(view.safeAreaInsets.left + 12, x), y: max(view.safeAreaInsets.top + 10, y), width: qw, height: qh)
-            lq.view.isHidden = !showsLandscapeQuickBar
+        if let lw = leftWingHost {
+            let maxH = max(68, b.height - view.safeAreaInsets.top - view.safeAreaInsets.bottom - 16)
+            let s = lw.sizeThatFits(in: CGSize(width: 64, height: maxH))
+            let w = max(ui.wingsCollapsed ? 16 : 46, s.width)
+            let h = min(maxH, max(s.height, 68))
+            let x = ui.wingsCollapsed ? max(4, view.safeAreaInsets.left * 0.25) : max(6, view.safeAreaInsets.left + 4)
+            let y = (b.height - h) / 2
+            lw.view.frame = CGRect(x: x, y: max(view.safeAreaInsets.top + 8, y), width: w, height: h)
+            lw.view.isHidden = !showsLandscapeWings || (session.viewOnly && !ui.wingsCollapsed)
+        }
+        if let rw = rightWingHost {
+            let maxH = max(68, b.height - view.safeAreaInsets.top - view.safeAreaInsets.bottom - 16)
+            let s = rw.sizeThatFits(in: CGSize(width: 64, height: maxH))
+            let w = max(ui.wingsCollapsed ? 16 : 46, s.width)
+            let h = min(maxH, max(s.height, 68))
+            let rightInset = ui.wingsCollapsed ? max(4, view.safeAreaInsets.right * 0.25) : max(6, view.safeAreaInsets.right + 4)
+            let x = b.maxX - rightInset - w
+            let y = (b.height - h) / 2
+            rw.view.frame = CGRect(x: x, y: max(view.safeAreaInsets.top + 8, y), width: w, height: h)
+            rw.view.isHidden = !showsLandscapeWings
         }
         layoutVideo()
     }
@@ -940,38 +988,65 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         portraitDockHost?.view.isHidden = !showsPortraitDock
     }
 
-    private func updateLandscapeQuickBar() {
+    private func updateLandscapeWings() {
         let shouldExist = !session.os.isPhone
-        let root = LandscapeQuickBar(
+        let leftRoot = LandscapeLeftWing(
             session: session,
             ui: ui,
-            virtualMouseOn: ui.virtualMouseOn,
-            scrollBarOn: ui.edgeScrollBarOn,
             onKeyboard: { [weak self] in self?.setKeyboard(true) },
             onShortcuts: { [weak self] in self?.openShortcutsPanel() },
             onToggleMode: { [weak self] in
                 guard let self else { return }
                 self.setMode(self.ui.effectiveMode == "touch" ? "trackpad" : "touch")
             },
-            onToggleScrollBar: { [weak self] in self?.toggleEdgeScrollBar() },
-            onToggleMouse: { [weak self] in self?.toggleVirtualMouse() },
-            onMenu: { [weak self] in self?.openMenu() },
+            onLeftHold: { [weak self] down in self?.setWingLeftHold(down) },
+            onRightClick: { [weak self] in
+                guard let self else { return }
+                self.button("right", true)
+                self.button("right", false)
+            },
             onLayoutChange: { [weak self] in
                 DispatchQueue.main.async { self?.view.setNeedsLayout() }
             }
         )
-        if shouldExist, landscapeQuickHost == nil {
-            let h = UIHostingController(rootView: root)
-            h.view.backgroundColor = .clear
-            h.sizingOptions = [.intrinsicContentSize]
-            addChild(h)
-            view.insertSubview(h.view, belowSubview: unlockOverlayHost.view)
-            h.didMove(toParent: self)
-            landscapeQuickHost = h
-        } else if let h = landscapeQuickHost {
-            h.rootView = root
+        let rightRoot = LandscapeRightWing(
+            session: session,
+            app: app,
+            ui: ui,
+            showRotate: UIDevice.current.userInterfaceIdiom == .phone,
+            onMenu: { [weak self] in self?.openMenu() },
+            onRotate: { [weak self] in self?.rotate() },
+            onWheel: { [weak self] dx, dy in self?.wheel(dx, dy) },
+            onLayoutChange: { [weak self] in
+                DispatchQueue.main.async { self?.view.setNeedsLayout() }
+            }
+        )
+        if shouldExist, leftWingHost == nil {
+            let lh = UIHostingController(rootView: leftRoot)
+            lh.view.backgroundColor = .clear
+            lh.view.isExclusiveTouch = false
+            lh.sizingOptions = [.intrinsicContentSize]
+            addChild(lh)
+            view.insertSubview(lh.view, belowSubview: unlockOverlayHost.view)
+            lh.didMove(toParent: self)
+            leftWingHost = lh
+        } else if let lh = leftWingHost {
+            lh.rootView = leftRoot
         }
-        landscapeQuickHost?.view.isHidden = !showsLandscapeQuickBar
+        if shouldExist, rightWingHost == nil {
+            let rh = UIHostingController(rootView: rightRoot)
+            rh.view.backgroundColor = .clear
+            rh.view.isExclusiveTouch = false
+            rh.sizingOptions = [.intrinsicContentSize]
+            addChild(rh)
+            view.insertSubview(rh.view, belowSubview: unlockOverlayHost.view)
+            rh.didMove(toParent: self)
+            rightWingHost = rh
+        } else if let rh = rightWingHost {
+            rh.rootView = rightRoot
+        }
+        leftWingHost?.view.isHidden = !showsLandscapeWings || (session.viewOnly && !ui.wingsCollapsed)
+        rightWingHost?.view.isHidden = !showsLandscapeWings
     }
 
     // ───────────────────────────── 光标 ─────────────────────────────
@@ -1213,6 +1288,26 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         offset = .zero
         layoutVideo()
         zoomChanged()
+    }
+
+    func toggleZoom(at focus: CGPoint) {
+        if zoom > 1.15 {
+            fitScreen()
+        } else {
+            zoom(2.0 / max(zoom, 0.5), focus)
+        }
+    }
+
+    func switchDesktop(next: Bool) {
+        guard session.phase == .live, !session.viewOnly, !session.os.isPhone else { return }
+        let arrow = next ? "ArrowRight" : "ArrowLeft"
+        let chord: [String]
+        switch session.os {
+        case .mac: chord = ["ControlLeft", arrow]
+        case .windows: chord = ["ControlLeft", "MetaLeft", arrow]
+        default: chord = ["ControlLeft", "AltLeft", arrow]
+        }
+        session.input(Input.chord(chord))
     }
 
     func haptic() { UIImpactFeedbackGenerator(style: .medium).impactOccurred() }
@@ -1493,6 +1588,19 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             fit: { [weak self] in self?.dismissThen { self?.fitScreen() } },
             rotate: UIDevice.current.userInterfaceIdiom == .phone ? { [weak self] in self?.dismissThen { self?.rotate() } } : nil,
             files: { [weak self] in self?.dismissThen { self?.pickFiles() } },
+            browseFiles: !session.os.isPhone ? { [weak self] in self?.dismissThen { self?.openRemoteFileBrowser() } } : nil,
+            refreshFrame: { [weak self] in
+                self?.dismissThen {
+                    self?.session.requestKeyframeNow()
+                    self?.app.show("已刷新远端画面")
+                }
+            },
+            lockRemote: !session.os.isPhone && !session.viewOnly ? { [weak self] in
+                self?.dismissThen {
+                    self?.session.lockRemoteScreen()
+                    self?.app.show("已发送锁屏指令")
+                }
+            } : nil,
             mode: { [weak self] m in self?.setMode(m) },
             editGame: { [weak self] l in self?.dismissThen { self?.editGame(l) } },
             tips: { [weak self] in self?.dismissThen { self?.showTips() } },
@@ -1528,6 +1636,16 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             self?.dismissThen()
         }
         presentSheet(sheet, detents: [.medium(), .large()])
+    }
+
+    private func openRemoteFileBrowser() {
+        game.releaseAll()
+        releaseKeys()
+        menuButton.menuOpen = true
+        let sheet = RemoteFileBrowserSheet(app: app, session: session) { [weak self] in
+            self?.dismissThen()
+        }
+        presentSheet(sheet, detents: [.large()])
     }
 
     private func presentSheet<V: View>(_ rootView: V, detents: [UISheetPresentationController.Detent]) {
@@ -1631,6 +1749,8 @@ final class SessionUIState {
     var effectiveMode = "trackpad"
     var virtualMouseOn = false
     var edgeScrollBarOn = false
+    var wingsCollapsed = false
+    var wingsIdleTick = 0
     var zoomScale: CGFloat = 1
     var zoomPulse: Int = 0
 }

@@ -21,8 +21,35 @@ interface TransferJob {
   total: number;
   done: number;
   resumedFrom: number;
+  startedAt: number;
   state: "queued" | "running" | "done" | "error" | "cancelled";
   error?: string;
+}
+
+function fmtSpeed(bytesTransferred: number, startedAt: number): string {
+  const sec = Math.max(0.25, (Date.now() - startedAt) / 1000);
+  const bps = bytesTransferred / sec;
+  if (bps >= 1024 * 1024) return `${(bps / (1024 * 1024)).toFixed(1)} MB/s`;
+  return `${Math.round(bps / 1024)} KB/s`;
+}
+
+function buildBreadcrumbs(path: string): { label: string; path: string }[] {
+  if (!path) return [];
+  const isWin = path.includes("\\");
+  if (isWin) {
+    const parts = path.split("\\").filter(Boolean);
+    let acc = "";
+    return parts.map((part, i) => {
+      acc = i === 0 ? (part.endsWith(":") ? `${part}\\` : part) : joinPath(acc, part);
+      return { label: part, path: acc };
+    });
+  }
+  const parts = path.split("/").filter(Boolean);
+  let acc = "";
+  return [{ label: "/", path: "/" }, ...parts.map((part) => {
+    acc += `/${part}`;
+    return { label: part, path: acc };
+  })];
 }
 
 function FolderSvg() {
@@ -160,6 +187,7 @@ export function FileManagerDrawer({
         total: entry.size,
         done: 0,
         resumedFrom: 0,
+        startedAt: Date.now(),
         state: "running",
       },
       ...prev,
@@ -168,7 +196,7 @@ export function FileManagerDrawer({
       const st = await s.fsRequest({ op: "stat", path: dstPath });
       let offset = st.op === "stat" && st.partialSize > 0 && st.partialSize < entry.size ? st.partialSize : 0;
       if (offset > 0) {
-        updateJob(id, { done: offset, resumedFrom: offset });
+        updateJob(id, { done: offset, resumedFrom: offset, startedAt: Date.now() });
       }
       if (entry.size === 0) {
         const ack = await s.fsRequest({
@@ -232,6 +260,7 @@ export function FileManagerDrawer({
         total: entry.size,
         done: 0,
         resumedFrom: 0,
+        startedAt: Date.now(),
         state: "running",
       },
       ...prev,
@@ -240,7 +269,7 @@ export function FileManagerDrawer({
       const st = await phase3Api.localFs({ op: "stat", reqId: 0, path: dstPath });
       let offset = st.op === "stat" && st.partialSize > 0 && st.partialSize < entry.size ? st.partialSize : 0;
       if (offset > 0) {
-        updateJob(id, { done: offset, resumedFrom: offset });
+        updateJob(id, { done: offset, resumedFrom: offset, startedAt: Date.now() });
       }
       if (entry.size === 0) {
         const ack = await phase3Api.localFs({
@@ -421,6 +450,9 @@ export function FileManagerDrawer({
                       </span>
                       <span className="custom-fm-job-bytes">
                         {fmtBytes(j.done)} / {fmtBytes(j.total)} ({pct}%)
+                        {j.state === "running" && j.done > j.resumedFrom
+                          ? ` · ${fmtSpeed(j.done - j.resumedFrom, j.startedAt)}`
+                          : ""}
                       </span>
                       {j.resumedFrom > 0 && (
                         <span className="custom-pill-tag">已续传 {fmtBytes(j.resumedFrom)}</span>
@@ -502,17 +534,23 @@ function Pane({
   onMkdir: (name: string) => void;
 }) {
   const [filter, setFilter] = useState("");
+  const [showHidden, setShowHidden] = useState(false);
   const [creating, setCreating] = useState(false);
   const [newName, setNewName] = useState("");
 
+  const crumbs = useMemo(() => buildBreadcrumbs(path), [path]);
+
   const visibleEntries = useMemo(() => {
     const q = filter.trim().toLowerCase();
-    const list = q ? entries.filter((e) => e.name.toLowerCase().includes(q)) : entries;
+    const list = entries.filter((e) => {
+      if (!showHidden && e.name.startsWith(".")) return false;
+      return !q || e.name.toLowerCase().includes(q);
+    });
     return [...list].sort((a, b) => {
       if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
       return a.name.localeCompare(b.name, "zh-CN");
     });
-  }, [entries, filter]);
+  }, [entries, filter, showHidden]);
 
   return (
     <section className={`custom-fm-pane ${accent}`}>
@@ -540,9 +578,24 @@ function Pane({
         <button type="button" className="custom-fm-tool-btn" onClick={onUp} title="返回上级目录">
           ↑ 上级
         </button>
-        <div className="custom-fm-path ellipsis" title={path}>
-          {path || "正在加载…"}
-        </div>
+        <nav className="custom-fm-path custom-fm-crumbs" aria-label={`${title} 路径`} title={path}>
+          {crumbs.length === 0 ? (
+            <span>正在加载…</span>
+          ) : (
+            crumbs.map((c, idx) => (
+              <span key={c.path} className="custom-fm-crumb-wrap">
+                {idx > 0 && <span className="custom-fm-crumb-sep">/</span>}
+                <button
+                  type="button"
+                  className={`custom-fm-crumb ${idx === crumbs.length - 1 ? "current" : ""}`}
+                  onClick={() => onRoot(c.path)}
+                >
+                  {c.label}
+                </button>
+              </span>
+            ))
+          )}
+        </nav>
         <input
           type="search"
           className="custom-fm-filter"
@@ -551,6 +604,14 @@ function Pane({
           placeholder="筛选…"
           aria-label={`${title} 筛选`}
         />
+        <button
+          type="button"
+          className={`custom-fm-tool-btn ${showHidden ? "active" : ""}`}
+          onClick={() => setShowHidden((v) => !v)}
+          title={showHidden ? "隐藏以点开头的隐藏文件" : "显示隐藏文件"}
+        >
+          {showHidden ? "隐·开" : "隐藏"}
+        </button>
         <button
           type="button"
           className="custom-fm-tool-btn"

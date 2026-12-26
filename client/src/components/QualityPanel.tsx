@@ -25,10 +25,12 @@ interface CuratedHostRes {
   h2x: number;
 }
 
-/** 精选 4 档常用分辨率；macOS 可用独立 Retina 2× 开关切换逻辑/高分渲染，不再重复堆叠相同尺寸 */
+/** 精选 6 档常用分辨率（含 4K / 5K Retina）；macOS 可用独立 Retina 2× 开关切换逻辑/高分渲染 */
 const CURATED_RES: CuratedHostRes[] = [
   { id: "1080p", title: "1080p", logical: "1920×1080", w1x: 1920, h1x: 1080, w2x: 3840, h2x: 2160 },
   { id: "2k", title: "2K", logical: "2560×1440", w1x: 2560, h1x: 1440, w2x: 5120, h2x: 2880 },
+  { id: "4k", title: "4K UHD", logical: "3840×2160", w1x: 3840, h1x: 2160, w2x: 3840, h2x: 2160 },
+  { id: "5k", title: "5K Retina", logical: "5120×2880", w1x: 5120, h1x: 2880, w2x: 5120, h2x: 2880 },
   { id: "1610", title: "16:10", logical: "1680×1050", w1x: 1680, h1x: 1050, w2x: 3360, h2x: 2100 },
   { id: "mbp", title: "Mac 16:10", logical: "1440×900", w1x: 1440, h1x: 900, w2x: 2880, h2x: 1800 },
 ];
@@ -249,11 +251,16 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
                 }
               >
                 <span className="qp-res-main">主机原始分辨率</span>
-                <span className="qp-res-sub">不改变被控端</span>
+                <span className="qp-res-sub">
+                  {(() => {
+                    const d = s.displays.find((x) => x.index === s.currentDisplay) ?? s.displays[0];
+                    return d && d.width > 0 ? `${d.width}×${d.height}` : "不改变被控端";
+                  })()}
+                </span>
               </button>
             </div>
 
-            <div className="qp-res-grid qp-res-grid-4">
+            <div className="qp-res-grid qp-res-grid-3">
               {CURATED_RES.map((opt) => {
                 const active = matchCuratedRes(opt);
                 const use2x = isMacHost && retina2x;

@@ -60,7 +60,7 @@ import * as media from "./media";
 import { AudioOutput } from "./audio";
 import { MicCapture, type MicError } from "./mic";
 import { ConnectionAttempt } from "./connection-attempt";
-import { extensionResolution, oriented, validVirtualLayout, type ExtensionChoice, type Orientation } from "./connection-form";
+import { oriented, validVirtualLayout, type ExtensionChoice, type Orientation } from "./connection-form";
 import { RemoteInput } from "./input";
 import type { Cursor, CursorShape } from "./cursor";
 import type { ShortcutMode } from "./keyboard-lock";
@@ -435,7 +435,10 @@ export class RemoteSession implements GamepadTarget {
     target: SessionTarget,
     code: string,
     settings: QualitySettings,
-    saved?: Pick<SavedDevice, "resume" | "name" | "os" | "hostKey" | "mouse" | "swapCtrlCommand">,
+    saved?: Pick<
+      SavedDevice,
+      "resume" | "name" | "os" | "hostKey" | "mouse" | "swapCtrlCommand" | "viewStyle" | "virtualDisplay" | "virtualLayout"
+    >,
     pairing?: string | null,
     mode: DesktopMode = "desktop",
     extension?: ExtensionChoice,
@@ -677,6 +680,7 @@ export class RemoteSession implements GamepadTarget {
       this.pushSettings();
       if (sent.videoPaused && !current.videoPaused) this.view.requestKeyframe();
     }
+    this.syncVirtualDisplay();
     // 看哪几个显示器：对方按握手里的开始（空的是主显示器）。Hello 先到了的话，现在想看的可能已经不一样了
     if (view.length) this.sentView = view;
     this.updateView(true);
@@ -843,6 +847,7 @@ export class RemoteSession implements GamepadTarget {
         this.hostName = ev.hostname;
         this.hostOs = ev.os;
         this.hostPlatform = ev.platform;
+        this.syncVirtualDisplay();
         // 手机点的是触屏，没有鼠标模式（工具栏也不显示）：一律按自动
         if ((ev.platform === "android" || ev.platform === "ios") && this.input.mode !== "auto") {
           for (const input of this.inputs) input.setMode("auto", false);
@@ -955,11 +960,12 @@ export class RemoteSession implements GamepadTarget {
         break;
       case "virtualDisplay":
         if (this.viewOnly || this.application) return;
-        this.virtualDisplay = ev.status;
+        this.syncVirtualDisplay(ev.status);
         if (
           ev.status &&
           !this.appliedSavedVirtualDisplay &&
           !this.extension &&
+          !this.virtualLayoutChoice?.length &&
           this.initialVirtualDisplayPref &&
           ev.status.state !== "applying" &&
           ev.status.state !== "shared"

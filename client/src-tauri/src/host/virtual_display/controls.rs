@@ -116,7 +116,10 @@ impl Wanted {
                 actual: vec![],
             })
         };
-        self.report = None;
+        #[cfg(windows)]
+        {
+            self.report = None;
+        }
         true
     }
 
@@ -251,10 +254,13 @@ mod tests {
         w.set_extension(2, true, None, Instant::now());
         assert!(!w.extending());
         w.holders.insert(1);
-        w.active_saver = true;
-        assert!(w.layout_status(1).is_none());
-        assert!(!w.configure_layout(1, vec![]));
-        w.active_saver = false;
+        #[cfg(windows)]
+        {
+            w.active_saver = true;
+            assert!(w.layout_status(1).is_none());
+            assert!(!w.configure_layout(1, vec![]));
+            w.active_saver = false;
+        }
         assert!(w.configure_layout(1, vec![]));
         assert_eq!(w.layout_status(1).unwrap().state, State::Deferred);
         assert!(w.privacy(Instant::now()));

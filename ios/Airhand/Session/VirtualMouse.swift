@@ -208,6 +208,8 @@ final class VirtualMouseView: UIView {
 /// - 松手带自然惯性滑行，支持点顶部 ▲ / 底部 ▼ 精准步进，自动遵循「Mac 自然滚动 / Windows 传统滚轮」与灵敏度设置。
 final class EdgeScrollStripView: UIView {
     var onWheel: (Int, Int) -> Void = { _, _ in }
+    var onActiveChange: (Bool) -> Void = { _ in }
+    var embeddedStyle = false
     var naturalScroll = true
     var scrollSpeed: CGFloat = 1.0
 
@@ -260,6 +262,7 @@ final class EdgeScrollStripView: UIView {
         wheelAcc = 0
         velY = 0
         updateThumb(y)
+        onActiveChange(true)
         setNeedsDisplay()
     }
 
@@ -304,6 +307,7 @@ final class EdgeScrollStripView: UIView {
             startFling()
         }
         thumbNormalized = 0.5
+        onActiveChange(false)
         setNeedsDisplay()
     }
 
@@ -311,6 +315,7 @@ final class EdgeScrollStripView: UIView {
         activeTouch = nil
         stopFling()
         thumbNormalized = 0.5
+        onActiveChange(false)
         setNeedsDisplay()
     }
 
@@ -345,12 +350,12 @@ final class EdgeScrollStripView: UIView {
         guard let ctx = UIGraphicsGetCurrentContext(), bounds.width > 4, bounds.height > 40 else { return }
         let active = activeTouch != nil
         let r = bounds.insetBy(dx: 1, dy: 1)
-        let pill = UIBezierPath(roundedRect: r, cornerRadius: r.width / 2)
-        UIColor(red: 0.06, green: 0.075, blue: 0.125, alpha: active ? 0.95 : 0.84).setFill()
+        let pill = UIBezierPath(roundedRect: r, cornerRadius: embeddedStyle ? 11 : r.width / 2)
+        UIColor(red: 0.06, green: 0.075, blue: 0.125, alpha: embeddedStyle ? (active ? 0.55 : 0.25) : (active ? 0.95 : 0.84)).setFill()
         pill.fill()
         (active
             ? UIColor(red: 0.07, green: 0.83, blue: 0.93, alpha: 0.85)
-            : UIColor.white.withAlphaComponent(0.28)).setStroke()
+            : UIColor.white.withAlphaComponent(embeddedStyle ? 0.16 : 0.28)).setStroke()
         pill.lineWidth = active ? 1.5 : 1.0
         pill.stroke()
 

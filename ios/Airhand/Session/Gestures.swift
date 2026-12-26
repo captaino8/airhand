@@ -30,6 +30,10 @@ final class Gestures {
         func ripple(_ p: CGPoint)
         func toggleKeyboard()
         func touch(_ id: Int, _ phase: String, _ nx: CGFloat, _ ny: CGFloat)
+        /// 双指双击：在 1:1 适配与 2.0× 局部放大之间快速切换
+        func toggleZoom(at focus: CGPoint)
+        /// 三指左右滑：切换远端桌面空间
+        func switchDesktop(next: Bool)
     }
 
     enum Mode { case trackpad, touch, passthrough, multitouch }
@@ -44,6 +48,12 @@ final class Gestures {
     var naturalScroll = true
     /// 滚动灵敏度倍率（0.7 / 1.0 / 1.6）
     var scrollSpeed: CGFloat = 1.0
+    /// 触控板双击不松手拖动（像 MacBook 触控板一样零等待拖拽）
+    var doubleTapDragEnabled = false
+    /// 双指双击快速缩放 / 1:1 复原
+    var twoFingerDoubleTapZoom = false
+    /// 三指左右滑切换远端桌面空间
+    var threeFingerSwipeDesktop = false
     let slop: CGFloat
 
     private(set) var cursorX: CGFloat = 0.5
@@ -88,6 +98,12 @@ final class Gestures {
     private var flingTimer: DispatchWorkItem?
     private var touchIds: [Int: Int] = [:]
     private var touchPos: [Int: CGPoint] = [:]
+    private var lastTapT: Double = 0, lastTapX: CGFloat = 0, lastTapY: CGFloat = 0
+    private var doubleTapDragArmed = false
+    private var lastTwoTapT: Double = 0, lastTwoTapPt: CGPoint = .zero
+    private var pendingTwoTapRightClick: DispatchWorkItem?
+    private var threeStartCx: CGFloat = 0, threeStartCy: CGFloat = 0
+    private var threeSwiped = false
 
     static let longPressMs = 450.0, tapMs = 350.0, twoTapMs = 300.0, threeTapMs = 400.0, passthroughDelayMs = 60.0
     /// 双指滚动：每点多少滚轮单位（120 = 一格，约 13 点一格，和 Android 上约 40 像素一格差不多）
@@ -124,6 +140,13 @@ final class Gestures {
         lastX = p.x; lastY = p.y; lastT = t
         moved = false; touchRightClicked = false; dragging = false; looking = false
         moveOnly = virtualButtonHeld
+        doubleTapDragArmed = doubleTapDragEnabled
+            && mode == .trackpad
+            && !moveOnly
+            && !turning
+            && lastTapT > 0
+            && (t - lastTapT) <= 300
+            && hypot(p.x - lastTapX, p.y - lastTapY) <= 44
         switch mode {
         case .multitouch: break
         case .trackpad:
@@ -180,7 +203,13 @@ final class Gestures {
         maxFingers = max(maxFingers, ps.count)
         if ps.count >= 3 {
             endDrag()
+            pendingTwoTapRightClick?.cancel()
+            pendingTwoTapRightClick = nil
             kind = .many
+            threeSwiped = false
+            let c = multiCentroid(ps)
+            threeStartCx = c.x
+            threeStartCy = c.y
             return
         }
         if kind == .one {
@@ -214,6 +243,17 @@ final class Gestures {
         switch kind {
         case .one: if let p = ps.first { moveOne(p, t) }
         case .two: if ps.count >= 2 { moveTwo(ps, t) }
+        case .many:
+            if threeFingerSwipeDesktop && !threeSwiped && ps.count >= 3 && mode != .passthrough {
+                let c = multiCentroid(ps)
+                let dx = c.x - threeStartCx
+                let dy = c.y - threeStartCy
+                if abs(dx) >= 48 && abs(dx) > abs(dy) * 1.5 {
+                    threeSwiped = true
+                    out.haptic()
+                    out.switchDesktop(next: dx < 0)
+                }
+            }
         default: break
         }
     }
@@ -227,8 +267,10 @@ final class Gestures {
             longTimer?.cancel(); longTimer = nil
             switch mode {
             case .trackpad:
-                if !moveOnly && t - startT >= Self.tapMs && !turning {
+                if !moveOnly && !turning && (doubleTapDragArmed || t - startT >= Self.tapMs) {
                     // 从指针当前位置直接按下左键，不能先单击，否则会取消文件多选。
+                    if doubleTapDragArmed { out.haptic() }
+                    doubleTapDragArmed = false
                     if !relative { out.move(cursorX, cursorY) }
                     out.button("left", true)
                     dragging = true
@@ -345,15 +387,37 @@ final class Gestures {
         if kind == .two && remaining == 1 {
             let tap = !moveOnly && !virtualButtonHeld && !twoMoved && maxFingers == 2 && t - twoStartT < Self.twoTapMs
             if tap {
-                out.haptic()
-                if mode == .touch, let r = out.toRemote(CGPoint(x: twoStartCx, y: twoStartCy)) { setCursor(r.x, r.y) }
-                if mode != .passthrough { click("right") }
+                let pt = CGPoint(x: twoStartCx, y: twoStartCy)
+                if twoFingerDoubleTapZoom && mode != .passthrough {
+                    if lastTwoTapT > 0 && (t - lastTwoTapT) <= 320 && hypot(pt.x - lastTwoTapPt.x, pt.y - lastTwoTapPt.y) <= 64 {
+                        pendingTwoTapRightClick?.cancel()
+                        pendingTwoTapRightClick = nil
+                        lastTwoTapT = 0
+                        out.haptic()
+                        out.toggleZoom(at: pt)
+                    } else {
+                        lastTwoTapT = t
+                        lastTwoTapPt = pt
+                        pendingTwoTapRightClick?.cancel()
+                        pendingTwoTapRightClick = after(210) { [weak self] in
+                            guard let self, let out = self.out else { return }
+                            self.pendingTwoTapRightClick = nil
+                            out.haptic()
+                            if self.mode == .touch, let r = out.toRemote(pt) { self.setCursor(r.x, r.y) }
+                            self.click("right")
+                        }
+                    }
+                } else {
+                    out.haptic()
+                    if mode == .touch, let r = out.toRemote(pt) { setCursor(r.x, r.y) }
+                    if mode != .passthrough { click("right") }
+                }
             } else if twoKind == 1 {
                 startFling()
             }
             kind = .done
         } else if kind == .many && remaining == 2 {
-            if maxFingers == 3 && t - startT < Self.threeTapMs { out.toggleKeyboard() }
+            if !threeSwiped && maxFingers == 3 && t - startT < Self.threeTapMs { out.toggleKeyboard() }
             kind = .done
         }
     }
@@ -373,8 +437,19 @@ final class Gestures {
             case .trackpad:
                 if dragging {
                     out.button("left", false)
+                    lastTapT = 0
                 } else if !moved && !moveOnly {
-                    if t - startT < Self.tapMs { click("left") } else if !turning { click("right") }
+                    if t - startT < Self.tapMs {
+                        click("left")
+                        lastTapT = t
+                        lastTapX = startX
+                        lastTapY = startY
+                    } else if !turning {
+                        click("right")
+                        lastTapT = 0
+                    }
+                } else {
+                    lastTapT = 0
                 }
             case .touch:
                 if dragging {
@@ -406,6 +481,10 @@ final class Gestures {
 
     func cancel() {
         looking = false
+        doubleTapDragArmed = false
+        threeSwiped = false
+        pendingTwoTapRightClick?.cancel()
+        pendingTwoTapRightClick = nil
         for (id, pos) in touchPos { touchUp(P(id: id, x: pos.x, y: pos.y), "cancel") }
         longTimer?.cancel()
         downTimer?.cancel()
@@ -464,4 +543,16 @@ final class Gestures {
         let a = ps[0], b = ps[1]
         return ((a.x + b.x) / 2, (a.y + b.y) / 2, hypot(a.x - b.x, a.y - b.y))
     }
+
+    private func multiCentroid(_ ps: [P]) -> CGPoint {
+        guard !ps.isEmpty else { return .zero }
+        var sx: CGFloat = 0, sy: CGFloat = 0
+        for p in ps { sx += p.x; sy += p.y }
+        return CGPoint(x: sx / CGFloat(ps.count), y: sy / CGFloat(ps.count))
+    }
+}
+
+extension Gestures.Out {
+    func toggleZoom(at focus: CGPoint) {}
+    func switchDesktop(next: Bool) {}
 }

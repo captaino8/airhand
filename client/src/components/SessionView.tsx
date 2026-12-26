@@ -50,7 +50,12 @@ import { Popover } from "./Popover";
 import { RouteIndicator } from "./Route";
 import { SessionOverlay } from "./SessionOverlay";
 import { SessionUnlockBar } from "../custom/SessionUnlockBar";
-import { SessionToolsBar } from "../custom/SessionToolsBar";
+import {
+  SessionToolsBar,
+  SESSION_TOOLS_STATE_EVENT,
+  dispatchSessionToolsAction,
+} from "../custom/SessionToolsBar";
+import { isDesktopCustomAvailable } from "../custom/phase2-api";
 import { ShortcutPicker, SystemShortcuts } from "./SystemShortcuts";
 import { canSwapCtrlCommand } from "../custom/key-map";
 import { OS } from "../lib/platform";
@@ -139,6 +144,7 @@ type Menu =
   | "mic"
   | "privacy"
   | "gamepad"
+  | "tools"
   | "sessions";
 
 /** 鼠标模式的图标（工具栏的鼠标按钮显示现在的） */
@@ -154,6 +160,21 @@ export function SessionView({ s }: { s: RemoteSession }) {
   const multi = useStore((st) => st.sessions.length > 1);
   const title = useSessionTitle(s);
   const [menu, setMenu] = useState<Menu>(null);
+  const [toolsState, setToolsState] = useState({ fmOpen: false, hudOpen: false, recording: false, clipPaused: false });
+  useEffect(() => {
+    const onState = (ev: Event) => {
+      const d = (ev as CustomEvent<{ sessionId?: string; fmOpen?: boolean; hudOpen?: boolean; recording?: boolean; clipPaused?: boolean }>).detail;
+      if (!d || d.sessionId !== s.id) return;
+      setToolsState({
+        fmOpen: Boolean(d.fmOpen),
+        hudOpen: Boolean(d.hudOpen),
+        recording: Boolean(d.recording),
+        clipPaused: Boolean(d.clipPaused),
+      });
+    };
+    window.addEventListener(SESSION_TOOLS_STATE_EVENT, onState);
+    return () => window.removeEventListener(SESSION_TOOLS_STATE_EVENT, onState);
+  }, [s.id]);
   useEffect(() => {
     if (!s.virtualDisplay && !s.virtualLayout && menu === "virtualDisplay") setMenu(null);
   }, [s.virtualDisplay, s.virtualLayout, menu]);
@@ -276,9 +297,18 @@ export function SessionView({ s }: { s: RemoteSession }) {
           <div className="addr-stats">
             {live && s.application && !s.appWindow ? null : live ? (
               <>
-                <span title={s.metalFps == null ? undefined : `Metal: ${Math.round(s.metalFps)} fps`}>{Math.round(st.fps)} fps</span>
+                <button
+                  type="button"
+                  className={`tb-telemetry-pill ${st.direct ? "direct" : "relay"} ${toolsState.hudOpen ? "on" : ""}`}
+                  title="点击开关实时性能 HUD"
+                  onClick={() => dispatchSessionToolsAction(s.id, "toggleHud")}
+                >
+                  <span className={`tb-telemetry-dot ${st.direct ? "direct" : "relay"}`} />
+                  <span>{st.direct ? "P2P" : "Relay"}</span>
+                  <span className={`rtt ${rttClass}`}>{rtt != null ? `${rtt}ms` : "—"}</span>
+                  <span>· {Math.round(st.fps)}fps</span>
+                </button>
                 <span>{fmtKbps(st.kbps)}</span>
-                <span className={`rtt ${rttClass}`}>{rtt != null ? `${rtt} ms` : "— ms"}</span>
                 {s.syncActive && s.syncStats.videoDelayMs >= 5 && (
                   <span className="muted" title={t("session.syncTitle")}>
                     {t("session.sync", { ms: Math.round(s.syncStats.videoDelayMs) })}
@@ -790,6 +820,127 @@ export function SessionView({ s }: { s: RemoteSession }) {
             </button>
             {menu === "scale" && <ScaleMenu s={s} onClose={closeMenu} />}
           </div>}
+          {live && isDesktopCustomAvailable() && !s.viewOnly && (
+            <button
+              type="button"
+              className={`tb-btn ${toolsState.fmOpen ? "on" : ""}`}
+              title="双栏文件管理与断点续传"
+              onClick={() => {
+                setMenu(null);
+                dispatchSessionToolsAction(s.id, "toggleFiles");
+              }}
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
+              </svg>
+              <span className="tb-label">文件</span>
+            </button>
+          )}
+          {live && (
+            <div className="menu-anchor">
+              <button
+                type="button"
+                className={`tb-btn ${menu === "tools" || toolsState.recording ? "on" : ""}`}
+                aria-expanded={menu === "tools"}
+                title="截屏、录屏、刷新画面、锁屏与性能监控"
+                onClick={() => toggleMenu("tools")}
+              >
+                <span className="tb-label">{toolsState.recording ? "● 录屏中" : "工具"}</span>
+                {!toolsState.recording && <IconChevron size={13} />}
+              </button>
+              {menu === "tools" && (
+                <Dropdown onClose={closeMenu}>
+                  {isDesktopCustomAvailable() && !s.viewOnly && (
+                    <button
+                      type="button"
+                      className="dd-item"
+                      onClick={() => {
+                        dispatchSessionToolsAction(s.id, "openUnlock");
+                        closeMenu();
+                      }}
+                    >
+                      <span>锁屏解锁与密码</span>
+                      <span className="muted small">{s.lockState?.locked ? "已锁屏" : "管理"}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="dd-item"
+                    onClick={() => {
+                      dispatchSessionToolsAction(s.id, "refreshFrame");
+                      closeMenu();
+                    }}
+                  >
+                    <span>刷新远端画面</span>
+                    <span className="muted small">重拉关键帧</span>
+                  </button>
+                  {!s.viewOnly && (
+                    <button
+                      type="button"
+                      className="dd-item"
+                      onClick={() => {
+                        dispatchSessionToolsAction(s.id, "lockRemote");
+                        closeMenu();
+                      }}
+                    >
+                      <span>锁定远端屏幕</span>
+                      <span className="muted small">{s.hostPlatform === "mac" ? "⌃⌘Q" : "Win+L"}</span>
+                    </button>
+                  )}
+                  <div className="dd-sep" />
+                  <button
+                    type="button"
+                    className="dd-item"
+                    onClick={() => {
+                      dispatchSessionToolsAction(s.id, "toggleHud");
+                      closeMenu();
+                    }}
+                  >
+                    <span>实时性能 HUD</span>
+                    <span className="muted small">{toolsState.hudOpen ? "开启" : "关闭"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="dd-item"
+                    onClick={() => {
+                      dispatchSessionToolsAction(s.id, "screenshot");
+                      closeMenu();
+                    }}
+                  >
+                    <span>高清截屏</span>
+                    <span className="muted small">PNG</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="dd-item"
+                    onClick={() => {
+                      dispatchSessionToolsAction(s.id, "toggleRecord");
+                      closeMenu();
+                    }}
+                  >
+                    <span>{toolsState.recording ? "● 停止录屏" : "开始录屏"}</span>
+                    <span className="muted small">WebM</span>
+                  </button>
+                  {isDesktopCustomAvailable() && (
+                    <>
+                      <div className="dd-sep" />
+                      <button
+                        type="button"
+                        className="dd-item"
+                        onClick={() => {
+                          dispatchSessionToolsAction(s.id, "toggleClipboardPause");
+                          closeMenu();
+                        }}
+                      >
+                        <span>剪贴板同步</span>
+                        <span className="muted small">{toolsState.clipPaused ? "已暂停" : "开启"}</span>
+                      </button>
+                    </>
+                  )}
+                </Dropdown>
+              )}
+            </div>
+          )}
         </div>
         <ToolbarControls fullscreen={immersive} target={s} onToggle={fullscreen}>
           <span className="tb-sep" />

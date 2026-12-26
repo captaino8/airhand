@@ -13,7 +13,7 @@ import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
 import { DEFAULT_PRESET, presetSettings, type PresetId } from "./presets";
 import type { DesktopMode, RemoteSession } from "./session";
 import type { TerminalSession } from "./terminal";
-import { TOOLBAR_EDGES, type ToolbarPreferences } from "./toolbar";
+import { TOOLBAR_EDGES, type ToolbarEdge, type ToolbarPreferences } from "./toolbar";
 
 export interface SavedVirtualDisplayPref {
   width: number;
@@ -661,9 +661,9 @@ export const store = {
       saveLocal(SCROLL_STYLE_KEY, data.scrollStyle);
       patch.scrollStyle = data.scrollStyle;
     }
-    if (data.toolbarEdge && data.toolbarEdge !== state.toolbarEdge) {
+    if (data.toolbarEdge && data.toolbarEdge !== state.toolbar.edge) {
       saveLocal(TOOLBAR_EDGE_KEY, data.toolbarEdge);
-      patch.toolbarEdge = data.toolbarEdge;
+      patch.toolbar = { ...state.toolbar, edge: data.toolbarEdge };
     }
     if (data.route && data.route !== state.route) {
       saveLocal(ROUTE_KEY, data.route);
