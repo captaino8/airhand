@@ -166,6 +166,9 @@ final class RemoteSession {
     @ObservationIgnored private var handlerIds: [UUID] = []
     @ObservationIgnored private var grantName = ""
     @ObservationIgnored private var grantOs = ""
+    @ObservationIgnored private let fsLock = NSLock()
+    @ObservationIgnored private var nextFsReqId: UInt32 = 1
+    @ObservationIgnored private var fsWaiters: [UInt32: (Result<JSON, Error>) -> Void] = [:]
     @ObservationIgnored var onClipboardFiles: ((Int64, [JSON]) -> Void)?
 
     init(app: AppModel, code: String, resume: String?, hostKey: String?, pairing: String?, viewOnly: Bool,
@@ -297,6 +300,7 @@ final class RemoteSession {
                     self.extensionShared = false
                     self.privacyDetail = nil
                 }
+                failAllFsWaiters("连接已断开")
                 decoder.resetStream()
                 stopAudio()
                 if closed { break }
@@ -585,6 +589,10 @@ final class RemoteSession {
             main {
                 self.lockState = LockState(locked: locked, canUnlock: canUnlock, result: result)
             }
+        case "fileManager":
+            if let resp = e.obj("response"), let reqId = resp.int("reqId") {
+                resolveFsWaiter(UInt32(reqId), response: resp)
+            }
         case "extension":
             let state = ExtensionState.fromWire(e.str("state"))
             let wide = e["landscape"] as? Bool
@@ -800,6 +808,77 @@ final class RemoteSession {
     func selectDisplay(_ index: Int) {
         guard extensionSize == nil else { return }
         command { Commands.display($0, index) }
+    }
+
+    /// 主动向被控端请求一个关键帧，花屏或偶发卡顿时快速自愈
+    func requestKeyframeNow() {
+        guard phase == .live, sid >= 0, !closed else { return }
+        command { Commands.keyframe($0) }
+    }
+
+    /// 一键锁定远端电脑屏幕（Mac: Ctrl+⌘+Q，Windows/Linux: Win+L）
+    func lockRemoteScreen() {
+        guard phase == .live, !viewOnly else { return }
+        let keys: [String] = os == .mac ? ["ControlLeft", "MetaLeft", "KeyQ"] : ["MetaLeft", "KeyL"]
+        var events: [JSON] = []
+        for k in keys { events.append(Input.key(k, true)) }
+        for k in keys.reversed() { events.append(Input.key(k, false)) }
+        sender.send(events)
+    }
+
+    /// 通过 Noise 加密隧道向远端发送文件管理器请求并等待配对响应
+    func fsRequest(_ payload: JSON, timeout: TimeInterval = 20) async throws -> JSON {
+        guard phase == .live, sid >= 0, !closed else {
+            throw NSError(domain: "AirhandFS", code: -1, userInfo: [NSLocalizedDescriptionKey: "远端会话未就绪"])
+        }
+        let reqId: UInt32 = {
+            fsLock.lock()
+            defer { fsLock.unlock() }
+            let id = nextFsReqId
+            nextFsReqId = nextFsReqId &+ 1
+            if nextFsReqId == 0 { nextFsReqId = 1 }
+            return id
+        }()
+        var req = payload
+        req["reqId"] = Int(reqId)
+        return try await withCheckedThrowingContinuation { cont in
+            let done = NSLock()
+            var finished = false
+            let finish: (Result<JSON, Error>) -> Void = { result in
+                done.lock()
+                if finished { done.unlock(); return }
+                finished = true
+                done.unlock()
+                cont.resume(with: result)
+            }
+            fsLock.lock()
+            fsWaiters[reqId] = finish
+            fsLock.unlock()
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout) { [weak self] in
+                guard let self else { return }
+                self.fsLock.lock()
+                let cb = self.fsWaiters.removeValue(forKey: reqId)
+                self.fsLock.unlock()
+                cb?(.failure(NSError(domain: "AirhandFS", code: -2, userInfo: [NSLocalizedDescriptionKey: "远端响应超时"])))
+            }
+            command { Commands.fileManager($0, req) }
+        }
+    }
+
+    private func resolveFsWaiter(_ reqId: UInt32, response: JSON) {
+        fsLock.lock()
+        let cb = fsWaiters.removeValue(forKey: reqId)
+        fsLock.unlock()
+        cb?(.success(response))
+    }
+
+    private func failAllFsWaiters(_ message: String) {
+        fsLock.lock()
+        let pending = fsWaiters
+        fsWaiters.removeAll()
+        fsLock.unlock()
+        let err = NSError(domain: "AirhandFS", code: -3, userInfo: [NSLocalizedDescriptionKey: message])
+        for (_, cb) in pending { cb(.failure(err)) }
     }
 
     func setViewOnly(_ on: Bool) {
@@ -1046,6 +1125,7 @@ final class RemoteSession {
     func close() {
         if closed { return }
         closed = true
+        failAllFsWaiters("会话已关闭")
         signal()
         handlerIds.forEach { client.removeHandler($0) }
         let h = handle

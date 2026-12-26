@@ -159,6 +159,7 @@ export function UuHomeShell({
   const decoders = useStore((s) => s.decoders);
   const codec = bestCodec(decoders);
   const localDevicesCount = useStore((s) => s.devices.length);
+  const openSessions = useStore((s) => s.sessions);
   const appInfo = useStore((s) => s.app);
   const updateState = useStore((s) => s.update);
   const lastHandledErrorRef = useRef<typeof draftError>(null);
@@ -359,7 +360,7 @@ export function UuHomeShell({
     hostKey?: string,
     relayServer?: string,
     filesOnly = false,
-    meta?: { name?: string; sameAccount?: boolean; pairing?: string | null },
+    meta?: { name?: string; sameAccount?: boolean; pairing?: string | null; viewOnly?: boolean },
   ) => {
     if (!code || code.length !== 6) {
       setMsg({ tone: "bad", text: "该设备暂无有效 6 位控制码（可能离线）" });
@@ -404,7 +405,12 @@ export function UuHomeShell({
         { server, hostKey, pairing: meta?.pairing, mode: "desktop" },
       );
     } else {
-      void openSession(code, q, { server, hostKey, pairing: meta?.pairing, mode: "desktop" });
+      void openSession(code, q, {
+        server,
+        hostKey,
+        pairing: meta?.pairing,
+        mode: meta?.viewOnly ? "viewOnly" : "desktop",
+      });
     }
   };
 
@@ -1125,8 +1131,14 @@ export function UuHomeShell({
                         const savedVault = vaultMap.get(d.hostKey);
                         const self = isSelfDevice(d);
                         const connectingThis = draftBusy && draftCode === d.controlCode;
+                        const liveSession = openSessions.find(
+                          (sess) =>
+                            sess.kind === "desktop" &&
+                            (sess.code === d.controlCode ||
+                              (!!d.hostKey && !!sess.hostKey && sess.hostKey.toLowerCase() === d.hostKey.toLowerCase())),
+                        );
                         return (
-                          <li key={d.id} className={`uu-device-card ${d.online ? "" : "offline"}`}>
+                          <li key={d.id} className={`uu-device-card ${d.online ? "" : "offline"} ${liveSession ? "connected" : ""}`}>
                             <div className="uu-device-top">
                               <div className="uu-os-icon">
                                 <OsGlyph platform={d.platform} os={d.os} />
@@ -1138,9 +1150,25 @@ export function UuHomeShell({
                                     {d.alias || d.name}
                                   </span>
                                   {self && <span className="custom-pill-tag self">本机</span>}
+                                  {liveSession && <span className="custom-pill-tag good">已连接</span>}
                                 </div>
                                 <span className="uu-device-sub">
-                                  {d.online ? fmtCode(d.controlCode) : "已离线"} · {d.os || d.platform}
+                                  {d.online ? (
+                                    <button
+                                      type="button"
+                                      className="uu-code-copy"
+                                      title="点击复制 6 位控制码"
+                                      onClick={() => {
+                                        void navigator.clipboard?.writeText(d.controlCode);
+                                        setMsg({ tone: "good", text: `已复制控制码 ${fmtCode(d.controlCode)}` });
+                                      }}
+                                    >
+                                      {fmtCode(d.controlCode)}
+                                    </button>
+                                  ) : (
+                                    "已离线"
+                                  )}{" "}
+                                  · {d.os || d.platform}
                                 </span>
                                 {(d.locked || savedVault) && (
                                   <div className="uu-badges">
@@ -1169,7 +1197,15 @@ export function UuHomeShell({
                               </button>
                             </div>
                             <div className="uu-device-foot">
-                              {d.online ? (
+                              {liveSession ? (
+                                <button
+                                  type="button"
+                                  className="uu-connect-btn live"
+                                  onClick={() => store.setView(liveSession.id)}
+                                >
+                                  切到会话
+                                </button>
+                              ) : d.online ? (
                                 <button
                                   type="button"
                                   className={self ? "uu-mini-btn" : "uu-connect-btn"}
@@ -1198,6 +1234,21 @@ export function UuHomeShell({
                               <div className="uu-icon-actions">
                                 {d.online && !self && (
                                   <>
+                                    <button
+                                      type="button"
+                                      className="uu-mini-btn"
+                                      disabled={draftBusy}
+                                      title="仅观看模式（防误触键鼠）"
+                                      onClick={() =>
+                                        connectDevice(d.controlCode, d.hostKey, d.relayServer, false, {
+                                          name: d.alias || d.name,
+                                          sameAccount: true,
+                                          viewOnly: true,
+                                        })
+                                      }
+                                    >
+                                      仅观看
+                                    </button>
                                     <button
                                       type="button"
                                       className="uu-mini-btn"

@@ -19,6 +19,11 @@ pub(super) async fn add(out: &mut Vec<SocketAddr>, local: SocketAddr, round: u32
     }
 }
 
+/// 公网单播 IPv6（`2000::/3`）：4G/5G 蜂窝与家庭宽带大多具备公网 IPv6，可绕开运营商 IPv4 对称 CGNAT 直接打洞。
+fn is_global_ipv6(ip: std::net::IpAddr) -> bool {
+    matches!(ip, std::net::IpAddr::V6(v6) if (v6.segments()[0] & 0xe000) == 0x2000)
+}
+
 fn append(out: &mut Vec<SocketAddr>, local: SocketAddr, round: u32, interfaces: &[Interface]) {
     let mut by_interface: BTreeMap<_, BTreeSet<SocketAddr>> = BTreeMap::new();
     for iface in interfaces.iter().filter(|i| i.is_oper_up()) {
@@ -26,30 +31,39 @@ fn append(out: &mut Vec<SocketAddr>, local: SocketAddr, round: u32, interfaces: 
         if ip.is_loopback() || !super::usable_ip(ip) || (ip.is_ipv6() && local.is_ipv4()) {
             continue;
         }
+        // 分层优先级：0 = 公网单播 IPv6（含蜂窝 pdp_ip0），1 = IPv4，2 = 局域/ULA IPv6。
+        // 按 (tier, is_p2p, iface_name) 分组，确保双栈网卡的公网 IPv6 与 IPv4 在第一轮都能拿到 ordinal=0。
+        let tier: u8 = if is_global_ipv6(ip) {
+            0
+        } else if ip.is_ipv4() {
+            1
+        } else {
+            2
+        };
         by_interface
-            .entry((iface.is_p2p(), &iface.name))
+            .entry((tier, iface.is_p2p(), &iface.name))
             .or_default()
             .insert(SocketAddr::new(ip, local.port()));
     }
 
-    // 每块网卡先取一个地址，再取第二个。同一层里普通接口优先于点对点隧道，IPv4 优先于 IPv6。
-    // 固定顺序也使下一轮可以从上次没发到的地方继续，与系统枚举地址的先后无关。
+    // 每层先取每块网卡的第一个地址，再取第二个。同一层里公网 IPv6 优先（普通网卡优先于蜂窝 p2p），
+    // 其次普通 IPv4，最后隧道 IPv4 和 ULA IPv6，保证首轮直连探测不被虚拟网卡/VPN 挤掉公网 IPv6。
     let mut extra = Vec::new();
-    for ((point_to_point, _), addrs) in by_interface {
+    for ((tier, point_to_point, _), addrs) in by_interface {
         for (ordinal, addr) in addrs.into_iter().enumerate() {
-            extra.push((ordinal, point_to_point, addr));
+            extra.push((ordinal, tier, point_to_point, addr));
         }
     }
     extra.sort_unstable();
     let mut seen: BTreeSet<_> = out.iter().copied().collect();
-    extra.retain(|(_, _, addr)| seen.insert(*addr));
+    extra.retain(|(_, _, _, addr)| seen.insert(*addr));
 
     let room = MAX_DIRECT_ADDRS - out.len();
     if extra.len() > room {
         let skip = u64::from(round.saturating_sub(1)) * room as u64 % extra.len() as u64;
         extra.rotate_left(skip as usize);
     }
-    out.extend(extra.into_iter().take(room).map(|(_, _, addr)| addr));
+    out.extend(extra.into_iter().take(room).map(|(_, _, _, addr)| addr));
 }
 
 #[cfg(test)]
@@ -156,5 +170,24 @@ mod tests {
             interfaces.reverse();
         }
         assert_eq!(offered.len(), interfaces.len() + 2);
+    }
+
+    #[test]
+    fn global_ipv6_including_cellular_p2p_is_prioritized_in_round_one() {
+        let mut interfaces: Vec<_> = (1..=10)
+            .map(|n| iface(&format!("veth{n}"), &format!("172.18.0.{n}")))
+            .collect();
+        interfaces.push(iface("en0", "192.168.1.20"));
+        interfaces.push(iface("en0", "240e:390:1234:5678::10"));
+        let mut cell = iface("pdp_ip0", "2409:8900:abcd::42");
+        cell.is_p2p = true;
+        interfaces.push(cell);
+
+        let observed = "203.0.113.7:45000".parse().unwrap();
+        let mut out = vec![observed];
+        append(&mut out, "[::]:5000".parse().unwrap(), 1, &interfaces);
+        assert_eq!(out.len(), MAX_DIRECT_ADDRS);
+        assert!(out.contains(&"[240e:390:1234:5678::10]:5000".parse().unwrap()));
+        assert!(out.contains(&"[2409:8900:abcd::42]:5000".parse().unwrap()));
     }
 }

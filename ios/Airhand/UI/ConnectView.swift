@@ -48,6 +48,7 @@ struct ConnectView: View {
 
     @Bindable var app: AppModel
     @State private var section: HomeSection = .devices
+    @State private var cloudOnlineOnly = false
     @State private var showingProfile = false
     @State private var digits = ""
     @FocusState private var focused: Bool
@@ -275,11 +276,16 @@ struct ConnectView: View {
         }
     }
 
+    private var visibleCloudDevices: [CloudAccountDevice] {
+        cloudOnlineOnly ? app.account.devices.filter(\.online) : app.account.devices
+    }
+
     private var cloudDevicesSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let onlineCount = app.account.devices.filter(\.online).count
+        return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 HStack(spacing: 8) {
-                    SectionTitle(text: "账号下设备（\(app.account.devices.count)）")
+                    SectionTitle(text: "账号下设备（\(onlineCount)/\(app.account.devices.count)）")
                     Text("同账号免密")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(Theme.c3)
@@ -288,6 +294,20 @@ struct ConnectView: View {
                         .background(Theme.c3.opacity(0.14), in: Capsule())
                 }
                 Spacer()
+                if !app.account.devices.isEmpty {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.16)) { cloudOnlineOnly.toggle() }
+                    } label: {
+                        Text(cloudOnlineOnly ? "仅在线" : "全部")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(cloudOnlineOnly ? .white : Theme.sub)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 5)
+                            .background(cloudOnlineOnly ? AnyShapeStyle(Theme.gradient) : AnyShapeStyle(Theme.card), in: Capsule())
+                            .overlay(Capsule().stroke(cloudOnlineOnly ? Color.clear : Theme.stroke))
+                    }
+                    .buttonStyle(.plain)
+                }
                 Button {
                     Task { await app.account.refreshDevices() }
                 } label: {
@@ -325,9 +345,21 @@ struct ConnectView: View {
                             .foregroundStyle(Theme.sub)
                     }
                 }
+            } else if visibleCloudDevices.isEmpty {
+                Card(padding: 18) {
+                    HStack {
+                        Label("当前没有在线设备", systemImage: "moon.zzz")
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.sub)
+                        Spacer()
+                        Button("查看全部") { cloudOnlineOnly = false }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Theme.c3)
+                    }
+                }
             } else {
                 VStack(spacing: 12) {
-                    ForEach(app.account.devices) { device in
+                    ForEach(visibleCloudDevices) { device in
                         CloudDeviceCardRow(
                             app: app,
                             device: device,
@@ -755,6 +787,20 @@ private struct CloudDeviceCardRow: View {
                             }
                             .buttonStyle(.plain)
                         }
+
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            onConnect(true)
+                        } label: {
+                            Image(systemName: "eye")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Theme.sub)
+                                .frame(width: 34, height: 34)
+                                .background(Theme.cardHi, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.stroke))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("仅观看")
 
                         Text("连接")
                             .font(.subheadline.weight(.semibold))

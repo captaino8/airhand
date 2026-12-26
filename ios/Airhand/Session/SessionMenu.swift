@@ -10,6 +10,9 @@ struct SessionMenuActions {
     var fit: () -> Void
     var rotate: (() -> Void)?
     var files: () -> Void
+    var browseFiles: (() -> Void)? = nil
+    var refreshFrame: (() -> Void)? = nil
+    var lockRemote: (() -> Void)? = nil
     var mode: (String) -> Void
     var editGame: (GameLayout) -> Void
     var tips: () -> Void
@@ -247,8 +250,17 @@ struct SessionMenu: View {
             }
             tile("arrow.down.right.and.arrow.up.left", L.t("menu_fit")) { actions.fit() }
             if let r = actions.rotate { tile("rotate.right", L.t("menu_rotate"), action: r) }
+            if let browse = actions.browseFiles {
+                tile("folder.fill", "远程文件") { browse() }
+            }
             if !session.viewOnly {
                 tile("doc.badge.arrow.up", L.t("menu_files")) { actions.files() }
+            }
+            if let refresh = actions.refreshFrame {
+                tile("arrow.clockwise.circle", "刷新画面") { refresh() }
+            }
+            if let lock = actions.lockRemote {
+                tile("lock.shield", "锁定电脑") { lock() }
             }
             if !session.viewOnly { tile("hand.raised", L.t("menu_help")) { actions.tips() } }
             tile("rectangle.portrait.and.arrow.forward", L.t("menu_minimize")) { actions.minimize() }

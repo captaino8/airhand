@@ -52,6 +52,11 @@ final class TerminalController: UIViewController {
         keyField.onEnter = { [weak self] in self?.keys.key("Enter") }
         keyField.onComposing = { [weak self] s in self?.setComposing(s) }
         keyField.onPresses = { [weak self] p, down in self?.hardwareKeys(p, down, typing: true) ?? false }
+        // 中文拼音输入法下点亮 Ctrl / Alt 时，直接拦截单字母发送组合键，不被拼音候选词吃掉
+        keyField.shouldInterceptComposing = { [weak self] in
+            guard let self else { return false }
+            return self.keys.ctrl != .off || self.keys.alt != .off
+        }
         view.addSubview(keyField)
 
         overlayHost = UIHostingController(rootView: TerminalOverlay(session: session, close: { [weak self] in
@@ -115,11 +120,13 @@ final class TerminalController: UIViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        UIApplication.shared.isIdleTimerDisabled = session.phase == .live
         if !keyField.isFirstResponder { becomeFirstResponder() }
     }
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        UIApplication.shared.isIdleTimerDisabled = false
         keyField.resignFirstResponder()
     }
 

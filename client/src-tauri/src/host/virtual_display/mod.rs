@@ -398,7 +398,7 @@ impl Wanted {
         {
             return;
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if self.controls.layout.is_some() {
             self.extensions.insert(id, Extension::Failed);
             return;

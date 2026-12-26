@@ -1270,13 +1270,132 @@
 .custom-fm-path {
   flex: 1;
   min-width: 0;
-  padding: 5px 8px;
+  padding: 4px 8px;
   border-radius: 7px;
   background: var(--bg);
   border: 1px solid var(--border);
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 0.76rem;
   color: var(--text-2);
+}
+
+.custom-fm-crumbs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  overflow-x: auto;
+  white-space: nowrap;
+  scrollbar-width: none;
+}
+
+.custom-fm-crumbs::-webkit-scrollbar {
+  display: none;
+}
+
+.custom-fm-crumb-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.custom-fm-crumb-sep {
+  opacity: 0.45;
+}
+
+.custom-fm-crumb {
+  padding: 1px 4px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-2);
+  font: inherit;
+  cursor: pointer;
+}
+
+.custom-fm-crumb:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+
+.custom-fm-crumb.current {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.custom-fm-tool-btn.active {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--primary) 42%, var(--border));
+  color: var(--primary);
+}
+
+.tb-telemetry-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.tb-telemetry-pill:hover,
+.tb-telemetry-pill.on {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+  color: var(--text);
+}
+
+.tb-telemetry-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.tb-telemetry-dot.direct {
+  background: var(--good);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--good) 75%, transparent);
+}
+
+.tb-telemetry-dot.relay {
+  background: var(--warn);
+}
+
+.uu-device-card.connected {
+  border-color: color-mix(in srgb, var(--good) 55%, var(--border));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--good) 28%, transparent);
+}
+
+.uu-connect-btn.live {
+  background: linear-gradient(135deg, #10b981, #059669);
+}
+
+.uu-code-copy {
+  padding: 0 3px;
+  margin: 0 -3px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+}
+
+.uu-code-copy:hover {
+  background: var(--hover);
+  color: var(--primary);
+}
+
+.qp-res-grid-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
 .custom-fm-filter {

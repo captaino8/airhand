@@ -34,9 +34,24 @@ function loadHudPref(): boolean {
   }
 }
 
+export const SESSION_TOOLS_EVENT = "airhand:session-tools-action";
+export const SESSION_TOOLS_STATE_EVENT = "airhand:session-tools-state";
+export type SessionToolsAction =
+  | "toggleFiles"
+  | "toggleHud"
+  | "screenshot"
+  | "toggleRecord"
+  | "toggleClipboardPause"
+  | "refreshFrame"
+  | "lockRemote"
+  | "openUnlock";
+
+export function dispatchSessionToolsAction(sessionId: string, action: SessionToolsAction) {
+  window.dispatchEvent(new CustomEvent(SESSION_TOOLS_EVENT, { detail: { sessionId, action } }));
+}
+
 export function SessionToolsBar({ s }: { s: RemoteSession }) {
   const [fmOpen, setFmOpen] = useState(false);
-  const [dockOpen, setDockOpen] = useState(false);
   const [hudOpen, setHudOpen] = useState<boolean>(loadHudPref);
   const [clipPaused, setClipPaused] = useState(false);
   const [clipToast, setClipToast] = useState<string | null>(null);
@@ -207,6 +222,62 @@ export function SessionToolsBar({ s }: { s: RemoteSession }) {
     });
   };
 
+  // Broadcast live tool states (files/hud/recording/clipPaused) to the top pinnable session toolbar.
+  useEffect(() => {
+    window.dispatchEvent(
+      new CustomEvent(SESSION_TOOLS_STATE_EVENT, {
+        detail: { sessionId: s.id, fmOpen, hudOpen, recording, clipPaused },
+      }),
+    );
+  }, [s.id, fmOpen, hudOpen, recording, clipPaused]);
+
+  // Listen for toolbar-triggered actions (replaces the old bottom-right floating button).
+  useEffect(() => {
+    const onAction = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ sessionId?: string; action?: SessionToolsAction }>).detail;
+      if (!detail || detail.sessionId !== s.id || !detail.action) return;
+      switch (detail.action) {
+        case "toggleFiles":
+          setFmOpen((v) => !v);
+          break;
+        case "toggleHud":
+          toggleHud();
+          break;
+        case "screenshot":
+          handleScreenshot();
+          break;
+        case "toggleRecord":
+          handleToggleRecord();
+          break;
+        case "toggleClipboardPause":
+          void toggleClipboardPause();
+          break;
+        case "refreshFrame":
+          s.requestKeyframeNow();
+          setClipToast("已请求刷新远端关键帧");
+          break;
+        case "lockRemote": {
+          const isMac = `${s.hostPlatform ?? ""} ${s.hostOs ?? ""}`.toLowerCase().includes("mac");
+          s.sendCombo(isMac ? ["ControlLeft", "MetaLeft", "KeyQ"] : ["MetaLeft", "KeyL"]);
+          setClipToast("已向远端发送锁屏指令");
+          break;
+        }
+        case "openUnlock":
+          window.dispatchEvent(new CustomEvent(UNLOCK_MANAGE_EVENT, { detail: { sid: s.id } }));
+          break;
+      }
+    };
+    window.addEventListener(SESSION_TOOLS_EVENT, onAction);
+    return () => window.removeEventListener(SESSION_TOOLS_EVENT, onAction);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [s, clipPaused, recording]);
+
+  useEffect(() => {
+    if (!clipToast) return;
+    const id = window.setTimeout(() => setClipToast(null), 2800);
+    return () => window.clearTimeout(id);
+  }, [clipToast]);
+
   return (
     <>
       {hudOpen && s.state === "live" && (
@@ -294,99 +365,12 @@ export function SessionToolsBar({ s }: { s: RemoteSession }) {
         <div
           role="status"
           className="custom-tools-toast"
-          style={{ position: "absolute", right: 16, bottom: 58, zIndex: 26, cursor: "pointer" }}
+          style={{ position: "absolute", right: 16, bottom: 20, zIndex: 26, cursor: "pointer" }}
           onClick={() => setClipToast(null)}
         >
           {clipToast}
         </div>
       )}
-
-      <div className="custom-tools-anchor">
-        {dockOpen && (
-          <div className="custom-tools-popover" role="menu" aria-label="扩展工具">
-            {isDesktopCustomAvailable() && !s.viewOnly && (
-              <button
-                type="button"
-                className="custom-tools-row"
-                onClick={() => {
-                  window.dispatchEvent(new CustomEvent(UNLOCK_MANAGE_EVENT, { detail: { sid: s.id } }));
-                  setDockOpen(false);
-                }}
-              >
-                <span>锁屏解锁与密码</span>
-                <span className="custom-tools-meta">{s.lockState?.locked ? "已锁屏" : "管理"}</span>
-              </button>
-            )}
-            {isDesktopCustomAvailable() && !s.viewOnly && (
-              <button
-                type="button"
-                className={`custom-tools-row ${fmOpen ? "active" : ""}`}
-                onClick={() => {
-                  setFmOpen((v) => !v);
-                  setDockOpen(false);
-                }}
-              >
-                <span>文件管理</span>
-                <span className="custom-tools-meta">双栏续传</span>
-              </button>
-            )}
-            <button
-              type="button"
-              className={`custom-tools-row ${hudOpen ? "active" : ""}`}
-              onClick={() => {
-                toggleHud();
-                setDockOpen(false);
-              }}
-            >
-              <span>实时性能 HUD</span>
-              <span className="custom-tools-meta">{hudOpen ? "开启" : "关闭"}</span>
-            </button>
-            <button
-              type="button"
-              className="custom-tools-row"
-              onClick={() => {
-                handleScreenshot();
-                setDockOpen(false);
-              }}
-            >
-              <span>高清截屏</span>
-              <span className="custom-tools-meta">PNG</span>
-            </button>
-            <button
-              type="button"
-              className={`custom-tools-row ${recording ? "active" : ""}`}
-              onClick={() => {
-                handleToggleRecord();
-                setDockOpen(false);
-              }}
-            >
-              <span>{recording ? "● 停止录屏" : "开始录屏"}</span>
-              <span className="custom-tools-meta">本地保存</span>
-            </button>
-            {isDesktopCustomAvailable() && (
-              <>
-                <div className="custom-tools-divider" />
-                <button
-                  type="button"
-                  className={`custom-tools-row ${clipPaused ? "active" : ""}`}
-                  onClick={() => void toggleClipboardPause()}
-                >
-                  <span>剪贴板同步</span>
-                  <span className="custom-tools-meta">{clipPaused ? "已暂停" : "开启"}</span>
-                </button>
-              </>
-            )}
-          </div>
-        )}
-        <button
-          type="button"
-          className={`custom-tools-trigger ${dockOpen ? "open" : ""} ${recording ? "recording" : ""}`}
-          onClick={() => setDockOpen((v) => !v)}
-          title="锁屏解锁、文件管理、截屏、录屏与剪贴板工具"
-        >
-          <span>{recording ? "● 录屏中" : dockOpen ? "收起" : "工具"}</span>
-        </button>
-      </div>
 
       {fmOpen && isDesktopCustomAvailable() && (
         <FileManagerDrawer s={s} onClose={() => setFmOpen(false)} />

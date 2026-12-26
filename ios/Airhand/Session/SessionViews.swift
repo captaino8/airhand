@@ -241,107 +241,321 @@ struct PortraitControlDock: View {
     }
 }
 
-/// 横屏模式下的可折叠迷你悬浮快捷胶囊（拇指热区一键唤出键盘 / 快捷键 / 虚拟鼠标 / 触控切换 / 菜单）
-struct LandscapeQuickBar: View {
+/// 横屏左翼极窄边栏（避开底部任务栏，左手拇指自然落点）：键盘 / 组合键 / 触控切换 / 左键按住拖拽 / 右键。
+/// 闲置 3 秒后降为低存在感，收起后贴边仅剩 10pt 极细把手（点一下或向右轻扫即可展开）。
+struct LandscapeLeftWing: View {
     let session: RemoteSession
     let ui: SessionUIState
-    let virtualMouseOn: Bool
-    let scrollBarOn: Bool
     let onKeyboard: () -> Void
     let onShortcuts: () -> Void
     let onToggleMode: () -> Void
-    let onToggleScrollBar: () -> Void
-    let onToggleMouse: () -> Void
-    let onMenu: () -> Void
+    let onLeftHold: (Bool) -> Void
+    let onRightClick: () -> Void
     var onLayoutChange: (() -> Void)? = nil
 
-    @State private var expanded = true
     @State private var dimmed = false
-    @State private var idleTick = 0
+    @State private var leftPressed = false
 
     var body: some View {
-        HStack(spacing: 4) {
-            if expanded {
-                if !session.viewOnly {
-                    pillBtn("keyboard", "键盘", tint: .white) { ping(); onKeyboard() }
-                    pillBtn("command", "组合键", tint: .white) { ping(); onShortcuts() }
-                    pillBtn("arrow.up.arrow.down", "滚轮", active: scrollBarOn) { ping(); onToggleScrollBar() }
-                    pillBtn(
-                        ui.effectiveMode == "touch" ? "hand.point.up.left.fill" : "rectangle.and.hand.point.up.left.fill",
-                        ui.effectiveMode == "touch" ? "直触" : "触控",
-                        active: ui.effectiveMode == "touch"
-                    ) { ping(); onToggleMode() }
-                    pillBtn("computermouse.fill", "鼠标", active: virtualMouseOn) { ping(); onToggleMouse() }
-                }
-                pillBtn("slider.horizontal.3", "更多") { ping(); onMenu() }
-            }
+        Group {
+            if ui.wingsCollapsed {
+                // 贴边 10pt 极简微光把手：点一下或向右滑展开左右双翼
+                Capsule()
+                    .fill(Color(hex: 0x0F1320).opacity(0.84))
+                    .overlay(Capsule().stroke(Color.white.opacity(0.32), lineWidth: 1))
+                    .overlay(
+                        Capsule()
+                            .fill(Color.white.opacity(0.75))
+                            .frame(width: 3, height: 28)
+                    )
+                    .frame(width: 12, height: 68)
+                    .contentShape(Rectangle().inset(by: -10))
+                    .onTapGesture { expand() }
+                    .gesture(
+                        DragGesture(minimumDistance: 12)
+                            .onEnded { v in if v.translation.width > 14 { expand() } }
+                    )
+                    .shadow(color: .black.opacity(0.4), radius: 6, y: 2)
+            } else {
+                VStack(spacing: 4) {
+                    if !session.viewOnly {
+                        wingBtn("keyboard", "键盘") { ping(); onKeyboard() }
+                        wingBtn("command", "组合") { ping(); onShortcuts() }
+                        wingBtn(
+                            ui.effectiveMode == "touch" ? "hand.point.up.left.fill" : "rectangle.and.hand.point.up.left.fill",
+                            ui.effectiveMode == "touch" ? "直触" : "触控",
+                            active: ui.effectiveMode == "touch"
+                        ) { ping(); onToggleMode() }
 
-            Button {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                ping()
-                withAnimation(.spring(duration: 0.24)) { expanded.toggle() }
-            } label: {
-                if expanded {
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 13, weight: .bold))
+                        Rectangle()
+                            .fill(Color.white.opacity(0.16))
+                            .frame(width: 24, height: 1)
+                            .padding(.vertical, 2)
+
+                        // 左手按住「左键」+ 右手滑画面 = 零延迟框选代码 / 拖拽窗口
+                        VStack(spacing: 2) {
+                            Image(systemName: "computermouse.fill")
+                                .font(.system(size: 13, weight: .semibold))
+                            Text("左键")
+                                .font(.system(size: 9.5, weight: .bold))
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
                         .foregroundStyle(.white)
-                        .frame(width: 34, height: 34)
-                        .background(Color.white.opacity(0.16), in: Circle())
-                } else {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(session.stats?.direct == true ? Theme.good : Theme.c3)
-                            .frame(width: 7, height: 7)
-                        Image(systemName: "keyboard.fill")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(.white)
+                        .frame(width: 38, height: 38)
+                        .background(leftPressed ? Theme.c2 : Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                                .stroke(leftPressed ? Theme.c3 : Color.clear, lineWidth: 1.2)
+                        )
+                        .scaleEffect(leftPressed ? 0.94 : 1)
+                        .contentShape(Rectangle())
+                        .gesture(
+                            DragGesture(minimumDistance: 0)
+                                .onChanged { _ in
+                                    if !leftPressed {
+                                        leftPressed = true
+                                        ping()
+                                        UIImpactFeedbackGenerator(style: .medium).impactOccurred(intensity: 0.75)
+                                        onLeftHold(true)
+                                    }
+                                }
+                                .onEnded { _ in
+                                    if leftPressed {
+                                        leftPressed = false
+                                        onLeftHold(false)
+                                    }
+                                }
+                        )
+
+                        wingBtn("contextualmenu.and.cursorarrow", "右键") { ping(); onRightClick() }
                     }
-                    .padding(.horizontal, 11)
-                    .frame(height: 34)
-                    .background(Theme.c2.opacity(0.92), in: Capsule())
                 }
+                .padding(.vertical, 7)
+                .padding(.horizontal, 4)
+                .background(Color(hex: 0x0F1320).opacity(0.90), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Color.white.opacity(0.22), lineWidth: 1))
+                .shadow(color: .black.opacity(0.5), radius: 12, y: 4)
+                .opacity(leftPressed ? 1.0 : (dimmed ? 0.48 : 1.0))
+                .animation(.easeOut(duration: 0.25), value: dimmed)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(expanded ? "收起快捷栏" : "展开快捷栏")
         }
-        .fixedSize(horizontal: true, vertical: false)
-        .padding(.horizontal, 7)
-        .padding(.vertical, 6)
-        .background(Color(hex: 0x0F1320).opacity(0.92), in: Capsule())
-        .overlay(Capsule().stroke(Color.white.opacity(0.24), lineWidth: 1))
-        .shadow(color: .black.opacity(0.55), radius: 14, y: 4)
-        .opacity(dimmed ? 0.86 : 1.0)
-        .animation(.easeOut(duration: 0.25), value: dimmed)
-        .task(id: idleTick) {
+        .task(id: ui.wingsIdleTick) {
             dimmed = false
-            try? await Task.sleep(for: .seconds(3.5))
-            if !Task.isCancelled { dimmed = true }
+            try? await Task.sleep(for: .seconds(3.0))
+            if !Task.isCancelled && !leftPressed { dimmed = true }
         }
-        .onChange(of: expanded) { _, _ in onLayoutChange?() }
+        .onChange(of: ui.wingsCollapsed) { _, _ in
+            if ui.wingsCollapsed && leftPressed {
+                leftPressed = false
+                onLeftHold(false)
+            }
+            onLayoutChange?()
+        }
         .preferredColorScheme(.dark)
     }
 
-    private func ping() { idleTick += 1 }
+    private func ping() { ui.wingsIdleTick += 1 }
 
-    private func pillBtn(_ icon: String, _ label: String, active: Bool = false, tint: Color = .white, action: @escaping () -> Void) -> some View {
+    private func expand() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        withAnimation(.spring(duration: 0.24)) { ui.wingsCollapsed = false }
+        ping()
+    }
+
+    private func wingBtn(_ icon: String, _ label: String, active: Bool = false, action: @escaping () -> Void) -> some View {
         Button {
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             action()
         } label: {
-            HStack(spacing: 5) {
+            VStack(spacing: 2) {
                 Image(systemName: icon)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.system(size: 13.5, weight: .semibold))
                 Text(label)
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 9.5, weight: .semibold))
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
             }
-            .foregroundStyle(active ? .white : tint)
-            .padding(.horizontal, 10)
-            .frame(height: 34)
-            .background(active ? Theme.c2.opacity(0.88) : Color.white.opacity(0.14), in: Capsule())
+            .foregroundStyle(.white)
+            .frame(width: 38, height: 38)
+            .background(active ? Theme.c2.opacity(0.92) : Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// 横屏右翼极窄边栏（右手拇指自然落点）：更多菜单(含P2P状态点) / 内置单指滚轮滑轨 / 竖屏切换 / 一键收起双翼。
+struct LandscapeRightWing: View {
+    let session: RemoteSession
+    let app: AppModel
+    let ui: SessionUIState
+    let showRotate: Bool
+    let onMenu: () -> Void
+    let onRotate: () -> Void
+    let onWheel: (Int, Int) -> Void
+    var onLayoutChange: (() -> Void)? = nil
+
+    @State private var dimmed = false
+    @State private var scrolling = false
+
+    var body: some View {
+        Group {
+            if ui.wingsCollapsed {
+                // 贴边 10pt 微光把手（带实时 P2P 绿点 / 中继青点），点一下或向左轻扫展开双翼
+                VStack(spacing: 6) {
+                    Circle()
+                        .fill(session.stats?.direct == true ? Theme.good : Theme.c3)
+                        .frame(width: 6, height: 6)
+                    Capsule()
+                        .fill(Color.white.opacity(0.75))
+                        .frame(width: 3, height: 28)
+                }
+                .frame(width: 12, height: 68)
+                .background(Color(hex: 0x0F1320).opacity(0.84), in: Capsule())
+                .overlay(Capsule().stroke(Color.white.opacity(0.32), lineWidth: 1))
+                .contentShape(Rectangle().inset(by: -10))
+                .onTapGesture { expand() }
+                .gesture(
+                    DragGesture(minimumDistance: 12)
+                        .onEnded { v in if v.translation.width < -14 { expand() } }
+                )
+                .shadow(color: .black.opacity(0.4), radius: 6, y: 2)
+            } else {
+                VStack(spacing: 4) {
+                    // 更多菜单（集成 P2P/中继实时状态圆点，取代画面内漂浮圆球）
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        ping()
+                        onMenu()
+                    } label: {
+                        ZStack(alignment: .topTrailing) {
+                            VStack(spacing: 2) {
+                                Image(systemName: "slider.horizontal.3")
+                                    .font(.system(size: 13.5, weight: .semibold))
+                                Text("更多")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                            .foregroundStyle(.white)
+                            .frame(width: 38, height: 38)
+                            .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+
+                            Circle()
+                                .fill(session.stats?.direct == true ? Theme.good : Theme.c3)
+                                .frame(width: 7, height: 7)
+                                .overlay(Circle().stroke(Color(hex: 0x0F1320), lineWidth: 1.2))
+                                .offset(x: -3, y: 3)
+                        }
+                    }
+                    .buttonStyle(.plain)
+
+                    if !session.viewOnly {
+                        Rectangle()
+                            .fill(Color.white.opacity(0.16))
+                            .frame(width: 24, height: 1)
+                            .padding(.vertical, 1)
+
+                        // 内置单指滚轮滑轨（大拇指上下滑 + 惯性 + ▲▼微调，遵循自然/传统方向与灵敏度）
+                        WingScrollTrack(
+                            naturalScroll: app.settings.naturalScroll,
+                            scrollSpeed: CGFloat(app.settings.scrollSpeed),
+                            onWheel: onWheel,
+                            onActiveChange: { active in
+                                scrolling = active
+                                if active { ping() }
+                            }
+                        )
+                        .frame(width: 36, height: 120)
+                    }
+
+                    Rectangle()
+                        .fill(Color.white.opacity(0.16))
+                        .frame(width: 24, height: 1)
+                        .padding(.vertical, 1)
+
+                    if showRotate {
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            ping()
+                            onRotate()
+                        } label: {
+                            VStack(spacing: 2) {
+                                Image(systemName: "rectangle.portrait.rotate")
+                                    .font(.system(size: 13, weight: .semibold))
+                                Text("竖屏")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                            .foregroundStyle(Theme.c3)
+                            .frame(width: 38, height: 36)
+                            .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+
+                    // 一键收起左右双翼成贴边极细把手
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        withAnimation(.spring(duration: 0.24)) { ui.wingsCollapsed = true }
+                    } label: {
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(.white.opacity(0.85))
+                            .frame(width: 38, height: 26)
+                            .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("收起侧边栏")
+                }
+                .padding(.vertical, 7)
+                .padding(.horizontal, 4)
+                .background(Color(hex: 0x0F1320).opacity(0.90), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Color.white.opacity(0.22), lineWidth: 1))
+                .shadow(color: .black.opacity(0.5), radius: 12, y: 4)
+                .opacity(scrolling ? 1.0 : (dimmed ? 0.48 : 1.0))
+                .animation(.easeOut(duration: 0.25), value: dimmed)
+            }
+        }
+        .task(id: ui.wingsIdleTick) {
+            dimmed = false
+            try? await Task.sleep(for: .seconds(3.0))
+            if !Task.isCancelled && !scrolling { dimmed = true }
+        }
+        .onChange(of: ui.wingsCollapsed) { _, _ in onLayoutChange?() }
+        .preferredColorScheme(.dark)
+    }
+
+    private func ping() { ui.wingsIdleTick += 1 }
+
+    private func expand() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        withAnimation(.spring(duration: 0.24)) { ui.wingsCollapsed = false }
+        ping()
+    }
+}
+
+/// 嵌入右翼边栏中的 UIKit 高精度单指滚轮滑轨（自带惯性滑行与顶部/底部步进微调）
+private struct WingScrollTrack: UIViewRepresentable {
+    let naturalScroll: Bool
+    let scrollSpeed: CGFloat
+    let onWheel: (Int, Int) -> Void
+    let onActiveChange: (Bool) -> Void
+
+    func makeUIView(context: Context) -> EdgeScrollStripView {
+        let v = EdgeScrollStripView()
+        v.isHidden = false
+        v.embeddedStyle = true
+        v.onWheel = onWheel
+        v.onActiveChange = onActiveChange
+        v.naturalScroll = naturalScroll
+        v.scrollSpeed = scrollSpeed
+        return v
+    }
+
+    func updateUIView(_ uiView: EdgeScrollStripView, context: Context) {
+        uiView.naturalScroll = naturalScroll
+        uiView.scrollSpeed = scrollSpeed
+        uiView.onWheel = onWheel
+        uiView.onActiveChange = onActiveChange
     }
 }
 
@@ -961,6 +1175,12 @@ struct GestureTips: View {
                         }
                         .padding(.vertical, 4)
                     }
+                    if mode == .trackpad || mode == .touch {
+                        tipExtra("hand.tap.fill", "双击不松手拖动", "触控板模式零等待直接按住左键拖拽窗口或选文字")
+                        tipExtra("plus.magnifyingglass", "双指双击", "在 1:1 适配与 2.0× 局部放大之间快速切换")
+                        tipExtra("rectangle.split.2x1", "三指左右滑动", "切换远端桌面空间（Mac 空间 / Win 虚拟桌面）")
+                        tipExtra("sidebar.squares.left", "横屏左右双翼", "左翼按住「左键」+ 右手滑画面可框选；右翼内嵌单指滚轮条")
+                    }
                 } footer: {
                     Text(L.t("tips_menu"))
                 }
@@ -972,5 +1192,16 @@ struct GestureTips: View {
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L.t("done")) { dismiss() } } }
         }
         .preferredColorScheme(.dark)
+    }
+
+    private func tipExtra(_ icon: String, _ title: String, _ desc: String) -> some View {
+        HStack(spacing: 14) {
+            Image(systemName: icon).font(.title3).foregroundStyle(Theme.c3).frame(width: 34)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.headline)
+                Text(desc).font(.subheadline).foregroundStyle(Theme.sub)
+            }
+        }
+        .padding(.vertical, 4)
     }
 }

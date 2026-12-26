@@ -163,6 +163,9 @@ struct TerminalKeyBar: View {
                     key("→") { keys.key("ArrowRight") }
                     key("↵") { keys.key("Enter") }
                     key("^C") { keys.text("c", ctrl: true) }
+                    key("^D") { keys.text("d", ctrl: true) }
+                    key("^L") { keys.text("l", ctrl: true) }
+                    key("^R") { keys.text("r", ctrl: true) }
                     key("Home") { keys.key("Home") }
                     key("End") { keys.key("End") }
                     key("PgUp") { keys.key("PageUp") }
