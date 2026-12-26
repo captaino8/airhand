@@ -1,0 +1,83 @@
+{
+  "name": "Airhand",
+  "subtitle": "高速低延迟远程控制（同账号免密直连）",
+  "description": "Airhand 自托管定制版 iOS 订阅源。添加到 AltStore / SideStore 后即可一键安装、自动续签并接收后续版本更新。",
+  "identifier": "app.airhand.ios.source",
+  "iconURL": "https://cdn.jsdelivr.net/gh/captaino8/airhand@altstore/AppIcon.png",
+  "website": "https://github.com/captaino8/airhand",
+  "tintColor": "#4C7DFF",
+  "featuredApps": [
+    "app.airhand.ios"
+  ],
+  "apps": [
+    {
+      "name": "Airhand",
+      "bundleIdentifier": "app.airhand.ios",
+      "developerName": "captaino8",
+      "subtitle": "高速低延迟远程桌面与终端",
+      "localizedDescription": "支持同账号免协助码一键直连、竖屏/横屏自由切换与底部快捷栏、统一画质与远端分辨率切换、本机钥匙串 Face ID 锁屏解锁及远程终端。",
+      "iconURL": "https://cdn.jsdelivr.net/gh/captaino8/airhand@altstore/AppIcon.png",
+      "tintColor": "#4C7DFF",
+      "category": "utilities",
+      "versions": [
+        {
+          "version": "0.7.0",
+          "buildVersion": "26",
+          "date": "2026-12-26T13:19:00Z",
+          "localizedDescription": "Airhand v0.7.0 (Build 26)\n• 全新横屏左右双翼极窄操控栏（可自动淡出并贴边收起，彻底释放底部任务栏/终端视野）与全新多指手势（双击不松手框选拖拽、双指双击缩放、三指横滑切桌面）\n• 全新 iOS 原生「远程文件浏览器」：浏览/搜索远端电脑目录树、下载分享到手机文件、上传本地文件、新建文件夹与删除，实时显示传输速度\n• 修复远程终端中文输入法吃掉 Ctrl+字母 组合键问题，新增 ^D/^L/^R 快捷按键；会话与终端期间屏幕常亮，菜单新增一键「刷新画面」与「锁定电脑」\n• 首页云设备新增「全部/在线」筛选与一键「仅观看」；新增扩展屏四方位摆放（左/右/上/下）及 4G/5G 公网 IPv6 直连打洞优先级优化",
+          "downloadURL": "https://cdn.jsdelivr.net/gh/captaino8/airhand@altstore/Airhand_0.7.0_ios-unsigned.ipa",
+          "size": 8646500,
+          "minOSVersion": "17.0"
+        },
+        {
+          "version": "0.6.1",
+          "buildVersion": "25",
+          "date": "2026-12-25T14:45:15Z",
+          "localizedDescription": "Airhand v0.6.1 (Build 25)\n• 全新 UU 风格组合键与快捷键：全端统一清晰英文键名（Ctrl / ⌘Cmd / ⌥Opt / Shift / Enter），不再只显示符号\n• 彻底修复中文拼音输入法下无法发组合键问题，并支持修饰键联动点击与滚轮（如 ⌘Cmd+点击 / Ctrl+滚轮）\n• 全新双标签「组合快捷键 & 自由组合键盘」+ 可视化新建组合快捷键编辑器（修饰键开关+主键点选，云端同步）\n• 全面重构滚轮手感：双指滚动防误缩放 + 主轴锁定 + 120Hz 事件合并，新增「右侧单指滚轮条」与 Mac 自然滚动 / Windows 传统滚轮方向切换",
+          "downloadURL": "https://cdn.jsdelivr.net/gh/captaino8/airhand@altstore/Airhand_0.6.1_ios-unsigned.ipa",
+          "size": 8610770,
+          "minOSVersion": "17.0"
+        },
+        {
+          "version": "0.6.0",
+          "buildVersion": "24",
+          "date": "2026-12-24T16:02:06Z",
+          "localizedDescription": "Airhand v0.6.0 (Build 24)\n• iOS 高对比度深黑曜石悬浮快捷栏与锁屏浮层，彻底解决白底页面看不清与文字截断\n• iOS 横屏升级为右侧半屏抽屉菜单，调画质/分辨率时可实时观察左侧桌面变化\n• 新增捏合缩放实时倍率复原胶囊、折叠胶囊 P2P/中继状态圆点与一键打洞排查卡片\n• 桌面端新增在线设备快捷筛选、侧边栏版本/更新入口、关于页一键更新与实时性能 HUD\n• 合并上游核心修复（多屏单路卡死自愈、主窗口尺寸记忆、Windows AV1 绿边与硬编检测）",
+          "downloadURL": "https://cdn.jsdelivr.net/gh/captaino8/airhand@altstore/Airhand_0.6.0_ios-unsigned.ipa",
+          "size": 8497329,
+          "minOSVersion": "17.0"
+        },
+        {
+          "version": "0.5.0",
+          "buildVersion": "23",
+          "date": "2026-12-24T14:20:15Z",
+          "localizedDescription": "Airhand v0.5.0 (Build 23)\n• 账号云端配置同步（画质/帧率/编码/分辨率/触控模式跨端记住）\n• 真实端到端锁屏自动解锁与 UU 风格毛玻璃解锁浮层（支持 Face ID）\n• 修复连接后顶部空白警告条与横屏快捷胶囊折叠布局\n• 竖屏上半画面+下半触控板、悬浮虚拟鼠标、5K/6K 原生分辨率展示\n• 集成上游 v0.5.x 核心优化（macOS Metal 硬件直渲染、合盖唤醒等）",
+          "downloadURL": "https://cdn.jsdelivr.net/gh/captaino8/airhand@altstore/Airhand_0.5.0_ios-unsigned.ipa",
+          "size": 8458422,
+          "minOSVersion": "17.0"
+        },
+        {
+          "version": "0.5.0",
+          "buildVersion": "21",
+          "date": "2026-12-23T18:09:25Z",
+          "localizedDescription": "Airhand v0.5.0-rc.1 (Build 21)\n• 同账号设备免协助码直连（含桌面端即时信任同步）\n• 支持竖屏查看电脑 + 竖屏底部快捷控制栏 & 一键横竖屏切换\n• 统一「画质与分辨率」面板（精选分辨率 + 清晰度档位 + 按设备记忆）\n• 本机钥匙串 Face ID / 触控 ID 一键锁屏解锁",
+          "downloadURL": "https://github.com/captaino8/airhand/releases/download/v0.5.0-rc.1/Airhand_0.5.0-rc.1_ios-unsigned.ipa",
+          "size": 8309058,
+          "minOSVersion": "17.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [
+          "com.apple.security.application-groups"
+        ],
+        "privacy": {
+          "NSLocalNetworkUsageDescription": "Airhand 会尝试在局域网里和对方设备直连，画面和声音不再绕道服务器，延迟更低。",
+          "NSMicrophoneUsageDescription": "只在你打开“麦克风”时把声音转发给正在控制的电脑，供那里的会议软件和语音输入使用。",
+          "NSFaceIDUsageDescription": "用于验证机主身份，安全读取本机钥匙串中保存的远端电脑锁屏解锁密码。",
+          "NSPhotoLibraryAddUsageDescription": "用于把远端电脑传送过来的图片和视频保存到本机相册。"
+        }
+      }
+    }
+  ],
+  "news": []
+}
