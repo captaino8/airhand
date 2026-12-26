@@ -2215,7 +2215,6 @@ export class RemoteSession implements GamepadTarget {
   /** 弹出窗口准备好了：这个显示器的画面换过去，挂上鼠标键盘 */
   private attachPopout(name: string, popout: Popout) {
     this.appPopupBlocked = false;
-    if (this.application) popout.root.classList.add("application");
     const input = this.newInput(popout.screen, (x, y) => this.locatePopout(popout, x, y));
     input.setMode(this.input.mode, false);
     input.setRemoteCursorHidden(!this.cursorVisible);

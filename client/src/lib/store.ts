@@ -1,5 +1,5 @@
 // 全局状态：标签（主页 / 多屏总览 / 会话）、设置页、我的设备、本机（被控端）、服务器状态等。
-// "我的设备"和桌面版的软件光标开关保存在 config.toml 里；画面增强、本地光标、滚屏方式、悬浮条位置是这台电脑自己显示的偏好，
+// 桌面版的"我的设备"和软件光标保存在 config.toml 里，悬浮条偏好按登录用户保存；画面增强、本地光标、滚屏方式
 // 和对方无关，存在 WebView / 浏览器的 localStorage 里；其余只在控制台打开期间有效。
 import { useCallback, useSyncExternalStore } from "react";
 import { api } from "./api";
@@ -13,7 +13,7 @@ import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
 import { DEFAULT_PRESET, presetSettings, type PresetId } from "./presets";
 import type { DesktopMode, RemoteSession } from "./session";
 import type { TerminalSession } from "./terminal";
-import { TOOLBAR_EDGES, type ToolbarEdge } from "./toolbar";
+import { TOOLBAR_EDGES, type ToolbarPreferences } from "./toolbar";
 
 export interface SavedVirtualDisplayPref {
   width: number;
@@ -163,7 +163,8 @@ interface State {
   webDecoders: Codec[];
   nativeDecoders: Codec[];
   immersive: boolean;
-  toolbarEdge: ToolbarEdge;
+  toolbar: ToolbarPreferences;
+  toolbarSaveFailed: boolean;
   /** 发起会话和重连时读取；修改设置不会打断当前连接。 */
   route: RoutePolicy;
   /** 画面增强（所有会话通用，见 enhance.ts） */
@@ -192,6 +193,7 @@ const LOCAL_CURSOR_KEY = "airhand.localCursor";
 const SOFTWARE_CURSOR_KEY = "airhand.softwareCursor";
 const SCROLL_STYLE_KEY = "airhand.scrollStyle";
 const TOOLBAR_EDGE_KEY = "airhand.toolbarEdge";
+const TOOLBAR_PINNED_KEY = "airhand.toolbarPinned";
 const ROUTE_KEY = "airhand.route";
 
 type InjectedQualityPrefs = {
@@ -216,19 +218,6 @@ function loadRoute(): RoutePolicy {
     return v === "preferDirect" || v === "relayOnly" ? v : "auto";
   } catch {
     return "auto";
-  }
-}
-
-/** 没设置过或无法读取时，仍然从顶部唤出。 */
-function loadToolbarEdge(): ToolbarEdge {
-  const injected = injectedQualityPrefs()?.toolbarEdge;
-  const hit = TOOLBAR_EDGES.find((edge) => edge === injected);
-  if (hit) return hit;
-  try {
-    const v = globalThis.localStorage?.getItem(TOOLBAR_EDGE_KEY);
-    return TOOLBAR_EDGES.find((edge) => edge === v) ?? "top";
-  } catch {
-    return "top";
   }
 }
 
@@ -332,7 +321,8 @@ export function loadLocalCursor(): boolean {
 
 /** 桌面版的 WebView 是临时的，和外观一样从配置文件注入；网页版才读浏览器存储。 */
 const injected = globalThis as {
-  __AIRHAND_SOFTWARE_CURSOR__?: boolean;
+  __AIRHAND_SOFTWARE_CURSOR__?: boolean | null;
+  __AIRHAND_TOOLBAR__?: ToolbarPreferences;
   __AIRHAND_METAL_CODECS__?: unknown;
 };
 
@@ -344,6 +334,32 @@ function loadSoftwareCursor(): boolean {
   } catch {
     return false;
   }
+}
+
+function loadToggle(key: string, saved: boolean | undefined, fallback: boolean): boolean {
+  if (typeof saved === "boolean") return saved;
+  try {
+    const v = globalThis.localStorage?.getItem(key);
+    if (v === "1") return true;
+    if (v === "0") return false;
+  } catch {
+    // 浏览器禁用了本地存储。
+  }
+  return fallback;
+}
+
+function loadToolbar(): ToolbarPreferences {
+  const saved = api.kind === "desktop" ? injected.__AIRHAND_TOOLBAR__ : undefined;
+  let edge: string | null | undefined = saved?.edge ?? injectedQualityPrefs()?.toolbarEdge;
+  try {
+    edge ??= globalThis.localStorage?.getItem(TOOLBAR_EDGE_KEY);
+  } catch {
+    // 浏览器禁用了本地存储。
+  }
+  return {
+    edge: TOOLBAR_EDGES.find((e) => e === edge) ?? "top",
+    pinned: loadToggle(TOOLBAR_PINNED_KEY, saved?.pinned, false),
+  };
 }
 
 /** 滚屏方式的设置（桌面版优先读磁盘注入，读不到就是自动滚动） */
@@ -360,11 +376,14 @@ export function loadScrollStyle(): ScrollStyle {
 }
 
 /** 记下这台电脑的显示偏好 */
-function saveLocal(key: string, value: string) {
+function saveLocal(key: string, value: string): boolean {
   try {
-    globalThis.localStorage?.setItem(key, value);
+    if (!globalThis.localStorage) return false;
+    globalThis.localStorage.setItem(key, value);
+    return true;
   } catch {
     // 存不了（例如浏览器禁用了存储）：只在这次有效
+    return false;
   }
 }
 
@@ -399,7 +418,8 @@ let state: State = {
   update: null,
   ...decoderSupport(["h264"], api.kind === "desktop" ? injected.__AIRHAND_METAL_CODECS__ : undefined),
   immersive: false,
-  toolbarEdge: loadToolbarEdge(),
+  toolbar: loadToolbar(),
+  toolbarSaveFailed: false,
   route: loadRoute(),
   enhance: loadEnhance(),
   defaultQuality: loadDefaultQuality(),
@@ -556,11 +576,15 @@ export const store = {
     set({ route });
     prefPersistHook?.({ route }, { route }, { route });
   },
-  setToolbarEdge: (toolbarEdge: ToolbarEdge) => {
-    if (toolbarEdge === state.toolbarEdge) return;
-    saveLocal(TOOLBAR_EDGE_KEY, toolbarEdge);
-    set({ toolbarEdge });
-    prefPersistHook?.({ toolbarEdge }, { toolbarEdge });
+  setToolbar: async (change: Partial<ToolbarPreferences>) => {
+    const toolbar = { ...state.toolbar, ...change };
+    if (toolbar.edge === state.toolbar.edge && toolbar.pinned === state.toolbar.pinned) return;
+    set({ toolbar, toolbarSaveFailed: false });
+    prefPersistHook?.({ toolbarEdge: toolbar.edge }, { toolbarEdge: toolbar.edge });
+    const saved = api.saveToolbar
+      ? await api.saveToolbar(toolbar).then(() => true, () => false)
+      : saveLocal(TOOLBAR_EDGE_KEY, toolbar.edge) && saveLocal(TOOLBAR_PINNED_KEY, toolbar.pinned ? "1" : "0");
+    if (!saved && state.toolbar === toolbar) set({ toolbarSaveFailed: true });
   },
   /** 画面增强：记下来，所有会话马上按它重画 */
   setEnhance: (enhance: EnhanceLevel) => {
