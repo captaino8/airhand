@@ -357,6 +357,8 @@ struct Desktop {
     )>,
     #[cfg(any(windows, target_os = "macos"))]
     virtual_sent: Option<airhand_proto::session::VirtualDisplayStatus>,
+    #[cfg(windows)]
+    layout_sent: Option<airhand_proto::session::VirtualLayoutStatus>,
     extended_view: ExtendedView,
     /// 控制端在握手里带的重连状态。它和本机的自动防窥策略都要等到确认握手才执行。
     privacy_at_start: bool,
@@ -504,6 +506,8 @@ impl Desktop {
             extension_sent: None,
             #[cfg(any(windows, target_os = "macos"))]
             virtual_sent: None,
+            #[cfg(windows)]
+            layout_sent: None,
             extended_view: ExtendedView::default(),
             privacy_at_start: false,
             wake_deferred: false,
@@ -544,7 +548,11 @@ impl Desktop {
     fn send_display_status(&mut self, state: Option<ExtensionState>) -> Result<()> {
         #[cfg(any(windows, target_os = "macos"))]
         if self.identity.is_none() && !self.view_only {
-            let status = self.screens.virtual_display(self.extension.is_some());
+            let (layout, status) = self.screens.display_status(self.extension.is_some());
+            if layout != self.layout_sent {
+                self.out.send(&HostMsg::VirtualLayout(layout.clone()))?;
+                self.layout_sent = layout;
+            }
             if status != self.virtual_sent {
                 self.out.send(&HostMsg::VirtualDisplay(status))?;
                 self.virtual_sent = status;
@@ -902,6 +910,7 @@ impl Desktop {
             #[cfg(windows)]
             {
                 self.virtual_sent = None;
+                self.layout_sent = None;
             }
             self.screens.release_control();
         }
@@ -1277,6 +1286,16 @@ impl Platform for Desktop {
                 if self.virtual_sent.is_some() && self.identity.is_none() && !self.view_only {
                     self.screens
                         .configure_virtual_display(self.extension.is_some(), _settings);
+                }
+            }
+            Request::VirtualLayout(_monitors) => {
+                #[cfg(windows)]
+                if self.layout_sent.is_some()
+                    && self.identity.is_none()
+                    && !self.view_only
+                    && self.extension.is_none()
+                {
+                    self.screens.configure_layout(_monitors);
                 }
             }
             // 终端会话的请求由会话自己处理（见 airhand_link::host::terminal），到不了这里

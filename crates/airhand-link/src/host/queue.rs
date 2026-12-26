@@ -92,6 +92,7 @@ impl Place {
             | HostMsg::Battery { .. }
             | HostMsg::Hdr { .. }
             | HostMsg::VirtualDisplay(_)
+            | HostMsg::VirtualLayout(_)
             | HostMsg::Privacy { .. }
             | HostMsg::Extension { .. }
             | HostMsg::Applications { .. }

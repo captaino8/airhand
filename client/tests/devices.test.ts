@@ -57,6 +57,63 @@ test("Ctrl / Command 互换只记在选中的设备，重连保留，也能关�
   assert.equal(remember(list, { ...seen("482913"), swapCtrlCommand: false }, 4)[0].swapCtrlCommand, false);
 });
 
+test("自动防窥按中转和设备保存，桌面和终端连接不覆盖，移除设备后清除", () => {
+  const a = seen("482913");
+  const b = { ...a, server: "b:4433" };
+  const c = seen("731205");
+  let list = remember(remember(remember([], a, 1), b, 2), c, 3);
+  assert.ok(list.every((d) => !d.autoPrivacy));
+  list = patchDevice(list, a, { autoPrivacy: true });
+  list = remember(list, a, 4);
+  list = remember(list, { ...a, quality: null }, 5);
+  assert.deepEqual(list.map((d) => d.autoPrivacy), [true, false, false]);
+  const removed = list[0];
+  list = forgetDevice(list, a);
+  assert.equal(remember(list, a, 6)[0].autoPrivacy, false);
+  list = restoreDevice(list, removed);
+  assert.equal(list[0].autoPrivacy, true);
+  assert.equal(remember(patchDevice(list, a, { autoPrivacy: false }), a, 7)[0].autoPrivacy, false);
+});
+
+test("自动静音被控端按中转和设备保存，独立于防窥，重新连接不覆盖", () => {
+  const a = seen("482913");
+  const b = { ...a, server: "b:4433" };
+  const c = seen("731205");
+  let list = remember(remember(remember([], a, 1), b, 2), c, 3);
+  assert.ok(list.every((d) => !d.autoHostMute));
+  list = patchDevice(list, a, { autoHostMute: true });
+  list = patchDevice(list, b, { autoPrivacy: true });
+  list = remember(remember(list, a, 4), { ...a, quality: null }, 5);
+  assert.deepEqual(list.map((d) => [d.autoHostMute, d.autoPrivacy]), [
+    [true, false], [false, false], [false, true],
+  ]);
+  assert.equal(remember(forgetDevice(list, a), a, 6)[0].autoHostMute, false);
+  assert.equal(remember(patchDevice(list, a, { autoHostMute: false }), a, 7)[0].autoHostMute, false);
+});
+
+test("本地显示方式和虚拟屏分别按服务器与控制码保存，终端连接不覆盖，恢复默认或移除后清空", () => {
+  const a = seen("482913");
+  const b = { ...a, server: "b:4433" };
+  const c = seen("731205");
+  let list = remember(remember(remember([], a, 1), b, 2), c, 3);
+  const virtualDisplay = { width: 2560, height: 1440, scale: 150, follow: false };
+  const virtualLayout = [{ settings: virtualDisplay, position: "above" as const }];
+  list = patchDevice(list, a, { virtualDisplay, virtualLayout });
+  list = patchDevice(list, a, { viewStyle: { mode: "native", percent: 75 } });
+  list = patchDevice(list, b, { virtualDisplay: { ...virtualDisplay, scale: 125 } });
+  list = remember(list, { ...a, quality: null }, 4);
+  assert.deepEqual(list.map(d => [d.virtualDisplay?.scale, d.viewStyle]), [
+    [150, { mode: "native", percent: 75 }], [undefined, null], [125, null],
+  ]);
+  list = remember(patchDevice(list, a, { virtualDisplay: null }), a, 5);
+  assert.equal(list[0].virtualDisplay, null);
+  assert.deepEqual(list[0].virtualLayout, virtualLayout);
+  assert.equal(list[2].virtualLayout, undefined);
+  assert.equal(list[0].viewStyle?.mode, "native");
+  list = remember(forgetDevice(list, a), a, 6);
+  assert.equal(list[0].viewStyle, null);
+  assert.equal(list[2].virtualDisplay?.scale, 125);
+});
 test("自己起的名字：重连后保留；改回对方的名字或清空就是不另起名字", () => {
   let list = remember([], seen("482913"), 1);
   list = renameDevice(list, list[0], "  书房  ");
