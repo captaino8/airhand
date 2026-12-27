@@ -88,6 +88,14 @@ async fn main() -> Result<()> {
     let db_path = PathBuf::from(
         env_non_empty("ACCOUNT_DB").unwrap_or_else(|| "/data/account.db".into()),
     );
+    let altstore_dir = env_non_empty("ACCOUNT_ALTSTORE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            db_path
+                .parent()
+                .map(|p| p.join("altstore"))
+                .unwrap_or_else(|| PathBuf::from("/data/altstore"))
+        });
     let invite_code = env_non_empty("ACCOUNT_INVITE_CODE");
     let allow_register = std::env::var("ACCOUNT_ALLOW_REGISTER")
         .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no"))
@@ -113,6 +121,7 @@ async fn main() -> Result<()> {
         allow_register,
         admin_enabled,
         admin_user,
+        altstore_dir,
     });
 
     let listener = TcpListener::bind(&listen).await?;
@@ -257,6 +266,7 @@ mod tests {
             allow_register: true,
             admin_enabled: true,
             admin_user: None,
+            altstore_dir: dir.join("altstore"),
         })
     }
 

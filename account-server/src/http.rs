@@ -1,6 +1,7 @@
 //! Minimal, strict async HTTP/1.1 JSON/HTML server over plain TCP or TLS streams.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
@@ -38,7 +39,11 @@ pub struct HttpResponse {
     pub status: u16,
     pub reason: &'static str,
     pub content_type: &'static str,
+    pub cache_control: Option<&'static str>,
     pub body: Vec<u8>,
+    pub file_path: Option<PathBuf>,
+    pub file_len: Option<u64>,
+    pub head_only: bool,
 }
 
 impl HttpResponse {
@@ -48,7 +53,11 @@ impl HttpResponse {
             status,
             reason: status_reason(status),
             content_type: "application/json; charset=utf-8",
+            cache_control: None,
             body,
+            file_path: None,
+            file_len: None,
+            head_only: false,
         }
     }
 
@@ -57,7 +66,30 @@ impl HttpResponse {
             status: 200,
             reason: "OK",
             content_type: "text/html; charset=utf-8",
+            cache_control: None,
             body: html.as_bytes().to_vec(),
+            file_path: None,
+            file_len: None,
+            head_only: false,
+        }
+    }
+
+    pub fn file(
+        path: PathBuf,
+        len: u64,
+        content_type: &'static str,
+        cache_control: &'static str,
+        head_only: bool,
+    ) -> Self {
+        Self {
+            status: 200,
+            reason: "OK",
+            content_type,
+            cache_control: Some(cache_control),
+            body: Vec::new(),
+            file_path: Some(path),
+            file_len: Some(len),
+            head_only,
         }
     }
 
@@ -77,7 +109,11 @@ impl HttpResponse {
             status: 204,
             reason: "No Content",
             content_type: "text/plain; charset=utf-8",
+            cache_control: None,
             body: Vec::new(),
+            file_path: None,
+            file_len: None,
+            head_only: false,
         }
     }
 }
@@ -171,22 +207,41 @@ pub async fn read_request<S: AsyncRead + Unpin>(stream: &mut S) -> Result<HttpRe
 }
 
 pub async fn write_response<S: AsyncWrite + Unpin>(stream: &mut S, resp: &HttpResponse) -> Result<()> {
+    let content_len = resp.file_len.unwrap_or(resp.body.len() as u64);
+    let cache_hdr = resp
+        .cache_control
+        .map(|cc| format!("Cache-Control: {cc}\r\n"))
+        .unwrap_or_default();
     let head = format!(
         "HTTP/1.1 {} {}\r\n\
          Content-Type: {}\r\n\
          Content-Length: {}\r\n\
+         {}\
          Access-Control-Allow-Origin: *\r\n\
          Access-Control-Allow-Headers: Authorization, Content-Type\r\n\
-         Access-Control-Allow-Methods: GET, POST, PATCH, DELETE, OPTIONS\r\n\
+         Access-Control-Allow-Methods: GET, HEAD, POST, PATCH, DELETE, OPTIONS\r\n\
          Connection: close\r\n\r\n",
         resp.status,
         resp.reason,
         resp.content_type,
-        resp.body.len(),
+        content_len,
+        cache_hdr,
     );
     stream.write_all(head.as_bytes()).await?;
-    if !resp.body.is_empty() {
-        stream.write_all(&resp.body).await?;
+    if !resp.head_only {
+        if let Some(ref path) = resp.file_path {
+            let mut file = tokio::fs::File::open(path).await?;
+            let mut buf = vec![0u8; 64 * 1024];
+            loop {
+                let n = file.read(&mut buf).await?;
+                if n == 0 {
+                    break;
+                }
+                stream.write_all(&buf[..n]).await?;
+            }
+        } else if !resp.body.is_empty() {
+            stream.write_all(&resp.body).await?;
+        }
     }
     stream.flush().await?;
     Ok(())

@@ -19,6 +19,7 @@ pub struct AppState {
     pub allow_register: bool,
     pub admin_enabled: bool,
     pub admin_user: Option<String>,
+    pub altstore_dir: std::path::PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -130,12 +131,19 @@ pub fn handle(state: &Arc<AppState>, req: &HttpRequest) -> HttpResponse {
     }
 
     match (req.method.as_str(), req.path.as_str()) {
-        ("GET", "/health") => HttpResponse::ok(&json!({
-            "status": "ok",
-            "service": "airhand-account-server",
-            "version": env!("CARGO_PKG_VERSION"),
-            "adminEnabled": state.admin_enabled,
-        })),
+        ("GET" | "HEAD", "/health") => {
+            let mut resp = HttpResponse::ok(&json!({
+                "status": "ok",
+                "service": "airhand-account-server",
+                "version": env!("CARGO_PKG_VERSION"),
+                "adminEnabled": state.admin_enabled,
+            }));
+            resp.head_only = req.method == "HEAD";
+            resp
+        }
+        ("GET" | "HEAD", path) if path.starts_with("/altstore/") => {
+            serve_altstore_file(state, path, req.method == "HEAD")
+        }
         ("GET", "/admin") | ("GET", "/admin/") => {
             if !state.admin_enabled {
                 HttpResponse::error(404, "admin console is disabled")
@@ -691,4 +699,42 @@ fn with_admin(
         }
         f(claims)
     })
+}
+
+/// Serve self-hosted AltStore/SideStore source files (`altstore-source.json`, `AppIcon.png`, `*.ipa`)
+/// directly over the sidecar's Let's Encrypt HTTPS listener for fast domestic downloads.
+fn serve_altstore_file(state: &Arc<AppState>, req_path: &str, head_only: bool) -> HttpResponse {
+    let Some(name) = req_path.strip_prefix("/altstore/") else {
+        return HttpResponse::error(404, "not found");
+    };
+    if name.is_empty()
+        || name.len() > 128
+        || name.starts_with('.')
+        || name.contains("..")
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return HttpResponse::error(400, "invalid filename");
+    }
+    let lower = name.to_ascii_lowercase();
+    let (content_type, cache_control) = if lower.ends_with(".json") {
+        ("application/json; charset=utf-8", "no-cache")
+    } else if lower.ends_with(".ipa") {
+        ("application/octet-stream", "public, max-age=31536000, immutable")
+    } else if lower.ends_with(".png") {
+        ("image/png", "public, max-age=86400")
+    } else if lower.ends_with(".txt") {
+        ("text/plain; charset=utf-8", "no-cache")
+    } else {
+        return HttpResponse::error(403, "unsupported file type");
+    };
+    let full = state.altstore_dir.join(name);
+    let Ok(meta) = std::fs::metadata(&full) else {
+        return HttpResponse::error(404, "file not found");
+    };
+    if !meta.is_file() {
+        return HttpResponse::error(404, "file not found");
+    }
+    HttpResponse::file(full, meta.len(), content_type, cache_control, head_only)
 }
