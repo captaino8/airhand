@@ -1355,9 +1355,6 @@ pub fn run() {
             #[cfg(windows)]
             app.wry_plugin(fullscreen::SeparateFullscreen);
             let handle = app.handle().clone();
-            // macOS：第一次从"应用程序"文件夹运行（在 login_item_startup 记下 autostart 之前看）
-            #[cfg(target_os = "macos")]
-            let first_run = config::autostart_default_pending();
             if tray::available() {
                 tray::create(&handle)?;
             }
@@ -1422,7 +1419,6 @@ pub fn run() {
             }
             // 用户手动打开 Airhand 时始终弹出主窗口；仅带 `--background` 参数（登录自启）静默驻留托盘。
             let show = !background;
-            let _ = first_run;
             if dev_controller || show {
                 open_console(&handle);
             }
