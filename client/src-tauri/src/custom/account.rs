@@ -317,17 +317,46 @@ fn wait_for_heartbeat(timeout: Duration) {
     }
 }
 
-fn session_path() -> PathBuf {
-    let base = crate::config::path()
+/// Per-user writable directory for custom desktop state (`custom-account.json`, vault metadata,
+/// quality/chroma prefs). On Windows All-Users installs `config::path()` lives under `Program Files`
+/// (read-only for non-elevated users), so per-user state belongs in `%LOCALAPPDATA%\Airhand`.
+pub(crate) fn user_custom_dir() -> PathBuf {
+    #[cfg(windows)]
+    if let Some(dir) = dirs::data_local_dir() {
+        return dir.join("Airhand");
+    }
+    crate::config::path()
         .and_then(|p| p.parent().map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("custom-account.json")
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+pub(crate) fn legacy_config_dir() -> Option<PathBuf> {
+    crate::config::path().and_then(|p| p.parent().map(PathBuf::from))
+}
+
+fn session_path() -> PathBuf {
+    user_custom_dir().join("custom-account.json")
 }
 
 fn load_file() -> Option<AccountSession> {
-    let text = std::fs::read_to_string(session_path()).ok()?;
+    let primary = session_path();
+    let text = std::fs::read_to_string(&primary).ok().or_else(|| {
+        legacy_config_dir()
+            .filter(|d| d != &user_custom_dir())
+            .and_then(|d| std::fs::read_to_string(d.join("custom-account.json")).ok())
+    })?;
     let sess: AccountSession = serde_json::from_str(&text).ok()?;
     (!sess.server_url.is_empty() && !sess.token.is_empty()).then_some(sess)
+}
+
+/// Active account server URL (if signed in), used for optional self-hosted update feeds.
+pub fn current_server_url() -> Option<String> {
+    SESSION
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|s| s.server_url.trim_end_matches('/').to_owned())
+        .filter(|s| !s.is_empty())
 }
 
 fn save_file(sess: Option<&AccountSession>) -> Result<()> {
@@ -480,7 +509,7 @@ pub fn default_account_server_url() -> String {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("127.0.0.1");
-    format!("http://{host}:4434")
+    format!("https://{host}")
 }
 
 pub fn login(server_url: &str, username: &str, password: &str) -> Result<AccountStatus> {
@@ -887,7 +916,17 @@ pub fn start_background_sync(
                         }
                         Err(e) => debug!("failed to decode heartbeat reply: {e}"),
                     },
-                    Err(e) => debug!("account heartbeat failed: {e}"),
+                    Err(e) => {
+                        let msg = e.to_string();
+                        if msg.starts_with("HTTP 401:") {
+                            warn!("account session revoked or expired (HTTP 401); clearing local session and trusted keys");
+                            let _ = SESSION.lock().unwrap().take();
+                            let _ = save_file(None);
+                            replace_trusted_keys(&[]);
+                        } else {
+                            debug!("account heartbeat failed: {msg}");
+                        }
+                    }
                 }
             }
         });

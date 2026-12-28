@@ -68,16 +68,23 @@ const downloadURL = customBase
     ? `${cdnBase}/${encodeURIComponent(ipaFile)}`
     : `https://github.com/${repo}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(ipaFile)}`;
 
+const notesArg = (args.notes || "").trim();
+const notesFile = (args["notes-file"] || "").trim();
+const defaultNotes =
+  `Airhand ${tag} (Build ${buildVersion})\n` +
+  `• 集成上游 RIV v0.1.2 无损像素编码与 Mac↔Win Command/Ctrl 智能映射、VMware 扫描码与软光标修复\n` +
+  `• 全面加固 iOS 交互：修复横屏左键拖拽防卡死、自由组合键盘横屏可滚动、侧边抽屉防误关、双指双击/三指手势冲突，新增远程文件重命名/排序/取消传输/相册直传与剪贴板双向自动同步\n` +
+  `• 账号服务支持 HTTP Range 断点续传与 ETag 缓存、TLS 证书热重载、内置自托管更新镜像源\n` +
+  `• IPv6 优先打洞稳定性增强、自动重连退避优化、Wi-Fi/5G 切网自动重连`;
+const localizedDescription = notesFile && existsSync(notesFile)
+  ? readFileSync(notesFile, "utf8").trim()
+  : notesArg || defaultNotes;
+
 const newEntry = {
   version: shortVersion,
   buildVersion: String(buildVersion),
   date: nowIso,
-  localizedDescription:
-    `Airhand ${tag} (Build ${buildVersion})\n` +
-    `• 全新横屏左右双翼极窄操控栏（可自动淡出并贴边收起，彻底释放底部任务栏/终端视野）与全新多指手势（双击不松手框选拖拽、双指双击缩放、三指横滑切桌面）\n` +
-    `• 全新 iOS 原生「远程文件浏览器」：浏览/搜索远端电脑目录树、下载分享到手机文件、上传本地文件、新建文件夹与删除，实时显示传输速度\n` +
-    `• 修复远程终端中文输入法吃掉 Ctrl+字母 组合键问题，新增 ^D/^L/^R 快捷按键；会话与终端期间屏幕常亮，菜单新增一键「刷新画面」与「锁定电脑」\n` +
-    `• 首页云设备新增「全部/在线」筛选与一键「仅观看」；新增扩展屏四方位摆放（左/右/上/下）及 4G/5G 公网 IPv6 直连打洞优先级优化`,
+  localizedDescription,
   downloadURL,
   size: ipaSize,
   minOSVersion: "17.0",

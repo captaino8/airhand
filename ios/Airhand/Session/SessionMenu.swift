@@ -10,6 +10,7 @@ struct SessionMenuActions {
     var fit: () -> Void
     var rotate: (() -> Void)?
     var files: () -> Void
+    var photos: (() -> Void)? = nil
     var browseFiles: (() -> Void)? = nil
     var refreshFrame: (() -> Void)? = nil
     var lockRemote: (() -> Void)? = nil
@@ -256,6 +257,9 @@ struct SessionMenu: View {
             if !session.viewOnly {
                 tile("doc.badge.arrow.up", L.t("menu_files")) { actions.files() }
             }
+            if let photos = actions.photos {
+                tile("photo.on.rectangle.angled", "发照片") { photos() }
+            }
             if let refresh = actions.refreshFrame {
                 tile("arrow.clockwise.circle", "刷新画面") { refresh() }
             }
@@ -346,7 +350,7 @@ struct SessionMenu: View {
             }
             if !session.viewOnly {
                 Divider().overlay(Theme.stroke).padding(.leading, 50)
-                NavigationLink { ClipboardPage(app: app, session: session) } label: { row("doc.on.clipboard", L.t("menu_clipboard")) }
+                NavigationLink { ClipboardPage(app: app, session: session, ui: ui) } label: { row("doc.on.clipboard", L.t("menu_clipboard")) }
             }
             if session.displays.count > 1 && session.extensionSize == nil {
                 Divider().overlay(Theme.stroke).padding(.leading, 50)
@@ -558,7 +562,7 @@ struct ShortcutsPage: View {
     }
 }
 
-// ───────────────────────────── 画质与分辨率（统一 UU 远程风格） ─────────────────────────────
+// ───────────────────────────── 画质与分辨率（统一控制面板） ─────────────────────────────
 
 private struct CuratedResolution: Identifiable {
     let id: String
@@ -584,6 +588,8 @@ struct QualityPage: View {
     @State private var screen = ExtensionResolution.localScreen()
     @State private var winScale: Int = 0
     @State private var showAdvanced = false
+    @State private var draftBitrateMbps: Double = 14
+    @State private var draggingBitrate = false
 
     private let fpsOptions = [30, 60, 90, 120, 144]
     private let quickBitrates = [8000, 14000, 30000, 50000]
@@ -629,6 +635,12 @@ struct QualityPage: View {
         .toolbar(.visible, for: .navigationBar)
         .onAppear {
             if let vd = session.virtualDisplay { winScale = vd.scale }
+            draftBitrateMbps = Double(max(1000, min(100_000, session.quality.kbps))) / 1000.0
+        }
+        .onChange(of: session.quality.kbps) { _, newKbps in
+            if !draggingBitrate {
+                draftBitrateMbps = Double(max(1000, min(100_000, newKbps))) / 1000.0
+            }
         }
         .onGeometryChange(for: CGSize.self) { $0.size } action: { _ in screen = .localScreen() }
     }
@@ -931,21 +943,25 @@ struct QualityPage: View {
                             HStack {
                                 Text("码率上限").font(.caption).foregroundStyle(Theme.sub)
                                 Spacer()
-                                Text(session.quality.kbps >= 1000 ? "\(session.quality.kbps / 1000) Mbps" : "\(session.quality.kbps) kbps")
+                                Text("\(Int(draftBitrateMbps.rounded())) Mbps")
                                     .font(.subheadline.weight(.semibold)).monospacedDigit()
                                     .foregroundStyle(Theme.c3)
                             }
                             Slider(
-                                value: Binding(
-                                    get: { Double(max(1000, min(100_000, session.quality.kbps))) / 1000.0 },
-                                    set: { mbps in
-                                        var q = session.quality
-                                        q.kbps = Int(mbps.rounded()) * 1000
-                                        session.setQuality(q)
-                                    }
-                                ),
+                                value: $draftBitrateMbps,
                                 in: 1...100,
-                                step: 1
+                                step: 1,
+                                onEditingChanged: { editing in
+                                    draggingBitrate = editing
+                                    if !editing {
+                                        let targetKbps = Int(draftBitrateMbps.rounded()) * 1000
+                                        if targetKbps != session.quality.kbps {
+                                            var q = session.quality
+                                            q.kbps = targetKbps
+                                            session.setQuality(q)
+                                        }
+                                    }
+                                }
                             )
                             .tint(Theme.c2)
 
@@ -953,6 +969,7 @@ struct QualityPage: View {
                                 ForEach(quickBitrates, id: \.self) { kbps in
                                     let active = session.quality.kbps == kbps
                                     Button {
+                                        draftBitrateMbps = Double(kbps) / 1000.0
                                         var q = session.quality
                                         q.kbps = kbps
                                         session.setQuality(q)
@@ -1043,10 +1060,23 @@ struct QualityPage: View {
 struct ClipboardPage: View {
     let app: AppModel
     let session: RemoteSession
+    let ui: SessionUIState
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         List {
+            Section {
+                Toggle(isOn: Binding(
+                    get: { !ui.clipboardPaused },
+                    set: { ui.clipboardPaused = !$0 }
+                )) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("自动同步剪贴板").foregroundStyle(Theme.text)
+                        Text("切回 Airhand 时自动把本机新复制的文本发给远端").font(.caption).foregroundStyle(Theme.sub)
+                    }
+                }
+                .tint(Theme.c2)
+            }
             Section {
                 Button { send(type: false) } label: { item("doc.on.clipboard", "clipboard_send", "clipboard_send_desc") }
                 Button { send(type: true) } label: { item("keyboard.badge.ellipsis", "clipboard_type", "clipboard_type_desc") }

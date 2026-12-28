@@ -103,6 +103,7 @@ final class Gestures {
     private var lastTwoTapT: Double = 0, lastTwoTapPt: CGPoint = .zero
     private var pendingTwoTapRightClick: DispatchWorkItem?
     private var threeStartCx: CGFloat = 0, threeStartCy: CGFloat = 0
+    private var threeLastCx: CGFloat = 0, threeLastCy: CGFloat = 0
     private var threeSwiped = false
 
     static let longPressMs = 450.0, tapMs = 350.0, twoTapMs = 300.0, threeTapMs = 400.0, passthroughDelayMs = 60.0
@@ -125,6 +126,11 @@ final class Gestures {
 
     func down(_ p: P, _ t: Double) {
         stopFling()
+        if pendingTwoTapRightClick != nil {
+            pendingTwoTapRightClick?.cancel()
+            pendingTwoTapRightClick = nil
+            lastTwoTapT = 0
+        }
         guard let out else { return }
         if mode == .multitouch {
             kind = .many
@@ -150,7 +156,10 @@ final class Gestures {
         switch mode {
         case .multitouch: break
         case .trackpad:
-            longTimer = after(Self.tapMs) { [weak self] in self?.onLongPress() }
+            // 双击拖拽就绪时不启动长按右键计时，避免第二下短暂停顿后误触发右键
+            if !doubleTapDragArmed {
+                longTimer = after(Self.tapMs) { [weak self] in self?.onLongPress() }
+            }
         case .touch:
             if !relative, let r = out.toRemote(p.pt) {
                 setCursor(r.x, r.y)
@@ -210,6 +219,8 @@ final class Gestures {
             let c = multiCentroid(ps)
             threeStartCx = c.x
             threeStartCy = c.y
+            threeLastCx = c.x
+            threeLastCy = c.y
             return
         }
         if kind == .one {
@@ -244,14 +255,18 @@ final class Gestures {
         case .one: if let p = ps.first { moveOne(p, t) }
         case .two: if ps.count >= 2 { moveTwo(ps, t) }
         case .many:
-            if threeFingerSwipeDesktop && !threeSwiped && ps.count >= 3 && mode != .passthrough {
+            if ps.count >= 3 {
                 let c = multiCentroid(ps)
-                let dx = c.x - threeStartCx
-                let dy = c.y - threeStartCy
-                if abs(dx) >= 48 && abs(dx) > abs(dy) * 1.5 {
-                    threeSwiped = true
-                    out.haptic()
-                    out.switchDesktop(next: dx < 0)
+                threeLastCx = c.x
+                threeLastCy = c.y
+                if threeFingerSwipeDesktop && !threeSwiped && mode != .passthrough {
+                    let dx = c.x - threeStartCx
+                    let dy = c.y - threeStartCy
+                    if abs(dx) >= 48 && abs(dx) > abs(dy) * 1.5 {
+                        threeSwiped = true
+                        out.haptic()
+                        out.switchDesktop(next: dx < 0)
+                    }
                 }
             }
         default: break
@@ -389,7 +404,8 @@ final class Gestures {
             if tap {
                 let pt = CGPoint(x: twoStartCx, y: twoStartCy)
                 if twoFingerDoubleTapZoom && mode != .passthrough {
-                    if lastTwoTapT > 0 && (t - lastTwoTapT) <= 320 && hypot(pt.x - lastTwoTapPt.x, pt.y - lastTwoTapPt.y) <= 64 {
+                    // 双击判定窗口 (250ms) 严格小于延迟右键窗口 (270ms)，绝不出现先发右键再缩放的冲突。
+                    if lastTwoTapT > 0 && (t - lastTwoTapT) <= 250 && hypot(pt.x - lastTwoTapPt.x, pt.y - lastTwoTapPt.y) <= 64 {
                         pendingTwoTapRightClick?.cancel()
                         pendingTwoTapRightClick = nil
                         lastTwoTapT = 0
@@ -398,12 +414,19 @@ final class Gestures {
                     } else {
                         lastTwoTapT = t
                         lastTwoTapPt = pt
+                        let capturedX = cursorX
+                        let capturedY = cursorY
                         pendingTwoTapRightClick?.cancel()
-                        pendingTwoTapRightClick = after(210) { [weak self] in
+                        pendingTwoTapRightClick = after(270) { [weak self] in
                             guard let self, let out = self.out else { return }
                             self.pendingTwoTapRightClick = nil
+                            self.lastTwoTapT = 0
                             out.haptic()
-                            if self.mode == .touch, let r = out.toRemote(pt) { self.setCursor(r.x, r.y) }
+                            if self.mode == .touch, let r = out.toRemote(pt) {
+                                self.setCursor(r.x, r.y)
+                            } else {
+                                self.setCursor(capturedX, capturedY)
+                            }
                             self.click("right")
                         }
                     }
@@ -417,7 +440,10 @@ final class Gestures {
             }
             kind = .done
         } else if kind == .many && remaining == 2 {
-            if !threeSwiped && maxFingers == 3 && t - startT < Self.threeTapMs { out.toggleKeyboard() }
+            let moved3 = hypot(threeLastCx - threeStartCx, threeLastCy - threeStartCy)
+            if !threeSwiped && maxFingers == 3 && t - startT < Self.threeTapMs && moved3 < slop * 2.5 {
+                out.toggleKeyboard()
+            }
             kind = .done
         }
     }

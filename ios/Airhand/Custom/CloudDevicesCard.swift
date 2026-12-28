@@ -1,4 +1,4 @@
-// UU-Remote–inspired Account login/register card and profile sheet for iOS.
+// Account login/register card and profile sheet for iOS.
 // Uses unified `AccountStore` from `AppModel`; hides technical Sidecar URL behind an optional disclosure.
 
 import SwiftUI

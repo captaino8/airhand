@@ -135,37 +135,72 @@ fn describe(e: ureq::Error) -> String {
 }
 
 /// 这个通道上的发布：正式版问 GitHub 标成"最新"的那一个（发布流程把每个正式版标成最新），预发布版要最近的 30 个
+/// 优先尝试从自托管账号服的 `/updates/releases.json` 拉取更新列表（国内直连无 GitHub 限流）。
+pub(super) fn mirror_releases(
+    agent: &ureq::Agent,
+    server_base: &str,
+) -> Result<Vec<GhRelease>, String> {
+    let url = format!("{}/updates/releases.json", server_base.trim_end_matches('/'));
+    let mut resp = agent
+        .get(&url)
+        .header("Accept", "application/json")
+        .call()
+        .map_err(describe)?;
+    let text = resp
+        .body_mut()
+        .with_config()
+        .limit(4 << 20)
+        .read_to_string()
+        .map_err(describe)?;
+    serde_json::from_str::<Vec<GhRelease>>(&text)
+        .map_err(|e| format!("unexpected mirror releases payload: {e}"))
+}
+
+/// 从 GitHub API 查发布列表（正式版与预发布均拉取最近 15 个，避免仅含单平台的 latest 遮蔽其它平台，
+/// 并携带 `If-None-Match` ETag 避免触发 60 req/hr 匿名限流）。
 pub(super) fn releases(
     agent: &ureq::Agent,
     repo: &str,
-    channel: Channel,
+    _channel: Channel,
+    cache: &mut Option<(String, Vec<GhRelease>)>,
 ) -> Result<Vec<GhRelease>, String> {
-    let url = match channel {
-        Channel::Stable => format!("https://api.github.com/repos/{repo}/releases/latest"),
-        Channel::Prerelease => format!("https://api.github.com/repos/{repo}/releases?per_page=30"),
-    };
-    let resp = agent
+    let url = format!("https://api.github.com/repos/{repo}/releases?per_page=15");
+    let mut req = agent
         .get(&url)
         .header("Accept", "application/vnd.github+json")
-        .header("X-GitHub-Api-Version", "2022-11-28")
-        .call();
+        .header("X-GitHub-Api-Version", "2022-11-28");
+    if let Some((etag, _)) = cache.as_ref() {
+        req = req.header("If-None-Match", etag);
+    }
+    let resp = req.call();
     let mut resp = match resp {
+        Ok(r) if r.status().as_u16() == 304 => {
+            if let Some((_, list)) = cache.as_ref() {
+                return Ok(list.clone());
+            }
+            return Ok(Vec::new());
+        }
         Ok(r) => r,
-        // 还没有正式版
-        Err(ureq::Error::StatusCode(404)) if channel == Channel::Stable => return Ok(Vec::new()),
+        Err(ureq::Error::StatusCode(404)) => return Ok(Vec::new()),
         Err(e) => return Err(describe(e)),
     };
+    let next_etag = resp
+        .headers()
+        .get("etag")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
     let text = resp
         .body_mut()
         .with_config()
         .limit(8 << 20)
         .read_to_string()
         .map_err(describe)?;
-    let parsed = match channel {
-        Channel::Stable => serde_json::from_str::<GhRelease>(&text).map(|r| vec![r]),
-        Channel::Prerelease => serde_json::from_str::<Vec<GhRelease>>(&text),
-    };
-    parsed.map_err(|e| format!("unexpected answer from GitHub: {e}"))
+    let parsed: Vec<GhRelease> =
+        serde_json::from_str(&text).map_err(|e| format!("unexpected answer from GitHub: {e}"))?;
+    if let Some(etag) = next_etag {
+        *cache = Some((etag, parsed.clone()));
+    }
+    Ok(parsed)
 }
 
 /// 下载目录在哪里：临时目录；Linux 上是只有本用户能进的 `XDG_RUNTIME_DIR`（`/tmp` 里别的用户可能抢先建同名的东西）
@@ -237,6 +272,7 @@ impl Download {
 pub(super) fn download(
     agent: &ureq::Agent,
     asset: &Asset,
+    cancel: &std::sync::atomic::AtomicBool,
     mut progress: impl FnMut(u64, u64),
 ) -> Result<Download, UpdateProblem> {
     let net = |e: ureq::Error| UpdateProblem::Network {
@@ -277,6 +313,13 @@ pub(super) fn download(
     let mut buf = vec![0u8; 64 * 1024];
     let mut received = 0u64;
     loop {
+        if cancel.load(std::sync::atomic::Ordering::Acquire) {
+            drop(file);
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(UpdateProblem::Network {
+                detail: "cancelled".into(),
+            });
+        }
         let n = match reader.read(&mut buf) {
             Ok(0) => break,
             Ok(n) => n,

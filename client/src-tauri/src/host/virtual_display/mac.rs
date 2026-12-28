@@ -904,7 +904,7 @@ fn run() {
     let mut saved_physical: Option<(CGDirectDisplayID, Mode)> = None;
     let mut applied_desktop: Option<airhand_proto::session::VirtualDisplaySettings> = None;
     let mut failed_desktop: Option<airhand_proto::session::VirtualDisplaySettings> = None;
-    // 当物理屏/HDMI诱骗器原生不支持目标分辨率或 HiDPI 时，用 CGVirtualDisplay 做主镜像屏（同 BetterDisplay / UU 远程）
+    // 当物理屏/HDMI诱骗器原生不支持目标分辨率或 HiDPI 时，用 CGVirtualDisplay 做主镜像屏
     let mut mirrored_physical: Vec<CGDirectDisplayID> = Vec::new();
     let unmirror_physical = |list: &mut Vec<CGDirectDisplayID>| {
         if list.is_empty() {

@@ -39,7 +39,7 @@ struct ExtensionPositionPicker: View {
     }
 }
 
-/// 首页（UU 远程移动端风格）：账号与我的设备优先，同账号免协助码一键直连；远程协助码收进顶部切换页。
+/// 首页：账号与我的设备优先，同账号免协助码一键直连；远程协助码收进顶部切换页。
 struct ConnectView: View {
     enum HomeSection: String, CaseIterable {
         case devices = "我的设备"
@@ -613,9 +613,15 @@ struct ConnectView: View {
                     .buttonBorderShape(.roundedRectangle(radius: 12))
                     .tint(Theme.cardHi)
                     Spacer()
-                    if Code.parse(digits) != nil {
+                    if let code = Code.parse(digits) {
                         Button {
-                            if connecting || connectingTerminal {
+                            if connectingTerminal {
+                                if let t = app.terminals.first(where: { $0.code == code }) {
+                                    app.closeTerminal(t)
+                                } else {
+                                    app.connectingTerminalCode = nil
+                                }
+                            } else if connecting {
                                 app.closeSession()
                             } else {
                                 submit()
@@ -701,7 +707,7 @@ struct ConnectView: View {
     }
 }
 
-/// UU 远程风格云端设备卡片（同账号免协助码一键直连）
+/// 云端设备卡片（同账号免协助码一键直连）
 private struct CloudDeviceCardRow: View {
     @Bindable var app: AppModel
     let device: CloudAccountDevice
@@ -712,96 +718,147 @@ private struct CloudDeviceCardRow: View {
 
     private var osKind: OsKind { OsKind.of(device.os.isEmpty ? device.platform : device.os) }
     private var canConnect: Bool { device.online && device.controlCode.count == 6 }
-    private var connecting: Bool { app.connectingCode == device.controlCode || app.connectingTerminalCode == device.controlCode }
+    private var connectingDesktop: Bool { app.connectingCode == device.controlCode }
+    private var connectingTerminal: Bool { app.connectingTerminalCode == device.controlCode }
+    private var connecting: Bool { connectingDesktop || connectingTerminal }
+    private var waitingDesktop: Bool {
+        if let s = app.session, s.code == device.controlCode, case .waitingHost = s.phase { return true }
+        return false
+    }
+    private var waitingTerminal: TerminalSession? {
+        app.terminals.first { t in
+            guard t.code == device.controlCode, !t.presented else { return false }
+            if case .waitingHost = t.phase { return true }
+            return false
+        }
+    }
+    private var waiting: Bool { waitingDesktop || waitingTerminal != nil }
+
+    private func cancelPending() {
+        if let t = waitingTerminal ?? (connectingTerminal ? app.terminals.first(where: { $0.code == device.controlCode }) : nil) {
+            app.closeTerminal(t)
+        } else {
+            app.closeSession()
+        }
+    }
 
     var body: some View {
-        Button {
-            guard canConnect else { return }
-            if connecting {
-                app.closeSession()
-            } else {
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                onConnect(false)
-            }
-        } label: {
-            HStack(spacing: 14) {
-                ZStack(alignment: .bottomTrailing) {
-                    DeviceIcon(os: osKind, size: 48)
-                        .opacity(device.online ? 1 : 0.55)
-                    Circle()
-                        .fill(device.online ? Theme.good : Theme.faint)
-                        .frame(width: 12, height: 12)
-                        .overlay(Circle().stroke(Theme.card, lineWidth: 2))
-                        .offset(x: 2, y: 2)
+        HStack(spacing: 14) {
+            Button {
+                guard canConnect else { return }
+                if connecting || waiting {
+                    cancelPending()
+                } else {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    onConnect(false)
                 }
-
-                VStack(alignment: .leading, spacing: 5) {
-                    HStack(spacing: 6) {
-                        Text(device.displayName)
-                            .font(.headline)
-                            .foregroundStyle(device.online ? Theme.text : Theme.sub)
-                            .lineLimit(1)
-                        if device.locked && device.online {
-                            Text("已锁屏")
-                                .font(.caption2.weight(.semibold))
-                                .foregroundStyle(Theme.warn)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Theme.warn.opacity(0.16), in: Capsule())
-                        }
+            } label: {
+                HStack(spacing: 14) {
+                    ZStack(alignment: .bottomTrailing) {
+                        DeviceIcon(os: osKind, size: 48)
+                            .opacity(device.online ? 1 : 0.55)
+                        Circle()
+                            .fill(device.online ? Theme.good : Theme.faint)
+                            .frame(width: 12, height: 12)
+                            .overlay(Circle().stroke(Theme.card, lineWidth: 2))
+                            .offset(x: 2, y: 2)
                     }
 
-                    HStack(spacing: 6) {
-                        Text(device.online ? (device.os.isEmpty ? device.platform : device.os) : "离线")
-                            .font(.caption)
-                            .foregroundStyle(device.online ? Theme.sub : Theme.faint)
-                            .lineLimit(1)
-                        if device.online && device.controlCode.count == 6 {
-                            Text("·")
-                                .font(.caption)
-                                .foregroundStyle(Theme.faint)
-                            Text(Code.format(device.controlCode))
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(Theme.faint)
-                        }
-                    }
-                }
-
-                Spacer(minLength: 6)
-
-                if connecting {
-                    ProgressView().tint(Theme.c3).frame(width: 60, height: 34)
-                } else if canConnect {
-                    HStack(spacing: 8) {
-                        if !osKind.isPhone {
-                            Button {
-                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                                onTerminal()
-                            } label: {
-                                Image(systemName: "terminal")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(Theme.c3)
-                                    .frame(width: 34, height: 34)
-                                    .background(Theme.cardHi, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.stroke))
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 6) {
+                            Text(device.displayName)
+                                .font(.headline)
+                                .foregroundStyle(device.online ? Theme.text : Theme.sub)
+                                .lineLimit(1)
+                            if device.locked && device.online {
+                                Text("已锁屏")
+                                    .font(.caption2.weight(.semibold))
+                                    .foregroundStyle(Theme.warn)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Theme.warn.opacity(0.16), in: Capsule())
                             }
-                            .buttonStyle(.plain)
                         }
 
+                        if waiting {
+                            Text(L.t("device_waiting"))
+                                .font(.caption)
+                                .foregroundStyle(Theme.warn)
+                        } else {
+                            HStack(spacing: 6) {
+                                Text(device.online ? (device.os.isEmpty ? device.platform : device.os) : "离线")
+                                    .font(.caption)
+                                    .foregroundStyle(device.online ? Theme.sub : Theme.faint)
+                                    .lineLimit(1)
+                                if device.online && device.controlCode.count == 6 {
+                                    Text("·")
+                                        .font(.caption)
+                                        .foregroundStyle(Theme.faint)
+                                    Text(Code.format(device.controlCode))
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(Theme.faint)
+                                }
+                            }
+                        }
+                    }
+                    Spacer(minLength: 4)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            if connecting || waiting {
+                Button {
+                    cancelPending()
+                } label: {
+                    HStack(spacing: 6) {
+                        if connecting { ProgressView().controlSize(.mini).tint(Theme.c3) }
+                        Text(L.t("cancel"))
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Theme.sub)
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(height: 34)
+                    .background(Theme.cardHi, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.stroke))
+                }
+                .buttonStyle(.plain)
+            } else if canConnect {
+                HStack(spacing: 8) {
+                    if !osKind.isPhone {
                         Button {
                             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            onConnect(true)
+                            onTerminal()
                         } label: {
-                            Image(systemName: "eye")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(Theme.sub)
+                            Image(systemName: "terminal")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Theme.c3)
                                 .frame(width: 34, height: 34)
                                 .background(Theme.cardHi, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.stroke))
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("仅观看")
+                        .accessibilityLabel(L.t("terminal_open"))
+                    }
 
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        onConnect(true)
+                    } label: {
+                        Image(systemName: "eye")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Theme.sub)
+                            .frame(width: 34, height: 34)
+                            .background(Theme.cardHi, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.stroke))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("仅观看")
+
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        onConnect(false)
+                    } label: {
                         Text("连接")
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.white)
@@ -809,35 +866,35 @@ private struct CloudDeviceCardRow: View {
                             .frame(height: 34)
                             .background(Theme.gradient, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
-                } else if !device.macAddrs.isEmpty {
-                    Button {
-                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        onWake()
-                    } label: {
-                        Label("唤醒", systemImage: "power")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(Theme.c3)
-                            .padding(.horizontal, 12)
-                            .frame(height: 34)
-                            .background(Theme.cardHi, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.c3.opacity(0.35)))
-                    }
                     .buttonStyle(.plain)
-                } else {
-                    Text("离线")
-                        .font(.caption)
-                        .foregroundStyle(Theme.faint)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(Theme.cardHi, in: Capsule())
                 }
+            } else if !device.macAddrs.isEmpty {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    onWake()
+                } label: {
+                    Label("唤醒", systemImage: "power")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.c3)
+                        .padding(.horizontal, 12)
+                        .frame(height: 34)
+                        .background(Theme.cardHi, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(Theme.c3.opacity(0.35)))
+                }
+                .buttonStyle(.plain)
+            } else {
+                Text("离线")
+                    .font(.caption)
+                    .foregroundStyle(Theme.faint)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Theme.cardHi, in: Capsule())
             }
-            .padding(14)
-            .background(Theme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(device.online ? Theme.c2.opacity(0.22) : Theme.stroke))
         }
-        .buttonStyle(.plain)
+        .padding(14)
+        .background(Theme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous)
+            .stroke(waiting ? Theme.warn.opacity(0.45) : (device.online ? Theme.c2.opacity(0.22) : Theme.stroke)))
         .contextMenu {
             if canConnect {
                 Button { onConnect(false) } label: { Label("远程控制", systemImage: "display") }

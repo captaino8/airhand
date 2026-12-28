@@ -7,6 +7,7 @@ struct SessionOverlay: View {
     let session: RemoteSession
     let ui: SessionUIState
     let close: () -> Void
+    var reconnect: (() -> Void)? = nil
 
     var body: some View {
         ZStack {
@@ -28,9 +29,13 @@ struct SessionOverlay: View {
                     } else {
                         spinner(L.t("session_waiting_video"))
                     }
-                case .reconnecting:
+                case .reconnecting(let p):
                     spinner(L.t("session_reconnecting"))
-                    button(L.t("disconnect"), close)
+                    Text(Messages.problem(p)).font(.footnote).foregroundStyle(Theme.sub).multilineTextAlignment(.center)
+                    HStack(spacing: 12) {
+                        button("立即重试") { session.retryNow() }
+                        button(L.t("disconnect"), close)
+                    }
                 case .waitingHost:
                     DeviceIcon(os: session.os, size: 64).opacity(0.7)
                     Text(L.t("session_waiting_host", session.hostName)).font(.title3.weight(.semibold)).foregroundStyle(.white)
@@ -43,7 +48,12 @@ struct SessionOverlay: View {
                     Image(systemName: "bolt.horizontal.circle").font(.system(size: 48)).foregroundStyle(Theme.sub)
                     Text(L.t("session_ended")).font(.title3.weight(.semibold)).foregroundStyle(.white)
                     Text(Messages.problem(p)).font(.subheadline).foregroundStyle(Theme.sub).multilineTextAlignment(.center)
-                    button(L.t("close"), close)
+                    HStack(spacing: 12) {
+                        if let reconnect {
+                            Button("重新连接", action: reconnect).buttonStyle(PrimaryButtonStyle(enabled: true))
+                        }
+                        button(L.t("close"), close)
+                    }
                 case .closed:
                     EmptyView()
                 }
@@ -233,6 +243,7 @@ struct PortraitControlDock: View {
                     .font(.system(size: 10.5, weight: .medium))
                     .foregroundStyle(active ? Theme.c3 : Theme.sub)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.75)
             }
             .frame(maxWidth: .infinity, minHeight: 48)
             .contentShape(Rectangle())
@@ -259,23 +270,27 @@ struct LandscapeLeftWing: View {
     var body: some View {
         Group {
             if ui.wingsCollapsed {
-                // 贴边 10pt 极简微光把手：点一下或向右滑展开左右双翼
-                Capsule()
-                    .fill(Color(hex: 0x0F1320).opacity(0.84))
-                    .overlay(Capsule().stroke(Color.white.opacity(0.32), lineWidth: 1))
-                    .overlay(
-                        Capsule()
-                            .fill(Color.white.opacity(0.75))
-                            .frame(width: 3, height: 28)
-                    )
-                    .frame(width: 12, height: 68)
-                    .contentShape(Rectangle().inset(by: -10))
-                    .onTapGesture { expand() }
-                    .gesture(
-                        DragGesture(minimumDistance: 12)
-                            .onEnded { v in if v.translation.width > 14 { expand() } }
-                    )
-                    .shadow(color: .black.opacity(0.4), radius: 6, y: 2)
+                // 贴边极简微光把手（36×84 热区保证稳定点中），点一下或向右滑展开左右双翼
+                HStack(spacing: 0) {
+                    Capsule()
+                        .fill(Color(hex: 0x0F1320).opacity(0.84))
+                        .overlay(Capsule().stroke(Color.white.opacity(0.32), lineWidth: 1))
+                        .overlay(
+                            Capsule()
+                                .fill(Color.white.opacity(0.75))
+                                .frame(width: 3, height: 28)
+                        )
+                        .frame(width: 14, height: 68)
+                        .shadow(color: .black.opacity(0.4), radius: 6, y: 2)
+                    Spacer(minLength: 0)
+                }
+                .frame(width: 36, height: 84)
+                .contentShape(Rectangle())
+                .onTapGesture { expand() }
+                .gesture(
+                    DragGesture(minimumDistance: 12)
+                        .onEnded { v in if v.translation.width > 14 { expand() } }
+                )
             } else {
                 VStack(spacing: 4) {
                     if !session.viewOnly {
@@ -328,6 +343,19 @@ struct LandscapeLeftWing: View {
                         )
 
                         wingBtn("contextualmenu.and.cursorarrow", "右键") { ping(); onRightClick() }
+
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            withAnimation(.spring(duration: 0.24)) { ui.wingsCollapsed = true }
+                        } label: {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 12, weight: .bold))
+                                .foregroundStyle(.white.opacity(0.85))
+                                .frame(width: 38, height: 24)
+                                .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("收起侧边栏")
                     }
                 }
                 .padding(.vertical, 7)
@@ -400,25 +428,29 @@ struct LandscapeRightWing: View {
     var body: some View {
         Group {
             if ui.wingsCollapsed {
-                // 贴边 10pt 微光把手（带实时 P2P 绿点 / 中继青点），点一下或向左轻扫展开双翼
-                VStack(spacing: 6) {
-                    Circle()
-                        .fill(session.stats?.direct == true ? Theme.good : Theme.c3)
-                        .frame(width: 6, height: 6)
-                    Capsule()
-                        .fill(Color.white.opacity(0.75))
-                        .frame(width: 3, height: 28)
+                // 贴边微光把手（36×84 热区保证稳定点中，带实时 P2P 绿点 / 中继青点），点一下或向左轻扫展开双翼
+                HStack(spacing: 0) {
+                    Spacer(minLength: 0)
+                    VStack(spacing: 6) {
+                        Circle()
+                            .fill(session.stats?.direct == true ? Theme.good : Theme.c3)
+                            .frame(width: 6, height: 6)
+                        Capsule()
+                            .fill(Color.white.opacity(0.75))
+                            .frame(width: 3, height: 28)
+                    }
+                    .frame(width: 14, height: 68)
+                    .background(Color(hex: 0x0F1320).opacity(0.84), in: Capsule())
+                    .overlay(Capsule().stroke(Color.white.opacity(0.32), lineWidth: 1))
+                    .shadow(color: .black.opacity(0.4), radius: 6, y: 2)
                 }
-                .frame(width: 12, height: 68)
-                .background(Color(hex: 0x0F1320).opacity(0.84), in: Capsule())
-                .overlay(Capsule().stroke(Color.white.opacity(0.32), lineWidth: 1))
-                .contentShape(Rectangle().inset(by: -10))
+                .frame(width: 36, height: 84)
+                .contentShape(Rectangle())
                 .onTapGesture { expand() }
                 .gesture(
                     DragGesture(minimumDistance: 12)
                         .onEnded { v in if v.translation.width < -14 { expand() } }
                 )
-                .shadow(color: .black.opacity(0.4), radius: 6, y: 2)
             } else {
                 VStack(spacing: 4) {
                     // 更多菜单（集成 P2P/中继实时状态圆点，取代画面内漂浮圆球）
@@ -563,11 +595,11 @@ private struct WingScrollTrack: UIViewRepresentable {
 struct ZoomBadgePill: View {
     let ui: SessionUIState
     let onReset: () -> Void
-    @State private var visible = false
+    var onLayoutChange: (() -> Void)? = nil
 
     var body: some View {
         Group {
-            if ui.zoomScale > 1.05 && visible {
+            if ui.zoomScale > 1.05 && ui.zoomBadgeVisible {
                 Button {
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     onReset()
@@ -594,15 +626,20 @@ struct ZoomBadgePill: View {
                 .transition(.scale(scale: 0.92).combined(with: .opacity))
             }
         }
-        .animation(.easeOut(duration: 0.2), value: visible)
+        .animation(.easeOut(duration: 0.2), value: ui.zoomBadgeVisible)
         .task(id: ui.zoomPulse) {
             guard ui.zoomScale > 1.05 else {
-                visible = false
+                ui.zoomBadgeVisible = false
+                onLayoutChange?()
                 return
             }
-            visible = true
+            ui.zoomBadgeVisible = true
+            onLayoutChange?()
             try? await Task.sleep(for: .seconds(2.4))
-            if !Task.isCancelled { visible = false }
+            if !Task.isCancelled {
+                ui.zoomBadgeVisible = false
+                onLayoutChange?()
+            }
         }
         .preferredColorScheme(.dark)
     }
@@ -766,7 +803,7 @@ struct KeyBar: View {
     }
 }
 
-/// UU 远程风格双标签「组合快捷键 & 自由组合键盘」抽屉：
+/// 双标签「组合快捷键 & 自由组合键盘」抽屉：
 /// - Tab 0「常用组合键」：置顶「+ 新建组合快捷键」按钮 + 高对比度 2 列快捷网格 + 管理/排序；
 /// - Tab 1「自由组合键盘」：独立内置实体键布局（Ctrl / ⌘Cmd / ⌥Opt / Shift + QWERTY + F1-F12），彻底绕开中文输入法，任意多键组合随点随发。
 struct ShortcutInputPanel: View {
@@ -963,74 +1000,75 @@ struct ShortcutInputPanel: View {
 
     /// 内置实体键组合键盘：点修饰键（点 1 下单发，点 2 下锁定）+ 点任意字母/数字/功能键，彻底绕开中文输入法！
     private var freeComboKeyboardView: some View {
-        VStack(spacing: 6) {
-            // 修饰键栏（明确显示 Ctrl / ⌘Cmd / ⌥Opt / Shift）+ 实时状态
-            HStack(spacing: 5) {
-                comboModKey("ControlLeft")
-                comboModKey("MetaLeft")
-                comboModKey("AltLeft")
-                comboModKey("ShiftLeft")
-                comboKey("Esc", "Escape", width: 42)
-                comboKey("Tab", "Tab", width: 40)
-                Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    showFnLayer.toggle()
-                } label: {
-                    Text(showFnLayer ? "ABC" : "F1-12")
-                        .font(.caption.weight(.bold))
-                        .foregroundStyle(showFnLayer ? .white : Theme.c3)
-                        .frame(minWidth: 46, minHeight: 34)
-                        .background(showFnLayer ? Theme.c2 : Theme.c2.opacity(0.2),
-                                    in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(.horizontal, 8)
-            .padding(.top, 6)
-
-            if !state.activeModifiers.isEmpty {
-                HStack(spacing: 6) {
-                    Text("已按住：" + state.activeModifiers.map { KeyMap.label($0, os: os) }.joined(separator: " + "))
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(Theme.c3)
-                    Text("（再点一下任意键即发送组合）")
-                        .font(.caption2)
-                        .foregroundStyle(Theme.sub)
-                    Spacer()
-                    Button("清空") { state.clearModifiers() }
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(Theme.warn)
-                        .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 10)
-            }
-
-            if showFnLayer {
-                VStack(spacing: 6) {
-                    keyRow((1...6).map { ("F\($0)", "F\($0)") })
-                    keyRow((7...12).map { ("F\($0)", "F\($0)") })
-                    keyRow([("Home", "Home"), ("End", "End"), ("PgUp", "PageUp"), ("PgDn", "PageDown"), ("Del", "Delete"), ("PrtSc", "PrintScreen")])
-                    keyRow([("-", "Minus"), ("=", "Equal"), ("[", "BracketLeft"), ("]", "BracketRight"), ("\\", "Backslash"), (";", "Semicolon"), ("'", "Quote"), (",", "Comma"), (".", "Period"), ("/", "Slash")])
-                }
-                .padding(.horizontal, 8)
-                .padding(.bottom, 8)
-            } else {
-                VStack(spacing: 5) {
-                    keyRow(["1","2","3","4","5","6","7","8","9","0"].map { ($0, "Digit\($0)") } + [("⌫", "Backspace")])
-                    keyRow(["Q","W","E","R","T","Y","U","I","O","P"].map { ($0, "Key\($0)") })
-                    keyRow(["A","S","D","F","G","H","J","K","L"].map { ($0, "Key\($0)") } + [("Enter", "Enter")])
-                    keyRow(["Z","X","C","V","B","N","M"].map { ($0, "Key\($0)") } + [("↑", "ArrowUp"), ("Del", "Delete")])
-                    HStack(spacing: 5) {
-                        comboKey("空格 Space", "Space", flex: true)
-                        comboKey("←", "ArrowLeft", width: 42)
-                        comboKey("↓", "ArrowDown", width: 42)
-                        comboKey("→", "ArrowRight", width: 42)
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(spacing: 4) {
+                // 修饰键栏（明确显示 Ctrl / ⌘Cmd / ⌥Opt / Shift）+ 实时状态
+                HStack(spacing: 4) {
+                    comboModKey("ControlLeft")
+                    comboModKey("MetaLeft")
+                    comboModKey("AltLeft")
+                    comboModKey("ShiftLeft")
+                    comboKey("Esc", "Escape", width: 40)
+                    comboKey("Tab", "Tab", width: 38)
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        showFnLayer.toggle()
+                    } label: {
+                        Text(showFnLayer ? "ABC" : "F1-12")
+                            .font(.caption.weight(.bold))
+                            .foregroundStyle(showFnLayer ? .white : Theme.c3)
+                            .frame(minWidth: 44, minHeight: 30)
+                            .background(showFnLayer ? Theme.c2 : Theme.c2.opacity(0.2),
+                                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
+                    .buttonStyle(.plain)
                 }
                 .padding(.horizontal, 8)
-                .padding(.bottom, 8)
+                .padding(.top, 4)
+
+                if !state.activeModifiers.isEmpty {
+                    HStack(spacing: 6) {
+                        Text("已按住：" + state.activeModifiers.map { KeyMap.label($0, os: os) }.joined(separator: " + "))
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Theme.c3)
+                        Text("（再点一下任意键即发送组合）")
+                            .font(.caption2)
+                            .foregroundStyle(Theme.sub)
+                        Spacer()
+                        Button("清空") { state.clearModifiers() }
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(Theme.warn)
+                            .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 10)
+                }
+
+                if showFnLayer {
+                    VStack(spacing: 4) {
+                        keyRow((1...6).map { ("F\($0)", "F\($0)") })
+                        keyRow((7...12).map { ("F\($0)", "F\($0)") })
+                        keyRow([("Home", "Home"), ("End", "End"), ("PgUp", "PageUp"), ("PgDn", "PageDown"), ("Del", "Delete"), ("PrtSc", "PrintScreen")])
+                        keyRow([("-", "Minus"), ("=", "Equal"), ("[", "BracketLeft"), ("]", "BracketRight"), ("\\", "Backslash"), (";", "Semicolon"), ("'", "Quote"), (",", "Comma"), (".", "Period"), ("/", "Slash")])
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 8)
+                } else {
+                    VStack(spacing: 4) {
+                        keyRow(["1","2","3","4","5","6","7","8","9","0"].map { ($0, "Digit\($0)") } + [("⌫", "Backspace")])
+                        keyRow(["Q","W","E","R","T","Y","U","I","O","P"].map { ($0, "Key\($0)") })
+                        keyRow(["A","S","D","F","G","H","J","K","L"].map { ($0, "Key\($0)") } + [("Enter", "Enter")])
+                        keyRow(["Z","X","C","V","B","N","M"].map { ($0, "Key\($0)") } + [("↑", "ArrowUp"), ("Del", "Delete")])
+                        HStack(spacing: 4) {
+                            comboKey("空格 Space", "Space", flex: true)
+                            comboKey("←", "ArrowLeft", width: 42)
+                            comboKey("↓", "ArrowDown", width: 42)
+                            comboKey("→", "ArrowRight", width: 42)
+                        }
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.bottom, 8)
+                }
             }
-            Spacer(minLength: 0)
         }
     }
 
@@ -1053,7 +1091,7 @@ struct ShortcutInputPanel: View {
                 .foregroundStyle(.white)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
-                .frame(maxWidth: .infinity, minHeight: 34)
+                .frame(maxWidth: .infinity, minHeight: 30)
                 .background(
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(st == .off ? Color.white.opacity(0.14) : (st == .locked ? Theme.c2 : Theme.c2.opacity(0.6)))
@@ -1073,11 +1111,11 @@ struct ShortcutInputPanel: View {
             state.press(code)
         } label: {
             Text(label)
-                .font(.system(size: 13, weight: .semibold))
+                .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(.white)
                 .lineLimit(1)
                 .minimumScaleFactor(0.7)
-                .frame(maxWidth: flex ? .infinity : width, minHeight: 34)
+                .frame(maxWidth: flex ? .infinity : width, minHeight: 29)
                 .background(Color.white.opacity(0.13), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
         }
         .buttonStyle(.plain)

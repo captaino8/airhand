@@ -8,7 +8,7 @@ export interface Preset {
   settings: Omit<QualitySettings, "codec">;
 }
 
-/** 预设：参考 UU 远程清晰度档位（含码率标注），从省流到原画；码率是上限，画面静止时几乎不占带宽。 */
+/** 预设：清晰度档位（含码率标注），从省流到原画；码率是上限，画面静止时几乎不占带宽。 */
 export const PRESETS: Preset[] = [
   { id: "saver", settings: { fps: 24, bitrateKbps: 1500, maxShort: 720, adaptive: true } },
   { id: "text", settings: { fps: 15, bitrateKbps: 2000, maxShort: 0, adaptive: true } },

@@ -98,7 +98,7 @@ enum L {
         "update_auto": "自动检查更新", "update_auto_desc": "回到 Airhand 时检查（最多 6 小时一次）",
         "update_ios_note": "iOS 不允许 App 自己安装新版本：发布的 IPA 没有正式签名，要用 Sideloadly、AltStore 或自己的证书重新签名后覆盖安装。“下载”打开发布页面。",
         "update_found": "Airhand 有新版本 %@", "update_view": "查看",
-        // 画质预设（对齐桌面端 UU 远程风格）
+        // 画质预设（对齐桌面端清晰度档位）
         "preset_saver": "省流 · 1.5M", "preset_saver_desc": "720p · 24 fps · 1.5 Mbps，适合移动网络",
         "preset_balanced": "流畅 · 4M", "preset_balanced_desc": "1080p · 30 fps · 4 Mbps，日常轻量办公",
         "preset_smooth": "高清 · 8M", "preset_smooth_desc": "1080p · 60 fps · 8 Mbps，流畅清晰",

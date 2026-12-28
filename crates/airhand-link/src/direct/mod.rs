@@ -68,6 +68,9 @@ pub(crate) async fn candidates(
             continue;
         }
         if let Some(ip) = route_ip(to) {
+            if interfaces::is_low_priority_ipv4(ip) {
+                continue;
+            }
             let a = SocketAddr::new(ip, local.port());
             if !out.contains(&a) {
                 out.push(a);

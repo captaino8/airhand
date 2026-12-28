@@ -59,10 +59,17 @@ final class TerminalController: UIViewController {
         }
         view.addSubview(keyField)
 
-        overlayHost = UIHostingController(rootView: TerminalOverlay(session: session, close: { [weak self] in
-            guard let self else { return }
-            self.session.closeTab(self.session.active)
-        }))
+        overlayHost = UIHostingController(rootView: TerminalOverlay(
+            session: session,
+            closeTab: { [weak self] in
+                guard let self else { return }
+                self.session.closeTab(self.session.active)
+            },
+            disconnect: { [weak self] in
+                guard let self else { return }
+                self.app.closeTerminal(self.session)
+            }
+        ))
         overlayHost.view.backgroundColor = .clear
         addChild(overlayHost)
         view.addSubview(overlayHost.view)

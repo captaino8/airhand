@@ -11,7 +11,7 @@ import { allowClose, applyFullscreen, closeTab, loadDevices, reopenLast } from "
 import { api } from "./lib/api";
 import { supportedWebDecoders } from "./lib/codec";
 import { setLang, useLang } from "./lib/i18n";
-import { markPlatform } from "./lib/platform";
+import { markPlatform, OS } from "./lib/platform";
 import { isDesktop, observeServer, setPrefPersistHook, store, useStore } from "./lib/store";
 import { watchVisibility } from "./lib/visibility";
 import {
@@ -43,7 +43,8 @@ export function App() {
  * 正在控制对方时键盘归对方；仅观看时保留本机的标签页快捷键。
  */
 function shortcut(e: KeyboardEvent): boolean {
-  if (api.kind !== "desktop" || !e.ctrlKey || e.altKey || e.metaKey) return false;
+  const mod = OS === "mac" ? (e.metaKey && !e.ctrlKey) : (e.ctrlKey && !e.metaKey);
+  if (api.kind !== "desktop" || !mod || e.altKey) return false;
   const st = store.get();
   const active = st.sessions.find((s) => s.id === st.view);
   if (st.confirm || (active?.state === "live" && !(isDesktop(active) && active.viewOnly))) return false;

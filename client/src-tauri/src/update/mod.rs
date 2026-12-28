@@ -229,7 +229,7 @@ pub struct UpdateStatus {
 // ───────────────────────────── 选版本 ─────────────────────────────
 
 /// GitHub API 里的一个发布（只取用得到的字段）
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct GhRelease {
     pub tag_name: String,
     #[serde(default)]
@@ -242,7 +242,7 @@ pub struct GhRelease {
     pub assets: Vec<GhAsset>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct GhAsset {
     pub name: String,
     pub browser_download_url: String,
@@ -273,7 +273,24 @@ pub fn pick(
     repo: &str,
     suffix: &str,
 ) -> Option<Release> {
-    let download = format!("https://github.com/{repo}/releases/download/");
+    pick_with_mirror(releases, channel, current, repo, suffix, None)
+}
+
+/// 支持从 GitHub 官方发布源或自托管 `account-server` 的 `/updates/` 镜像源挑选匹配平台的最新版本（强制校验 SHA-256）。
+pub fn pick_with_mirror(
+    releases: Vec<GhRelease>,
+    channel: Channel,
+    current: &Version,
+    repo: &str,
+    suffix: &str,
+    mirror_base: Option<&str>,
+) -> Option<Release> {
+    let gh_download = format!("https://github.com/{repo}/releases/download/");
+    let mirror_download = mirror_base.map(|b| format!("{}/updates/", b.trim_end_matches('/')));
+    let allowed_asset = |url: &str| {
+        url.starts_with(&gh_download)
+            || mirror_download.as_deref().is_some_and(|m| url.starts_with(m))
+    };
     let page = format!("https://github.com/{repo}/releases/");
     releases
         .into_iter()
@@ -286,15 +303,13 @@ pub fn pick(
             }
             let name = format!("Airhand_{v}_{suffix}");
             let a = r.assets.iter().find(|a| a.name == name)?;
-            if !a.browser_download_url.starts_with(&download) {
+            if !allowed_asset(&a.browser_download_url) {
                 return None;
             }
             let sums = r
                 .assets
                 .iter()
-                .find(|a| {
-                    a.name == "SHA256SUMS.txt" && a.browser_download_url.starts_with(&download)
-                })
+                .find(|a| a.name == "SHA256SUMS.txt" && allowed_asset(&a.browser_download_url))
                 .map(|a| a.browser_download_url.clone());
             let release = Release {
                 version: v.to_string(),
@@ -345,12 +360,19 @@ enum Cmd {
 pub struct Updater {
     tx: mpsc::Sender<Cmd>,
     hub: StatusHub,
+    cancel_download: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Updater {
     /// 马上检查一次（托盘菜单、控制台里点的）
     pub fn check(&self) {
         let _ = self.tx.send(Cmd::Check { manual: true });
+    }
+
+    /// 取消正在下载中的更新包
+    pub fn cancel(&self) {
+        self.cancel_download
+            .store(true, std::sync::atomic::Ordering::Release);
     }
 
     /// 更新到找到的新版本。这一份不能自己装（或者刚才没有权限换掉它）时打开发布页面，手动下载
@@ -434,6 +456,7 @@ pub fn start(
 ) -> Option<Updater> {
     let repo = REPO?;
     let (tx, rx) = mpsc::channel();
+    let cancel_download = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let worker = Worker {
         hub: hub.clone(),
         repo,
@@ -441,6 +464,8 @@ pub fn start(
         restart: Box::new(restart),
         agent: install::agent(),
         declined: None,
+        cancel_download: cancel_download.clone(),
+        gh_cache: None,
     };
     let spawned = std::thread::Builder::new()
         .name("airhand-update".into())
@@ -449,7 +474,11 @@ pub fn start(
         warn!("can't start the updater: {e}");
         return None;
     }
-    Some(Updater { tx, hub })
+    Some(Updater {
+        tx,
+        hub,
+        cancel_download,
+    })
 }
 
 struct Worker {
@@ -460,6 +489,9 @@ struct Worker {
     agent: ureq::Agent,
     /// 上次用户没有授权安装的文件。只留在更新线程里，不放进界面的 UpdateState。
     declined: Option<install::Download>,
+    cancel_download: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// GitHub API ETag 缓存，避免 60 req/hr 匿名额度被耗尽
+    gh_cache: Option<(String, Vec<GhRelease>)>,
 }
 
 impl Worker {
@@ -519,7 +551,7 @@ impl Worker {
     }
 
     /// 检查。自动检查失败时不打扰：之前找到的新版本、已经是最新的结果留着
-    fn check(&self, manual: bool) {
+    fn check(&mut self, manual: bool) {
         let before = self.hub.borrow().update.state.clone();
         if matches!(
             before,
@@ -530,11 +562,22 @@ impl Worker {
         let channel = self.hub.borrow().update.channel;
         self.set(UpdateState::Checking);
         let current = Version::parse(crate::config::VERSION).expect("CARGO_PKG_VERSION is semver");
-        match install::releases(&self.agent, self.repo, channel) {
-            Ok(list) => {
-                let found = pick(list, channel, &current, self.repo, ASSET_SUFFIX);
+        let mirror = crate::custom::account::current_server_url();
+        let mirror_res = mirror
+            .as_deref()
+            .and_then(|base| install::mirror_releases(&self.agent, base).ok())
+            .filter(|list| !list.is_empty());
+        let fetched = if let Some(list) = mirror_res {
+            Ok((list, mirror.as_deref()))
+        } else {
+            install::releases(&self.agent, self.repo, channel, &mut self.gh_cache)
+                .map(|list| (list, None))
+        };
+        match fetched {
+            Ok((list, used_mirror)) => {
+                let found = pick_with_mirror(list, channel, &current, self.repo, ASSET_SUFFIX, used_mirror);
                 match &found {
-                    Some(r) => info!(version = r.version, "a new version is available"),
+                    Some(r) => info!(version = r.version, mirror = used_mirror.is_some(), "a new version is available"),
                     None => info!(channel = channel.code(), "Airhand is up to date"),
                 }
                 // 检查期间换了通道：这次的结果不算，按新的通道再查（Recheck 已经排着了）
@@ -566,6 +609,8 @@ impl Worker {
     }
 
     fn prepare_installer(&mut self, release: &Release) -> Result<install::Download, UpdateProblem> {
+        self.cancel_download
+            .store(false, std::sync::atomic::Ordering::Release);
         if let Some(file) = self.declined.take().and_then(|d| d.reuse(&release.asset)) {
             return Ok(file);
         }
@@ -592,7 +637,7 @@ impl Worker {
                 total,
             });
         };
-        install::download(&self.agent, &release.asset, progress)
+        install::download(&self.agent, &release.asset, &self.cancel_download, progress)
     }
 
     fn failed(&self, release: Release, problem: UpdateProblem) {
@@ -618,6 +663,10 @@ impl Worker {
         let Some(release) = release else { return };
         let file = match self.prepare_installer(&release) {
             Ok(f) => f,
+            Err(UpdateProblem::Network { ref detail }) if detail == "cancelled" => {
+                self.set(UpdateState::Available { release });
+                return;
+            }
             Err(p) => return self.failed(release, p),
         };
         info!(version = release.version, "installing the update");
@@ -874,6 +923,8 @@ mod tests {
             restart: Box::new(|| unreachable!()),
             agent,
             declined: None,
+            cancel_download: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            gh_cache: None,
         };
         let attempt = |w: &mut Worker, expected_requests| {
             w.install();
@@ -922,8 +973,10 @@ mod tests {
     fn live() {
         let agent = install::agent();
         let old = Version::parse("0.3.0").unwrap();
+        let mut gh_cache = None;
+        let cancel = std::sync::atomic::AtomicBool::new(false);
         for channel in [Channel::Stable, Channel::Prerelease] {
-            let list = install::releases(&agent, REPO, channel).unwrap();
+            let list = install::releases(&agent, REPO, channel, &mut gh_cache).unwrap();
             assert!(!list.is_empty(), "{channel:?}");
             let r = pick(list, channel, &old, REPO, ASSET_SUFFIX).unwrap();
             println!(
@@ -937,10 +990,10 @@ mod tests {
                 !Version::parse(&r.version).unwrap().pre.is_empty()
             );
         }
-        let list = install::releases(&agent, REPO, Channel::Prerelease).unwrap();
+        let list = install::releases(&agent, REPO, Channel::Prerelease, &mut gh_cache).unwrap();
         let r = pick(list, Channel::Prerelease, &old, REPO, ASSET_SUFFIX).unwrap();
         let mut last = 0;
-        let file = install::download(&agent, &r.asset, |got, total| {
+        let file = install::download(&agent, &r.asset, &cancel, |got, total| {
             assert!(got >= last && got <= total);
             last = got;
         })
@@ -949,12 +1002,12 @@ mod tests {
         // 没有 digest 时按 SHA256SUMS.txt 校验
         let mut by_sums = r.asset.clone();
         by_sums.sha256 = None;
-        let again = install::download(&agent, &by_sums, |_, _| {}).unwrap();
+        let again = install::download(&agent, &by_sums, &cancel, |_, _| {}).unwrap();
         // 校验值对不上：不要
         let mut wrong = r.asset.clone();
         wrong.sha256 = Some([0; 32]);
         assert_eq!(
-            install::download(&agent, &wrong, |_, _| {}),
+            install::download(&agent, &wrong, &cancel, |_, _| {}),
             Err(UpdateProblem::Corrupted)
         );
         for f in [file, again] {

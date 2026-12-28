@@ -359,6 +359,8 @@ export interface Updates {
   check(): Promise<void>;
   /** 下载、安装找到的新版本（不能自己装时打开发布页面） */
   install(): Promise<void>;
+  /** 取消正在下载中的更新包 */
+  cancel?(): Promise<void>;
   /** 在浏览器里打开发布页面 */
   openPage(): Promise<void>;
   setChannel(channel: UpdateChannel): Promise<void>;

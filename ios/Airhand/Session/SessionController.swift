@@ -87,12 +87,29 @@ final class KeyField: UITextField, UITextFieldDelegate {
         }
     }
 
+    func clearComposing() {
+        guard markedTextRange != nil || !(text ?? "").isEmpty else { return }
+        unmarkText()
+        text = ""
+        onComposing("")
+    }
+
     override func deleteBackward() {
         if (text ?? "").isEmpty { onBackspace() } else { super.deleteBackward() }
     }
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-        if markedTextRange == nil { onEnter() }
+        if markedTextRange != nil {
+            let raw = text ?? ""
+            unmarkText()
+            text = ""
+            onComposing("")
+            if !raw.isEmpty {
+                onText(raw)
+                return false
+            }
+        }
+        onEnter()
         return false
     }
 
@@ -117,14 +134,20 @@ final class KeyboardState {
     var mods: [String: Sticky] = [:]
     var composing = ""
     @ObservationIgnored var send: ([JSON]) -> Void = { _ in }
+    @ObservationIgnored var onModifierActivated: (() -> Void)?
 
     func state(_ m: String) -> Sticky { mods[m] ?? .off }
 
     func toggle(_ m: String) {
         switch state(m) {
-        case .off: mods[m] = .once
-        case .once: mods[m] = .locked
-        case .locked: mods[m] = .off
+        case .off:
+            mods[m] = .once
+            onModifierActivated?()
+        case .once:
+            mods[m] = .locked
+            onModifierActivated?()
+        case .locked:
+            mods[m] = .off
         }
     }
 
@@ -193,15 +216,20 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private var leftWingHost: UIHostingController<LandscapeLeftWing>?
     private var rightWingHost: UIHostingController<LandscapeRightWing>?
     private var wingLeftButtonHeld = false
+    private var virtualMouseHolding = false
     private var zoomBadgeHost: UIHostingController<ZoomBadgePill>!
     private var accessory: UIHostingController<KeyBar>!
+    private var accessoryContainer: AccessoryHostView!
     private var shortcutsInput: UIHostingController<ShortcutInputPanel>!
     private var shortcutsInputView: UIInputView!
+    private let clipboardSync = IOSClipboardCoordinator()
+    private let photoPickerSender = PhotoPickerSender()
 
     private var zoom: CGFloat = 1
     private var wasExtending = false
     private var offset: CGPoint = .zero
     private var preKeyboardView: (zoom: CGFloat, offset: CGPoint)?
+    private var userAdjustedDuringKeyboard = false
     private var keyboardHeight: CGFloat = 0
     /// 刚才系统键盘（连上面那排特殊键）有多高：快捷键面板和它一样高，换的时候画面不跳
     private var systemKeyboardHeight: CGFloat = 0
@@ -241,6 +269,8 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     required init?(coder: NSCoder) { fatalError() }
 
     deinit {
+        clipboardSync.stopForegroundSync()
+        session.onRemoteClipboard = nil
         gamepads?.release()
         DispatchQueue.main.async {
             UIApplication.shared.isIdleTimerDisabled = false
@@ -299,7 +329,9 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             self.app.games.setMouse(self.session.code, m)
         }
         virtualMouse.holding = { [weak self] held in
-            self?.gestures.virtualButtonHeld = held
+            guard let self else { return }
+            self.virtualMouseHolding = held
+            self.gestures.virtualButtonHeld = self.wingLeftButtonHeld || self.virtualMouseHolding
         }
         virtualMouse.onWheel = { [weak self] dx, dy in
             self?.wheel(dx, dy)
@@ -313,6 +345,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
         keyField.frame = CGRect(x: -100, y: -100, width: 10, height: 10)
         keyboard.send = { [weak self] e in self?.session.input(e) }
+        keyboard.onModifierActivated = { [weak self] in self?.keyField.clearComposing() }
         keyField.onText = { [weak self] t in self?.keyboard.text(t) }
         keyField.onBackspace = { [weak self] in self?.keyboard.press("Backspace") }
         keyField.onEnter = { [weak self] in self?.keyboard.press("Enter") }
@@ -343,10 +376,17 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             hide: { [weak self] in self?.setKeyboard(false) }
         ))
         accessory.view.backgroundColor = .clear
-        accessory.sizingOptions = [.intrinsicContentSize]
-        accessory.view.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: 54)
-        accessory.view.autoresizingMask = [.flexibleWidth]
-        keyField.inputAccessoryView = accessory.view
+        accessory.view.translatesAutoresizingMaskIntoConstraints = false
+        accessoryContainer = AccessoryHostView(frame: CGRect(x: 0, y: 0, width: view.bounds.width, height: 52))
+        accessoryContainer.autoresizingMask = [.flexibleWidth]
+        accessoryContainer.addSubview(accessory.view)
+        NSLayoutConstraint.activate([
+            accessory.view.topAnchor.constraint(equalTo: accessoryContainer.topAnchor),
+            accessory.view.leadingAnchor.constraint(equalTo: accessoryContainer.leadingAnchor),
+            accessory.view.trailingAnchor.constraint(equalTo: accessoryContainer.trailingAnchor),
+            accessory.view.bottomAnchor.constraint(equalTo: accessoryContainer.bottomAnchor)
+        ])
+        keyField.inputAccessoryView = accessoryContainer
         view.addSubview(keyField)
 
         menuButton.onTap = { [weak self] in self?.openMenu() }
@@ -364,13 +404,24 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         view.addSubview(bannerHost.view)
         bannerHost.didMove(toParent: self)
 
-        zoomBadgeHost = UIHostingController(rootView: ZoomBadgePill(ui: ui, onReset: { [weak self] in self?.fitScreen() }))
+        zoomBadgeHost = UIHostingController(rootView: ZoomBadgePill(
+            ui: ui,
+            onReset: { [weak self] in self?.fitScreen() },
+            onLayoutChange: { [weak self] in
+                DispatchQueue.main.async { self?.view.setNeedsLayout() }
+            }
+        ))
         zoomBadgeHost.view.backgroundColor = .clear
         addChild(zoomBadgeHost)
         view.addSubview(zoomBadgeHost.view)
         zoomBadgeHost.didMove(toParent: self)
 
-        overlayHost = UIHostingController(rootView: SessionOverlay(session: session, ui: ui, close: { [weak self] in self?.close() }))
+        overlayHost = UIHostingController(rootView: SessionOverlay(
+            session: session,
+            ui: ui,
+            close: { [weak self] in self?.close() },
+            reconnect: { [weak self] in self?.reconnectSession() }
+        ))
         overlayHost.view.backgroundColor = .clear
         addChild(overlayHost)
         view.addSubview(overlayHost.view)
@@ -391,10 +442,20 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         updateUnlockOverlayHitTesting()
 
         gestures.out = self
-        gestures.doubleTapDragEnabled = true
-        gestures.twoFingerDoubleTapZoom = true
-        gestures.threeFingerSwipeDesktop = true
+        gestures.doubleTapDragEnabled = app.settings.doubleTapDrag
+        gestures.twoFingerDoubleTapZoom = app.settings.twoFingerDoubleTapZoom
+        gestures.threeFingerSwipeDesktop = app.settings.threeFingerSwipeDesktop
         session.onCursor = { [weak self] c in self?.cursorChanged(c) }
+        clipboardSync.isPaused = ui.clipboardPaused
+        clipboardSync.onSendText = { [weak self] text in
+            guard let self, self.session.phase == .live, !self.session.viewOnly else { return }
+            self.session.sendClipboard(text)
+            self.app.show(L.t("clipboard_sent"))
+        }
+        session.onRemoteClipboard = { [weak self] text in
+            self?.clipboardSync.applyRemoteText(text)
+        }
+        clipboardSync.startForegroundSync()
 
         let hover = UIHoverGestureRecognizer(target: self, action: #selector(hover(_:)))
         view.addGestureRecognizer(hover)
@@ -424,7 +485,18 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         observe { [weak self] in self?.sessionChanged() }
         observe { [weak self] in self?.gameChanged() }
         observe { [weak self] in self?.gamepadsChanged() }
+        observe { [weak self] in self?.keyboardBarChanged() }
         cursorChanged(session.cursor)
+    }
+
+    private func keyboardBarChanged() {
+        let needsTall = !keyboard.activeModifiers.isEmpty || !keyboard.composing.isEmpty
+        let target: CGFloat = needsTall ? 80 : 52
+        guard accessoryContainer.desiredHeight != target else { return }
+        accessoryContainer.desiredHeight = target
+        accessoryContainer.invalidateIntrinsicContentSize()
+        accessoryContainer.frame.size.height = target
+        accessoryContainer.superview?.setNeedsLayout()
     }
 
     /// 手柄交不交给对方：会话 live、对方说了它能不能接、开关打开、画面在屏幕上；对方接不了的照样读、不发
@@ -528,6 +600,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        releaseWingLeftHold()
         game.releaseAll()
         releaseKeys()
         onScreen = false
@@ -577,6 +650,10 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         let showStrip = app.settings.edgeScrollBar && showsPortraitDock && !session.viewOnly
         gestures.naturalScroll = nat
         gestures.scrollSpeed = spd
+        gestures.doubleTapDragEnabled = app.settings.doubleTapDrag
+        gestures.twoFingerDoubleTapZoom = app.settings.twoFingerDoubleTapZoom
+        gestures.threeFingerSwipeDesktop = app.settings.threeFingerSwipeDesktop
+        clipboardSync.isPaused = ui.clipboardPaused
         virtualMouse.naturalScroll = nat
         virtualMouse.scrollSpeed = spd
         edgeScrollStrip.naturalScroll = nat
@@ -614,7 +691,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private func releaseWingLeftHold() {
         guard wingLeftButtonHeld else { return }
         wingLeftButtonHeld = false
-        gestures.virtualButtonHeld = false
+        gestures.virtualButtonHeld = virtualMouseHolding
         button("left", false)
     }
 
@@ -676,8 +753,8 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         updateIdleTimer()
         let hide = live && ui.hasVideo && (session.extensionSize == nil || session.extensionState == .on)
         overlayHost.view.isHidden = hide
-        // 横屏双翼与竖屏底栏均已内置「更多」入口，移除多余的画面悬浮圆球；仅在控手机或键盘遮挡底栏时保留
-        let hasDockMenu = showsPortraitDock || showsLandscapeWings
+        // 横屏双翼与竖屏底栏均已内置「更多」入口，移除多余的画面悬浮圆球；控电脑弹出键盘时也隐藏避免遮挡画面
+        let hasDockMenu = showsPortraitDock || showsLandscapeWings || (keyboardHeight > 0 && !session.os.isPhone)
         menuButton.isHidden = !live || hasDockMenu
         updateUnlockOverlayHitTesting()
     }
@@ -722,7 +799,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         edgeScrollStrip.frame = CGRect(x: b.maxX - view.safeAreaInsets.right - stripW - 8, y: stripY, width: stripW, height: stripH)
         edgeScrollStrip.isHidden = !(app.settings.edgeScrollBar && showsPortraitDock && !session.viewOnly)
         menuButton.layoutIn(menuArea)
-        menuButton.isHidden = session.phase != .live || showsPortraitDock || showsLandscapeWings
+        menuButton.isHidden = session.phase != .live || showsPortraitDock || showsLandscapeWings || (keyboardHeight > 0 && !session.os.isPhone)
         let maxBannerW = min(560, max(120, b.width - 32))
         let bannerSize = bannerHost.sizeThatFits(in: CGSize(width: maxBannerW, height: .greatestFiniteMagnitude))
         if bannerSize.height < 1 || bannerSize.width < 1 {
@@ -735,7 +812,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         }
         let zoomBadgeY = bannerHost.view.isHidden ? view.safeAreaInsets.top + 10 : bannerHost.view.frame.maxY + 8
         let zoomSize = zoomBadgeHost.sizeThatFits(in: CGSize(width: 240, height: 40))
-        if ui.zoomScale > 1.05 && zoomSize.width > 1 && zoomSize.height > 1 {
+        if ui.zoomScale > 1.05 && ui.zoomBadgeVisible && zoomSize.width > 1 && zoomSize.height > 1 {
             zoomBadgeHost.view.isHidden = false
             let zw = max(zoomSize.width, 120)
             let zh = max(zoomSize.height, 34)
@@ -753,25 +830,29 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             dock.view.frame = CGRect(x: 0, y: b.height - h, width: b.width, height: h)
             dock.view.isHidden = !showsPortraitDock
         }
+        if !showsLandscapeWings {
+            releaseWingLeftHold()
+        }
+        let safeTop = view.safeAreaInsets.top + 8
+        let safeBottom = view.safeAreaInsets.bottom + 8
+        let wingMaxH = max(84, b.height - safeTop - safeBottom)
         if let lw = leftWingHost {
-            let maxH = max(68, b.height - view.safeAreaInsets.top - view.safeAreaInsets.bottom - 16)
-            let s = lw.sizeThatFits(in: CGSize(width: 64, height: maxH))
-            let w = max(ui.wingsCollapsed ? 16 : 46, s.width)
-            let h = min(maxH, max(s.height, 68))
-            let x = ui.wingsCollapsed ? max(4, view.safeAreaInsets.left * 0.25) : max(6, view.safeAreaInsets.left + 4)
-            let y = (b.height - h) / 2
-            lw.view.frame = CGRect(x: x, y: max(view.safeAreaInsets.top + 8, y), width: w, height: h)
-            lw.view.isHidden = !showsLandscapeWings || (session.viewOnly && !ui.wingsCollapsed)
+            let s = lw.sizeThatFits(in: CGSize(width: 64, height: wingMaxH))
+            let w = ui.wingsCollapsed ? max(36, s.width) : max(46, s.width)
+            let h = min(wingMaxH, max(s.height, ui.wingsCollapsed ? 84 : 68))
+            let x = max(4, view.safeAreaInsets.left + (ui.wingsCollapsed ? 2 : 4))
+            let y = min(max(safeTop, (b.height - h) / 2), max(safeTop, b.height - safeBottom - h))
+            lw.view.frame = CGRect(x: x, y: y, width: w, height: h)
+            lw.view.isHidden = !showsLandscapeWings || session.viewOnly
         }
         if let rw = rightWingHost {
-            let maxH = max(68, b.height - view.safeAreaInsets.top - view.safeAreaInsets.bottom - 16)
-            let s = rw.sizeThatFits(in: CGSize(width: 64, height: maxH))
-            let w = max(ui.wingsCollapsed ? 16 : 46, s.width)
-            let h = min(maxH, max(s.height, 68))
-            let rightInset = ui.wingsCollapsed ? max(4, view.safeAreaInsets.right * 0.25) : max(6, view.safeAreaInsets.right + 4)
+            let s = rw.sizeThatFits(in: CGSize(width: 64, height: wingMaxH))
+            let w = ui.wingsCollapsed ? max(36, s.width) : max(46, s.width)
+            let h = min(wingMaxH, max(s.height, ui.wingsCollapsed ? 84 : 68))
+            let rightInset = max(4, view.safeAreaInsets.right + (ui.wingsCollapsed ? 2 : 4))
             let x = b.maxX - rightInset - w
-            let y = (b.height - h) / 2
-            rw.view.frame = CGRect(x: x, y: max(view.safeAreaInsets.top + 8, y), width: w, height: h)
+            let y = min(max(safeTop, (b.height - h) / 2), max(safeTop, b.height - safeBottom - h))
+            rw.view.frame = CGRect(x: x, y: y, width: w, height: h)
             rw.view.isHidden = !showsLandscapeWings
         }
         layoutVideo()
@@ -1045,7 +1126,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         } else if let rh = rightWingHost {
             rh.rootView = rightRoot
         }
-        leftWingHost?.view.isHidden = !showsLandscapeWings || (session.viewOnly && !ui.wingsCollapsed)
+        leftWingHost?.view.isHidden = !showsLandscapeWings || session.viewOnly
         rightWingHost?.view.isHidden = !showsLandscapeWings
     }
 
@@ -1242,6 +1323,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     }
 
     func zoom(_ factor: CGFloat, _ focus: CGPoint) {
+        if keyboardHeight > 0 { userAdjustedDuringKeyboard = true }
         let old = zoom
         zoom = min(max(zoom * factor, 1), 6)
         let f = zoom / old
@@ -1256,6 +1338,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     func pan(_ dx: CGFloat, _ dy: CGFloat) {
         guard zoom > 1 else { return }
+        if keyboardHeight > 0 { userAdjustedDuringKeyboard = true }
         offset.x += dx
         offset.y += dy
         layoutVideo()
@@ -1349,6 +1432,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     func setKeyboard(_ on: Bool) {
         if on {
             guard !session.viewOnly else { return }
+            releaseWingLeftHold()
             game.releaseAll()
             keyField.becomeFirstResponder()
         } else {
@@ -1366,9 +1450,8 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             let h = systemKeyboardHeight > 0 ? systemKeyboardHeight - view.safeAreaInsets.bottom : 300
             shortcutsInputView.frame.size.height = min(max(h, 220), view.bounds.height * 0.6)
         }
-        accessory.view.frame.size.height = 54
-        accessory.view.invalidateIntrinsicContentSize()
-        keyField.inputAccessoryView = page == 1 ? nil : accessory.view
+        keyboardBarChanged()
+        keyField.inputAccessoryView = page == 1 ? nil : accessoryContainer
         keyField.inputView = page == 1 ? shortcutsInputView : nil
         if keyField.isFirstResponder { keyField.reloadInputViews() }
     }
@@ -1409,6 +1492,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         if nowVisible && !wasVisible {
             // 智能焦点避让：若光标位于屏幕下半区，自动微放大并居中到键盘上方可视区
             preKeyboardView = (zoom, offset)
+            userAdjustedDuringKeyboard = false
             if gestures.cursorY > 0.5 && session.videoSize != nil {
                 zoom = max(zoom, view.bounds.height > view.bounds.width ? 1.4 : 1.25)
                 let avail = availableRect()
@@ -1418,11 +1502,16 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
                 let cursorInContentY = (gestures.cursorY - 0.5) * size.height
                 offset.x = avail.midX - (fit.midX + cursorInContentX)
                 offset.y = avail.midY - (fit.midY + cursorInContentY)
+                zoomChanged()
             }
         } else if !nowVisible && wasVisible, let prev = preKeyboardView {
             preKeyboardView = nil
-            zoom = prev.zoom
-            offset = prev.offset
+            if !userAdjustedDuringKeyboard {
+                zoom = prev.zoom
+                offset = prev.offset
+                zoomChanged()
+            }
+            userAdjustedDuringKeyboard = false
         }
         UIView.animate(withDuration: 0.25) {
             self.view.setNeedsLayout()
@@ -1483,6 +1572,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     }
 
     @objc private func resignActive() {
+        releaseWingLeftHold()
         game.releaseAll()
         releaseKeys()
         session.input([Input.releaseAll()])
@@ -1563,8 +1653,10 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         guard session.phase == .live, !session.viewOnly, !menuButton.capturesMouse else { return }
         let t = g.translation(in: view)
         g.setTranslation(.zero, in: view)
-        let dx = Int(-t.x * Gestures.wheelPerPx), dy = Int(t.y * Gestures.wheelPerPx)
-        if dx != 0 || dy != 0 { session.input([Input.wheel(dx, dy)], now: false) }
+        let dir: CGFloat = app.settings.naturalScroll ? 1 : -1
+        let gain = Gestures.wheelPerPx * CGFloat(app.settings.scrollSpeed) * dir
+        let dx = Int(-t.x * gain), dy = Int(t.y * gain)
+        if dx != 0 || dy != 0 { wheel(dx, dy) }
     }
 
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
@@ -1576,18 +1668,21 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     // ───────────────────────────── 菜单 ─────────────────────────────
 
     private func openMenu() {
+        releaseWingLeftHold()
         game.releaseAll()
         releaseKeys()
         menuButton.menuOpen = true
+        let isLandscape = view.bounds.width > view.bounds.height
         let menu = SessionMenu(app: app, session: session, ui: ui, actions: SessionMenuActions(
             closeMenu: { [weak self] in self?.dismissThen() },
             keyboard: { [weak self] in self?.dismissThen { self?.setKeyboard(true) } },
             unlock: !session.os.isPhone && !session.viewOnly ? { [weak self] in self?.dismissThen { self?.openUnlockSheet() } } : nil,
             toggleVirtualMouse: !session.os.isPhone && !session.viewOnly ? { [weak self] in self?.dismissThen { self?.toggleVirtualMouse() } } : nil,
-            toggleScrollBar: !session.os.isPhone && !session.viewOnly ? { [weak self] in self?.dismissThen { self?.toggleEdgeScrollBar() } } : nil,
+            toggleScrollBar: !session.os.isPhone && !session.viewOnly && !isLandscape ? { [weak self] in self?.dismissThen { self?.toggleEdgeScrollBar() } } : nil,
             fit: { [weak self] in self?.dismissThen { self?.fitScreen() } },
             rotate: UIDevice.current.userInterfaceIdiom == .phone ? { [weak self] in self?.dismissThen { self?.rotate() } } : nil,
             files: { [weak self] in self?.dismissThen { self?.pickFiles() } },
+            photos: !session.viewOnly ? { [weak self] in self?.dismissThen { self?.pickPhotos() } } : nil,
             browseFiles: !session.os.isPhone ? { [weak self] in self?.dismissThen { self?.openRemoteFileBrowser() } } : nil,
             refreshFrame: { [weak self] in
                 self?.dismissThen {
@@ -1611,6 +1706,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     }
 
     private func openQualitySheet() {
+        releaseWingLeftHold()
         game.releaseAll()
         releaseKeys()
         menuButton.menuOpen = true
@@ -1629,6 +1725,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     }
 
     private func openUnlockSheet() {
+        releaseWingLeftHold()
         game.releaseAll()
         releaseKeys()
         menuButton.menuOpen = true
@@ -1639,6 +1736,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     }
 
     private func openRemoteFileBrowser() {
+        releaseWingLeftHold()
         game.releaseAll()
         releaseKeys()
         menuButton.menuOpen = true
@@ -1702,6 +1800,14 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         present(picker, animated: true)
     }
 
+    private func pickPhotos() {
+        photoPickerSender.present(from: self) { [weak self] urls in
+            guard let self, !urls.isEmpty else { return }
+            ClipFiles.offer(urls, to: self.session)
+            self.app.show("已发送 \(urls.count) 项相册媒体")
+        }
+    }
+
     private lazy var filePickerDelegate = FilePickerDelegate { [weak self] urls in
         guard let self else { return }
         ClipFiles.offer(urls, to: self.session)
@@ -1734,9 +1840,31 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     private func close() {
         guard app.session === session else { return }
+        releaseWingLeftHold()
         game.releaseAll()
         releaseKeys()
         app.closeSession()
+    }
+
+    private func reconnectSession() {
+        guard app.session === session else { return }
+        let code = session.code
+        let hostKey = session.activeHostKey
+        let viewOnly = session.viewOnly
+        let ext = session.extensionSize
+        let sameAccount = app.account.isSignedIn && app.account.matchesCloudDevice(hostKey: hostKey, code: code) != nil
+        releaseWingLeftHold()
+        game.releaseAll()
+        releaseKeys()
+        app.connect(code: code, viewOnly: viewOnly, extensionSize: ext, hostKey: hostKey, sameAccount: sameAccount)
+    }
+}
+
+/// 键盘附件栏动态高度容器：组合修饰键/拼音组字条出现时自动展开到 80pt，避免裁切顶部提示
+private final class AccessoryHostView: UIView {
+    var desiredHeight: CGFloat = 52
+    override var intrinsicContentSize: CGSize {
+        CGSize(width: UIView.noIntrinsicMetric, height: desiredHeight)
     }
 }
 
@@ -1749,14 +1877,16 @@ final class SessionUIState {
     var effectiveMode = "trackpad"
     var virtualMouseOn = false
     var edgeScrollBarOn = false
+    var clipboardPaused = false
     var wingsCollapsed = false
     var wingsIdleTick = 0
     var zoomScale: CGFloat = 1
     var zoomPulse: Int = 0
+    var zoomBadgeVisible = false
 }
 
-/// 横屏专用右侧半屏滑出抽屉容器：保留左侧实时桌面预览，支持点空白处或向右轻扫关闭
-final class SideDrawerHostController: UIViewController {
+/// 横屏专用右侧半屏滑出抽屉容器：保留左侧实时桌面预览，支持点空白处或从左边缘向右轻扫关闭（不拦截内部滑块和横向滚动）
+final class SideDrawerHostController: UIViewController, UIGestureRecognizerDelegate {
     private let contentVC: UIViewController
     private let onDidDismiss: () -> Void
     private let backdrop = UIView()
@@ -1796,6 +1926,7 @@ final class SideDrawerHostController: UIViewController {
 
         let swipe = UISwipeGestureRecognizer(target: self, action: #selector(handleBackdropTap))
         swipe.direction = .right
+        swipe.delegate = self
         drawerContainer.addGestureRecognizer(swipe)
 
         addChild(contentVC)
@@ -1803,8 +1934,24 @@ final class SideDrawerHostController: UIViewController {
         contentVC.didMove(toParent: self)
     }
 
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        var v = touch.view
+        while let cur = v, cur !== drawerContainer {
+            if cur is UISlider { return false }
+            if let sv = cur as? UIScrollView, sv.contentSize.width > sv.bounds.width + 4 {
+                return false
+            }
+            v = cur.superview
+        }
+        let loc = touch.location(in: drawerContainer)
+        return loc.x <= 64
+    }
+
     private func drawerWidth(for bounds: CGRect) -> CGFloat {
-        min(max(bounds.width * 0.45, 330), min(430, bounds.width - 64))
+        if bounds.width <= bounds.height {
+            return bounds.width
+        }
+        return min(max(bounds.width * 0.46, 340), min(440, bounds.width - 56))
     }
 
     override func viewDidLayoutSubviews() {
@@ -1812,6 +1959,7 @@ final class SideDrawerHostController: UIViewController {
         let b = view.bounds
         backdrop.frame = b
         let w = drawerWidth(for: b)
+        drawerContainer.layer.cornerRadius = b.width <= b.height ? 0 : 22
         let targetFrame = CGRect(x: b.width - w, y: 0, width: w, height: b.height)
         if shown {
             drawerContainer.frame = targetFrame

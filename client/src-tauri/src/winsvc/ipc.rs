@@ -527,10 +527,11 @@ async fn run(
 ) {
     let name = pipe_name(my_session());
     let mut seen_running = false;
-    // 断开期间选的界面语言、外观、软件光标、更新的设置：连上之后先发，不然就没记进配置文件
+    // 断开期间选的界面语言、外观、更新设置及同账号信任列表：连上之后先发，避免重启服务或切屏后丢失。
     let mut lang = None;
     let mut theme = None;
     let mut update = None;
+    let mut account_trust = None;
     loop {
         match open(&name) {
             Ok(pipe) => {
@@ -538,9 +539,10 @@ async fn run(
                     lang.take(),
                     theme.take(),
                     update.take(),
+                    account_trust.clone(),
                 ];
                 if let Err(e) =
-                    talk(pipe, &hub, &mut rx, &mut reads, &mut seen_running, first).await
+                    talk(pipe, &hub, &mut rx, &mut reads, &mut seen_running, first, &mut account_trust).await
                 {
                     debug!("lost the connection to the host: {e:#}");
                 }
@@ -557,12 +559,13 @@ async fn run(
             }
             Err(_) => {}
         }
-        // 断开期间的命令作废，上面这些偏好除外（只留最后一次）
+        // 断开期间的命令作废，上面这些偏好与信任列表除外（只留最后一次）
         while let Ok(msg) = rx.try_recv() {
             match msg {
                 ToAgent::SetLanguage { .. } => lang = Some(msg),
                 ToAgent::SetTheme { .. } => theme = Some(msg),
                 ToAgent::SetUpdate { .. } => update = Some(msg),
+                ToAgent::SyncAccountTrust { .. } => account_trust = Some(msg),
                 _ => {}
             }
         }
@@ -652,6 +655,7 @@ async fn talk(
     reads: &mut mpsc::Receiver<TerminalRead>,
     seen_running: &mut bool,
     first: [Option<ToAgent>; 4],
+    account_trust: &mut Option<ToAgent>,
 ) -> Result<()> {
     let (r, mut w) = tokio::io::split(pipe);
     let mut lines = BufReader::new(r).lines();
@@ -691,6 +695,9 @@ async fn talk(
             }
             msg = rx.recv() => {
                 let Some(msg) = msg else { return Ok(()) };
+                if matches!(msg, ToAgent::SyncAccountTrust { .. }) {
+                    *account_trust = Some(msg.clone());
+                }
                 send_line(&mut w, &msg).await?;
             }
             Some(read) = reads.recv(), if pending.is_none() => {

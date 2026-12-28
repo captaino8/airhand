@@ -1,4 +1,4 @@
-// Cloud account preference & per-device config synchronization (UU-Remote style).
+// Cloud account preference & per-device config synchronization.
 // * Account-level preferences (`GET/PUT /api/v1/preferences`) sync default quality, enhance,
 //   cursor/scroll/toolbar/route settings across desktop installs on the same account.
 // * Per-device settings (`PATCH /api/v1/devices/:id` -> `config.desktop`) keep desktop and mobile

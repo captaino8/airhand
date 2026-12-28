@@ -63,6 +63,7 @@ export function SessionToolsBar({ s }: { s: RemoteSession }) {
     done: number;
     total: number;
   } | null>(null);
+  const [draggingFiles, setDraggingFiles] = useState(false);
   const recorderRef = useRef(new LocalCanvasRecorder());
 
   // Auto-open dual-pane file manager when launched in headless "Files-Only" mode.
@@ -108,17 +109,60 @@ export function SessionToolsBar({ s }: { s: RemoteSession }) {
 
   // Intercept file drops onto the remote session container to upload straight to `DropTargetProbe` dir.
   useEffect(() => {
-    if (!isDesktopCustomAvailable() || s.viewOnly) return;
+    if (!isDesktopCustomAvailable() || s.viewOnly || fmOpen) {
+      setDraggingFiles(false);
+      return;
+    }
+    let depth = 0;
+    const hasFiles = (ev: DragEvent) =>
+      Array.from(ev.dataTransfer?.types ?? []).includes("Files");
+    const onDragEnter = (ev: DragEvent) => {
+      if (!hasFiles(ev)) return;
+      ev.preventDefault();
+      depth += 1;
+      setDraggingFiles(true);
+    };
+    const onDragOver = (ev: DragEvent) => {
+      if (!hasFiles(ev)) return;
+      ev.preventDefault();
+      if (ev.dataTransfer) ev.dataTransfer.dropEffect = "copy";
+      setDraggingFiles(true);
+    };
+    const onDragLeave = (ev: DragEvent) => {
+      if (!hasFiles(ev)) return;
+      depth = Math.max(0, depth - 1);
+      if (depth === 0) setDraggingFiles(false);
+    };
     const onDrop = (ev: DragEvent) => {
+      depth = 0;
+      setDraggingFiles(false);
+      const items = ev.dataTransfer?.items;
       const files = ev.dataTransfer?.files;
       if (!files || files.length === 0) return;
       ev.preventDefault();
+      if (items) {
+        const hasDir = Array.from(items).some(
+          (it) => (it as DataTransferItem & { webkitGetAsEntry?: () => { isDirectory?: boolean } | null }).webkitGetAsEntry?.()?.isDirectory,
+        );
+        if (hasDir) {
+          setClipToast("暂不支持直接拖拽文件夹，请打开顶部「文件」管理传输或拖入单个/多个文件");
+          return;
+        }
+      }
       void uploadDroppedFiles(Array.from(files));
     };
+    window.addEventListener("dragenter", onDragEnter);
+    window.addEventListener("dragover", onDragOver);
+    window.addEventListener("dragleave", onDragLeave);
     window.addEventListener("drop", onDrop);
-    return () => window.removeEventListener("drop", onDrop);
+    return () => {
+      window.removeEventListener("dragenter", onDragEnter);
+      window.removeEventListener("dragover", onDragOver);
+      window.removeEventListener("dragleave", onDragLeave);
+      window.removeEventListener("drop", onDrop);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [s]);
+  }, [s, fmOpen]);
 
   const uploadDroppedFiles = async (files: File[]) => {
     try {
@@ -176,12 +220,19 @@ export function SessionToolsBar({ s }: { s: RemoteSession }) {
   };
 
   const findCanvas = (): HTMLCanvasElement | null =>
-    document.querySelector<HTMLCanvasElement>(".session-stage canvas, canvas.screen, canvas");
+    document.querySelector<HTMLCanvasElement>(".stage .remote-canvas, canvas.remote-canvas, canvas");
+
+  const isMetalLayerActive = (canvas: HTMLCanvasElement): boolean =>
+    canvas.classList.contains("metal-ready");
 
   const handleScreenshot = () => {
     const canvas = findCanvas();
     if (!canvas) {
       setClipToast("当前没有可截取的画面");
+      return;
+    }
+    if (isMetalLayerActive(canvas)) {
+      setClipToast("macOS 原生 Metal 硬解直出层不支持网页 Canvas 抓帧，请直接使用系统截屏（⌘⇧4）");
       return;
     }
     const ok = saveCanvasScreenshot(canvas, s.hostName || s.code);
@@ -199,6 +250,10 @@ export function SessionToolsBar({ s }: { s: RemoteSession }) {
     const canvas = findCanvas();
     if (!canvas) {
       setClipToast("当前没有可录制的画面");
+      return;
+    }
+    if (isMetalLayerActive(canvas)) {
+      setClipToast("macOS 原生 Metal 硬解直出层不支持网页 Canvas 录屏，请使用系统录屏（⌘⇧5）");
       return;
     }
     const started = rec.start(canvas, s.hostName || s.code);
@@ -369,6 +424,36 @@ export function SessionToolsBar({ s }: { s: RemoteSession }) {
           onClick={() => setClipToast(null)}
         >
           {clipToast}
+        </div>
+      )}
+
+      {draggingFiles && (
+        <div className="custom-drop-overlay" role="status">
+          <div className="custom-drop-card">
+            <strong>松开鼠标即可上传文件到远端电脑</strong>
+            <span>将自动保存至远端当前目录或桌面</span>
+          </div>
+        </div>
+      )}
+
+      {s.state === "live" && s.settings.videoPaused && !fmOpen && (
+        <div className="custom-files-only-backdrop">
+          <div className="custom-files-only-card">
+            <strong>纯文件传输模式</strong>
+            <p>当前未拉取远程视频流以节省带宽，可随时继续传文件或恢复桌面画面。</p>
+            <div className="custom-files-only-actions">
+              <button type="button" className="primary-btn" onClick={() => setFmOpen(true)}>
+                打开文件管理
+              </button>
+              <button
+                type="button"
+                className="ghost-btn"
+                onClick={() => s.updateSettings({ ...s.settings, videoPaused: false })}
+              >
+                恢复桌面画面
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

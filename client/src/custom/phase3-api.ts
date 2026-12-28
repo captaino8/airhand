@@ -25,6 +25,7 @@ export type FsRequest =
   | { op: "stat"; reqId: number; path: string }
   | { op: "mkdir"; reqId: number; path: string }
   | { op: "remove"; reqId: number; path: string }
+  | { op: "rename"; reqId: number; from: string; to: string }
   | { op: "readChunk"; reqId: number; path: string; offset: number; len: number }
   | { op: "writeChunk"; reqId: number; path: string; offset: number; dataB64: string; finish: boolean };
 
@@ -100,6 +101,7 @@ export function saveCanvasScreenshot(canvas: HTMLCanvasElement, hostLabel: strin
 /** Client-side WebM/MP4 recorder using `<canvas>.captureStream()`. Zero CPU impact on host. */
 export class LocalCanvasRecorder {
   private recorder: MediaRecorder | null = null;
+  private stream: MediaStream | null = null;
   private chunks: Blob[] = [];
   private label = "recording";
 
@@ -109,6 +111,7 @@ export class LocalCanvasRecorder {
     }
     try {
       const stream = canvas.captureStream(60);
+      this.stream = stream;
       const mime = [
         "video/webm;codecs=vp9",
         "video/webm;codecs=vp8",
@@ -149,6 +152,8 @@ export class LocalCanvasRecorder {
       this.recorder.stop();
     } finally {
       this.recorder = null;
+      this.stream?.getTracks().forEach((t) => t.stop());
+      this.stream = null;
     }
   }
 

@@ -1,4 +1,4 @@
-// UU-Remote–inspired frosted-glass Lock-Screen Unlock overlay & management sheet for iOS.
+// Frosted-glass Lock-Screen Unlock overlay & management sheet for iOS.
 // * Listens to real host `LockState` over the verified Noise session.
 // * Sends credentials via `Commands.unlock` (host LaunchDaemon / Windows secure desktop), NOT raw keystrokes.
 // * Supports zero-popup silent auto-unlock (with optional Face ID double-verification).
@@ -36,7 +36,7 @@ private func unlockErrorText(_ result: String, phrase: String, wasAutoOutdated: 
     }
 }
 
-/// 挂载在远程画面上的 UU 风格居中毛玻璃解锁浮层（未锁屏时不拦截任何触摸）。
+/// 挂载在远程画面上的居中毛玻璃解锁浮层（未锁屏时不拦截任何触摸）。
 struct SessionUnlockOverlay: View {
     let app: AppModel
     @Bindable var session: RemoteSession
@@ -50,6 +50,7 @@ struct SessionUnlockOverlay: View {
     @State private var reveal = false
     @State private var remember = true
     @State private var busy = false
+    @State private var busyWatchdog: Task<Void, Never>?
     @State private var localError: String?
     @State private var statusToast: String?
     @State private var autoTriedThisLock = false
@@ -104,10 +105,20 @@ struct SessionUnlockOverlay: View {
                         .ignoresSafeArea()
                         .transition(.opacity)
 
-                    unlockCard
-                        .offset(x: shakeOffset)
-                        .padding(.horizontal, 24)
-                        .transition(.scale(scale: 0.94).combined(with: .opacity))
+                    GeometryReader { geo in
+                        ScrollView(.vertical, showsIndicators: false) {
+                            VStack {
+                                Spacer(minLength: 16)
+                                unlockCard
+                                    .offset(x: shakeOffset)
+                                    .padding(.horizontal, 20)
+                                Spacer(minLength: 16)
+                            }
+                            .frame(maxWidth: .infinity, minHeight: geo.size.height)
+                        }
+                        .scrollDismissesKeyboard(.interactively)
+                    }
+                    .transition(.scale(scale: 0.94).combined(with: .opacity))
                 }
             } else if let statusToast {
                 VStack {
@@ -151,6 +162,10 @@ struct SessionUnlockOverlay: View {
         }
         .onChange(of: lockState) { _, next in
             handleLockStateChange(next)
+        }
+        .onDisappear {
+            busyWatchdog?.cancel()
+            busyWatchdog = nil
         }
     }
 
@@ -342,6 +357,22 @@ struct SessionUnlockOverlay: View {
                 }
             }
 
+            if lockState?.canUnlock == false {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "info.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(Theme.warn)
+                    Text("当前被控端尚未开启锁屏解锁服务，请在电脑端「设置 → 本机」启用后再试。")
+                        .font(.caption)
+                        .foregroundStyle(Theme.warn)
+                        .multilineTextAlignment(.leading)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Theme.warn.opacity(0.12), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+
             if let errorText {
                 HStack(alignment: .top, spacing: 6) {
                     Image(systemName: "exclamationmark.triangle.fill")
@@ -392,15 +423,37 @@ struct SessionUnlockOverlay: View {
         Task { await triggerSavedUnlock(source: .auto) }
     }
 
+    private func startBusyWatchdog() {
+        busyWatchdog?.cancel()
+        busyWatchdog = Task {
+            try? await Task.sleep(for: .seconds(12))
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                guard busy else { return }
+                busy = false
+                pendingSave = nil
+                showManual = true
+                localError = "解锁请求超时，请检查被控端锁屏解锁服务是否正常运行后重试"
+            }
+        }
+    }
+
+    private func cancelBusyWatchdog() {
+        busyWatchdog?.cancel()
+        busyWatchdog = nil
+    }
+
     private func triggerSavedUnlock(source: AttemptSource) async {
         guard let hk = hostKey, !busy else { return }
         busy = true
         localError = nil
         lastSource = source
+        startBusyWatchdog()
         do {
             let pw = try await UnlockVault.readForUnlock(hostKey: hk, reason: "解锁 \(session.hostName)")
             session.sendUnlock(pw)
         } catch {
+            cancelBusyWatchdog()
             busy = false
             localError = error.localizedDescription
             showManual = true
@@ -411,6 +464,7 @@ struct SessionUnlockOverlay: View {
         guard !password.isEmpty, !busy else { return }
         busy = true
         localError = nil
+        startBusyWatchdog()
         let pw = password
         password = ""
         lastSource = .manual
@@ -424,12 +478,14 @@ struct SessionUnlockOverlay: View {
 
     private func handleLockStateChange(_ next: RemoteSession.LockState?) {
         guard let next else {
+            cancelBusyWatchdog()
             busy = false
             autoTriedThisLock = false
             pendingSave = nil
             return
         }
         if !next.locked {
+            cancelBusyWatchdog()
             busy = false
             autoTriedThisLock = false
             minimized = false
@@ -458,6 +514,7 @@ struct SessionUnlockOverlay: View {
 
         // Still locked: check if an unlock attempt returned an error result.
         if let res = next.result, res != "unlocked" {
+            cancelBusyWatchdog()
             pendingSave = nil
             busy = false
             showManual = true
@@ -515,6 +572,8 @@ struct UnlockSheet: View {
     @State private var reveal = false
     @State private var busy = false
     @State private var errorText: String?
+    @State private var pendingSave: (hostKey: String, password: String)?
+    @State private var watchdog: Task<Void, Never>?
 
     private var hostKey: String? { session.activeHostKey }
     private var canSaveToKeychain: Bool { hostKey?.count == 64 }
@@ -570,6 +629,33 @@ struct UnlockSheet: View {
         }
         .preferredColorScheme(.dark)
         .onAppear { refreshMeta() }
+        .onDisappear {
+            watchdog?.cancel()
+            watchdog = nil
+        }
+        .onChange(of: session.lockState) { _, next in
+            guard busy || pendingSave != nil, let next else { return }
+            if !next.locked {
+                watchdog?.cancel()
+                watchdog = nil
+                busy = false
+                if let p = pendingSave {
+                    pendingSave = nil
+                    try? UnlockVault.save(hostKey: p.hostKey, password: p.password, autoUnlock: true, requireBiometric: meta?.requireBiometric ?? false)
+                    refreshMeta()
+                    app.show("已解锁，并已保存密码到本机钥匙串")
+                } else {
+                    app.show("远端屏幕已解锁")
+                }
+                onClose()
+            } else if let res = next.result, res != "unlocked" {
+                watchdog?.cancel()
+                watchdog = nil
+                busy = false
+                pendingSave = nil
+                errorText = unlockErrorText(res, phrase: phrase, wasAutoOutdated: false)
+            }
+        }
     }
 
     private func savedSection(_ m: UnlockVaultMeta) -> some View {
@@ -582,7 +668,7 @@ struct UnlockSheet: View {
                     )) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("连上锁屏时静默自动解锁").font(.subheadline).foregroundStyle(Theme.text)
-                            Text("像 UU 远程一样秒连秒进，无需手动输入").font(.caption).foregroundStyle(Theme.sub)
+                            Text("连接锁屏设备时自动解锁进入桌面，无需手动输入").font(.caption).foregroundStyle(Theme.sub)
                         }
                     }
                     .tint(Theme.c2)
@@ -730,15 +816,41 @@ struct UnlockSheet: View {
     }
 
     private func submitManual() {
-        guard !password.isEmpty else { return }
+        guard !password.isEmpty, !busy else { return }
         let pw = password
         password = ""
-        if remember, let hk = hostKey, hk.count == 64 {
-            try? UnlockVault.save(hostKey: hk, password: pw, autoUnlock: true, requireBiometric: meta?.requireBiometric ?? false)
-            refreshMeta()
+        errorText = nil
+        if session.lockState?.locked == true {
+            // 锁屏中：等远端确认解锁成功后再写入钥匙串，防止错误密码覆盖已存密码
+            busy = true
+            if remember, let hk = hostKey, hk.count == 64 {
+                pendingSave = (hk, pw)
+            } else {
+                pendingSave = nil
+            }
+            watchdog?.cancel()
+            watchdog = Task {
+                try? await Task.sleep(for: .seconds(12))
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    guard busy else { return }
+                    busy = false
+                    pendingSave = nil
+                    errorText = "解锁请求超时，请检查被控端锁屏解锁服务状态"
+                }
+            }
+            session.sendUnlock(pw)
+        } else {
+            // 未锁屏：直接预存密码到本机钥匙串，下次锁屏即可自动解锁
+            if remember, let hk = hostKey, hk.count == 64 {
+                try? UnlockVault.save(hostKey: hk, password: pw, autoUnlock: true, requireBiometric: meta?.requireBiometric ?? false)
+                refreshMeta()
+                app.show("已保存解锁密码到本机钥匙串")
+            } else {
+                session.sendUnlock(pw)
+                app.show("已通过加密通道发送解锁指令")
+            }
+            onClose()
         }
-        session.sendUnlock(pw)
-        app.show("已通过加密通道发送解锁指令")
-        onClose()
     }
 }

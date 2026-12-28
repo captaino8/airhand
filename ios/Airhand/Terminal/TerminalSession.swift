@@ -90,6 +90,7 @@ final class TerminalSession {
     @ObservationIgnored private let saved: SavedDevice?
     @ObservationIgnored private var resume: String?
     @ObservationIgnored private var hostKey: String?
+    var activeHostKey: String? { hostKey }
     @ObservationIgnored private var pairing: String?
     @ObservationIgnored private let wake = NSCondition()
     @ObservationIgnored private var woken = false

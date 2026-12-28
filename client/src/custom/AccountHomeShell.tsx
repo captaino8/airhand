@@ -1,4 +1,4 @@
-// UU-Remote–inspired Account-First Home Shell (left sidebar + workspace) for desktop Airhand.
+// Modern Account-First Home Shell (left sidebar + workspace) for desktop Airhand.
 // Keeps upstream ConnectCard / DeviceList / ThisDevice intact to minimize rebase conflicts.
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, type HostState } from "../lib/api";
@@ -70,7 +70,7 @@ function resolveKnownRelay(relayServer?: string | null): string | undefined {
   return hit?.server;
 }
 
-export function UuHomeShell({
+export function AccountHomeShell({
   host,
   showHost,
   connectNode,
@@ -95,7 +95,7 @@ export function UuHomeShell({
   const [recentOpen, setRecentOpen] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
 
-  // Account auth form (server URL collapsed by default for clean UU-style login)
+  // Account auth form (server URL collapsed by default for clean modern login)
   const [registerMode, setRegisterMode] = useState(false);
   const [serverUrl, setServerUrl] = useState("");
   const [showServerInput, setShowServerInput] = useState(false);
@@ -127,7 +127,7 @@ export function UuHomeShell({
   const [guestRedeemServer, setGuestRedeemServer] = useState("");
   const [showHostAssistCode, setShowHostAssistCode] = useState(false);
 
-  // In-page Assist Code modal (UU-Remote style: never kicks user away from My Devices / LAN!)
+  // In-page Assist Code modal (never kicks user away from My Devices / LAN!)
   const [assistPrompt, setAssistPrompt] = useState<{
     code: string;
     name: string;
@@ -255,7 +255,7 @@ export function UuHomeShell({
     }
   }, []);
 
-  const refreshAll = useCallback(async () => {
+  const refreshAll = useCallback(async (silent = false) => {
     if (!isDesktopCustomAvailable()) return;
     try {
       const [st, vm, peers] = await Promise.all([
@@ -296,15 +296,31 @@ export function UuHomeShell({
         setDevices([]);
       }
     } catch (e) {
-      setMsg({ tone: "bad", text: String(e) });
+      if (!silent) {
+        setMsg({ tone: "bad", text: String(e) });
+      }
     }
   }, []);
 
   useEffect(() => {
-    void refreshAll();
-    const timer = window.setInterval(() => void refreshAll(), 15_000);
+    void refreshAll(true);
+    const timer = window.setInterval(() => void refreshAll(true), 15_000);
     return () => window.clearInterval(timer);
   }, [refreshAll]);
+
+  useEffect(() => {
+    if (!editTarget && !vaultManageTarget && !assistPrompt && !pwdModalOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      setEditTarget(null);
+      setVaultManageTarget(null);
+      setAssistPrompt(null);
+      setPwdModalOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [editTarget, vaultManageTarget, assistPrompt, pwdModalOpen]);
 
   useEffect(() => {
     if (!copiedCode) return;
@@ -573,6 +589,7 @@ export function UuHomeShell({
   };
 
   const handleKick = async (d: CloudDevice) => {
+    if (!window.confirm(`确认向「${d.alias || d.name}」下发远程断开指令吗？`)) return;
     try {
       await phase2Api.accountKickDevice(d.id);
       setMsg({ tone: "good", text: `已向 ${d.alias || d.name} 下发断开指令` });
@@ -595,8 +612,8 @@ export function UuHomeShell({
     try {
       await phase2Api.accountPatchDevice(
         editTarget.id,
-        editAlias.trim() || null,
-        editGroup.trim() || null,
+        editAlias.trim(),
+        editGroup.trim(),
       );
       setEditTarget(null);
       setMsg({ tone: "good", text: "设备备注与分组已更新" });
@@ -609,6 +626,7 @@ export function UuHomeShell({
   };
 
   const handleDeleteDevice = async (d: CloudDevice) => {
+    if (!window.confirm(`确认从云端设备列表移除「${d.alias || d.name}」吗？`)) return;
     setBusy(true);
     setMsg(null);
     try {
@@ -723,18 +741,18 @@ export function UuHomeShell({
   const manageVault = vaultManageTarget ? vaultMap.get(vaultManageTarget.hostKey) : null;
 
   return (
-    <div className="uu-shell">
-      <aside className="uu-sidebar" aria-label="主导航">
+    <div className="ah-shell">
+      <aside className="ah-sidebar" aria-label="主导航">
         <div
-          className={`uu-account-box ${status?.signedIn ? "signed" : ""}`}
+          className={`ah-account-box ${status?.signedIn ? "signed" : ""}`}
           onClick={() => {
             if (!status?.signedIn) setNav("devices");
           }}
           role={!status?.signedIn ? "button" : undefined}
           tabIndex={!status?.signedIn ? 0 : undefined}
         >
-          <div className="uu-account-row">
-            <span className={`uu-account-avatar ${status?.signedIn ? "live" : ""}`}>
+          <div className="ah-account-row">
+            <span className={`ah-account-avatar ${status?.signedIn ? "live" : ""}`}>
               {status?.signedIn ? userInitial : (
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                   <path d="M20 21a8 8 0 0 0-16 0" />
@@ -742,11 +760,11 @@ export function UuHomeShell({
                 </svg>
               )}
             </span>
-            <div className="uu-account-meta">
-              <div className="uu-account-name" title={status?.username || "登录云账号"}>
+            <div className="ah-account-meta">
+              <div className="ah-account-name" title={status?.username || "登录云账号"}>
                 {status?.signedIn ? maskAccount(status.username ?? "") : "登录云账号"}
               </div>
-              <div className="uu-account-sub">
+              <div className="ah-account-sub">
                 {status?.signedIn
                   ? `${onlineCloudCount}/${devices.length} 台设备在线`
                   : "同步名下设备与自动解锁"}
@@ -754,10 +772,10 @@ export function UuHomeShell({
             </div>
           </div>
           {status?.signedIn && (
-            <div className="uu-account-actions">
+            <div className="ah-account-actions">
               <button
                 type="button"
-                className="uu-mini-btn"
+                className="ah-mini-btn"
                 disabled={busy}
                 title="从账号服务端拉取最新中继配置"
                 onClick={() => void handleSyncRelays()}
@@ -766,7 +784,7 @@ export function UuHomeShell({
               </button>
               <button
                 type="button"
-                className="uu-mini-btn"
+                className="ah-mini-btn"
                 disabled={busy}
                 title="修改当前云账号登录密码"
                 onClick={() => {
@@ -781,7 +799,7 @@ export function UuHomeShell({
               </button>
               <button
                 type="button"
-                className="uu-mini-btn danger"
+                className="ah-mini-btn danger"
                 disabled={busy}
                 onClick={() => void handleLogout()}
               >
@@ -791,10 +809,10 @@ export function UuHomeShell({
           )}
         </div>
 
-        <nav className="uu-nav" aria-label="功能分类">
+        <nav className="ah-nav" aria-label="功能分类">
           <button
             type="button"
-            className={`uu-nav-item ${nav === "devices" ? "active" : ""}`}
+            className={`ah-nav-item ${nav === "devices" ? "active" : ""}`}
             aria-current={nav === "devices" ? "page" : undefined}
             onClick={() => setNav("devices")}
           >
@@ -804,13 +822,13 @@ export function UuHomeShell({
             </svg>
             <span>我的设备</span>
             {status?.signedIn && devices.length > 0 && (
-              <span className="uu-nav-badge">{devices.length}</span>
+              <span className="ah-nav-badge">{devices.length}</span>
             )}
           </button>
 
           <button
             type="button"
-            className={`uu-nav-item ${nav === "code" ? "active" : ""}`}
+            className={`ah-nav-item ${nav === "code" ? "active" : ""}`}
             aria-current={nav === "code" ? "page" : undefined}
             onClick={() => setNav("code")}
           >
@@ -823,7 +841,7 @@ export function UuHomeShell({
 
           <button
             type="button"
-            className={`uu-nav-item ${nav === "lan" ? "active" : ""}`}
+            className={`ah-nav-item ${nav === "lan" ? "active" : ""}`}
             aria-current={nav === "lan" ? "page" : undefined}
             onClick={() => setNav("lan")}
           >
@@ -834,13 +852,13 @@ export function UuHomeShell({
               <circle cx="12" cy="20" r="1" />
             </svg>
             <span>局域网发现</span>
-            {lanPeers.length > 0 && <span className="uu-nav-badge">{lanPeers.length}</span>}
+            {lanPeers.length > 0 && <span className="ah-nav-badge">{lanPeers.length}</span>}
           </button>
 
           {showHost && (
             <button
               type="button"
-              className={`uu-nav-item ${nav === "host" ? "active" : ""}`}
+              className={`ah-nav-item ${nav === "host" ? "active" : ""}`}
               aria-current={nav === "host" ? "page" : undefined}
               onClick={() => setNav("host")}
             >
@@ -849,24 +867,24 @@ export function UuHomeShell({
               </svg>
               <span>本机与安全</span>
               {controlledCount > 0 ? (
-                <span className="uu-nav-badge live">{controlledCount}</span>
+                <span className="ah-nav-badge live">{controlledCount}</span>
               ) : hostHasIssue ? (
-                <span className="uu-nav-dot warn" title="本机权限或服务待处理" />
+                <span className="ah-nav-dot warn" title="本机权限或服务待处理" />
               ) : null}
             </button>
           )}
         </nav>
 
         {showHost && (
-          <div className="uu-host-mini">
+          <div className="ah-host-mini">
             <button
               type="button"
-              className="uu-host-mini-head"
+              className="ah-host-mini-head"
               onClick={() => setNav("host")}
               title="查看本机控制码与被控状态"
             >
-              <span className={`uu-mini-dot ${hostOnline ? "live" : hostHasIssue ? "warn" : ""}`} />
-              <span className="uu-host-mini-label">
+              <span className={`ah-mini-dot ${hostOnline ? "live" : hostHasIssue ? "warn" : ""}`} />
+              <span className="ah-host-mini-label">
                 {controlledCount > 0
                   ? `正被 ${controlledCount} 台控制`
                   : hostOnline
@@ -876,13 +894,13 @@ export function UuHomeShell({
                       : "本机连接中"}
               </span>
             </button>
-            <div className="uu-host-mini-code-row">
-              <span className="uu-host-mini-code">
+            <div className="ah-host-mini-code-row">
+              <span className="ah-host-mini-code">
                 {host?.code ? fmtCode(host.code) : "––– –––"}
               </span>
               <button
                 type="button"
-                className="uu-mini-btn"
+                className="ah-mini-btn"
                 disabled={!host?.code}
                 onClick={() => void copyHostCode()}
               >
@@ -895,21 +913,26 @@ export function UuHomeShell({
         {appInfo?.version && (
           <button
             type="button"
-            className={`uu-sidebar-ver ${updateState?.state === "available" ? "has-update" : ""}`}
+            className={`ah-sidebar-ver ${updateState?.state === "available" ? "has-update" : ""}`}
             title={updateState?.state === "available" ? `发现新版本 v${updateState.release.version}，点击立即更新` : "查看版本与检查更新"}
-            onClick={() => store.openSettings(updateState?.enabled ? "updates" : "about")}
+            onClick={() => {
+              store.openSettings(updateState?.enabled ? "updates" : "about");
+              if (updateState?.enabled && (updateState.state === "idle" || updateState.state === "upToDate" || updateState.state === "failed")) {
+                void api.updates?.check();
+              }
+            }}
           >
-            <span className="uu-ver-text">v{appInfo.version}</span>
+            <span className="ah-ver-text">v{appInfo.version}</span>
             {updateState?.state === "available" ? (
-              <span className="uu-ver-pill">新版本 {updateState.release.version}</span>
+              <span className="ah-ver-pill">新版本 {updateState.release.version}</span>
             ) : updateState?.enabled ? (
-              <span className="uu-ver-sub">检查更新</span>
+              <span className="ah-ver-sub">检查更新</span>
             ) : null}
           </button>
         )}
       </aside>
 
-      <section className="uu-workspace">
+      <section className="ah-workspace">
         {draftBusy && nav !== "code" && (
           <div className="alert" role="status">
             <span className="spinner tiny" />
@@ -930,24 +953,24 @@ export function UuHomeShell({
         )}
 
         {nav === "devices" && !status?.signedIn && (
-          <div className="uu-auth-stage">
-            <form className="uu-auth-card" onSubmit={(e) => void handleAuth(e)}>
-              <div className="uu-auth-head">
-                <div className="uu-auth-icon" aria-hidden="true">
+          <div className="ah-auth-stage">
+            <form className="ah-auth-card" onSubmit={(e) => void handleAuth(e)}>
+              <div className="ah-auth-head">
+                <div className="ah-auth-icon" aria-hidden="true">
                   <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                     <rect x="2" y="3" width="20" height="14" rx="2" />
                     <path d="M8 21h8M12 17v4" />
                   </svg>
                 </div>
-                <h1 className="uu-auth-title">
+                <h1 className="ah-auth-title">
                   {registerMode ? "注册 Airhand 账号" : "登录 Airhand 账号"}
                 </h1>
-                <p className="uu-auth-sub">
+                <p className="ah-auth-sub">
                   登录同一账号即可管理名下全部设备，支持一键远程桌面、远程唤醒与锁屏自动解锁
                 </p>
               </div>
 
-              <div className="uu-auth-fields">
+              <div className="ah-auth-fields">
                 <label className="field">
                   <span className="field-label">手机号或邮箱</span>
                   <input
@@ -964,7 +987,7 @@ export function UuHomeShell({
 
                 <label className="field">
                   <span className="field-label">密码</span>
-                  <div className="uu-pass-wrap">
+                  <div className="ah-pass-wrap">
                     <input
                       className="custom-input"
                       type={showAuthPass ? "text" : "password"}
@@ -976,7 +999,7 @@ export function UuHomeShell({
                     />
                     <button
                       type="button"
-                      className="uu-pass-eye"
+                      className="ah-pass-eye"
                       tabIndex={-1}
                       title={showAuthPass ? "隐藏密码" : "显示密码"}
                       onClick={() => setShowAuthPass((v) => !v)}
@@ -1012,7 +1035,7 @@ export function UuHomeShell({
                     />
                   </label>
                 ) : (
-                  <div className="uu-server-inline">
+                  <div className="ah-server-inline">
                     <span>账号服务：{serverUrl || status?.serverUrl || "未配置"}</span>
                     <button
                       type="button"
@@ -1025,11 +1048,11 @@ export function UuHomeShell({
                 )}
               </div>
 
-              <button type="submit" className="uu-auth-submit" disabled={busy}>
+              <button type="submit" className="ah-auth-submit" disabled={busy}>
                 {busy ? "处理中…" : registerMode ? "注册并登录" : "立即登录"}
               </button>
 
-              <div className="uu-auth-foot">
+              <div className="ah-auth-foot">
                 <button
                   type="button"
                   className="text-btn"
@@ -1050,11 +1073,11 @@ export function UuHomeShell({
         )}
 
         {nav === "devices" && status?.signedIn && (
-          <div className="uu-pane">
-            <header className="uu-pane-head">
+          <div className="ah-pane">
+            <header className="ah-pane-head">
               <div>
-                <h1 className="uu-pane-title">我的设备</h1>
-                <p className="uu-pane-desc">
+                <h1 className="ah-pane-title">我的设备</h1>
+                <p className="ah-pane-desc">
                   同账号设备免协助码一键直连 · 在线 {onlineCloudCount} / 共 {devices.length} 台 · 锁屏可在连接后自动记住解锁
                 </p>
               </div>
@@ -1078,7 +1101,7 @@ export function UuHomeShell({
                   </div>
                 )}
                 {devices.length >= 2 && (
-                  <search className="device-search uu-search-box">
+                  <search className="device-search ah-search-box">
                     <input
                       type="search"
                       value={searchQuery}
@@ -1126,7 +1149,7 @@ export function UuHomeShell({
                       <span>{group}</span>
                       <span className="custom-group-count">{list.length}</span>
                     </div>
-                    <ul className="uu-device-grid" role="list">
+                    <ul className="ah-device-grid" role="list">
                       {list.map((d) => {
                         const savedVault = vaultMap.get(d.hostKey);
                         const self = isSelfDevice(d);
@@ -1138,25 +1161,25 @@ export function UuHomeShell({
                               (!!d.hostKey && !!sess.hostKey && sess.hostKey.toLowerCase() === d.hostKey.toLowerCase())),
                         );
                         return (
-                          <li key={d.id} className={`uu-device-card ${d.online ? "" : "offline"} ${liveSession ? "connected" : ""}`}>
-                            <div className="uu-device-top">
-                              <div className="uu-os-icon">
+                          <li key={d.id} className={`ah-device-card ${d.online ? "" : "offline"} ${liveSession ? "connected" : ""}`}>
+                            <div className="ah-device-top">
+                              <div className="ah-os-icon">
                                 <OsGlyph platform={d.platform} os={d.os} />
-                                <span className={`uu-os-dot ${d.online ? "live" : ""}`} />
+                                <span className={`ah-os-dot ${d.online ? "live" : ""}`} />
                               </div>
-                              <div className="uu-device-info">
-                                <div className="uu-device-name-row">
-                                  <span className="uu-device-name" title={d.alias || d.name}>
+                              <div className="ah-device-info">
+                                <div className="ah-device-name-row">
+                                  <span className="ah-device-name" title={d.alias || d.name}>
                                     {d.alias || d.name}
                                   </span>
                                   {self && <span className="custom-pill-tag self">本机</span>}
                                   {liveSession && <span className="custom-pill-tag good">已连接</span>}
                                 </div>
-                                <span className="uu-device-sub">
+                                <span className="ah-device-sub">
                                   {d.online ? (
                                     <button
                                       type="button"
-                                      className="uu-code-copy"
+                                      className="ah-code-copy"
                                       title="点击复制 6 位控制码"
                                       onClick={() => {
                                         void navigator.clipboard?.writeText(d.controlCode);
@@ -1171,7 +1194,7 @@ export function UuHomeShell({
                                   · {d.os || d.platform}
                                 </span>
                                 {(d.locked || savedVault) && (
-                                  <div className="uu-badges">
+                                  <div className="ah-badges">
                                     {d.locked && <span className="custom-pill-tag warn">🔒 已锁屏</span>}
                                     {savedVault && (
                                       <button
@@ -1188,7 +1211,7 @@ export function UuHomeShell({
                               </div>
                               <button
                                 type="button"
-                                className="uu-card-more"
+                                className="ah-card-more"
                                 title="修改备注、分组或移除设备"
                                 aria-label={`管理 ${d.alias || d.name}`}
                                 onClick={() => openEditModal(d)}
@@ -1196,11 +1219,11 @@ export function UuHomeShell({
                                 ⋯
                               </button>
                             </div>
-                            <div className="uu-device-foot">
+                            <div className="ah-device-foot">
                               {liveSession ? (
                                 <button
                                   type="button"
-                                  className="uu-connect-btn live"
+                                  className="ah-connect-btn live"
                                   onClick={() => store.setView(liveSession.id)}
                                 >
                                   切到会话
@@ -1208,7 +1231,7 @@ export function UuHomeShell({
                               ) : d.online ? (
                                 <button
                                   type="button"
-                                  className={self ? "uu-mini-btn" : "uu-connect-btn"}
+                                  className={self ? "ah-mini-btn" : "ah-connect-btn"}
                                   disabled={draftBusy}
                                   onClick={() =>
                                     connectDevice(d.controlCode, d.hostKey, d.relayServer, false, {
@@ -1222,21 +1245,21 @@ export function UuHomeShell({
                               ) : d.macAddrs.length > 0 ? (
                                 <button
                                   type="button"
-                                  className="uu-mini-btn"
+                                  className="ah-mini-btn"
                                   disabled={busy}
                                   onClick={() => void handleWake(d)}
                                 >
                                   远程唤醒
                                 </button>
                               ) : (
-                                <span className="uu-device-sub">离线</span>
+                                <span className="ah-device-sub">离线</span>
                               )}
-                              <div className="uu-icon-actions">
+                              <div className="ah-icon-actions">
                                 {d.online && !self && (
                                   <>
                                     <button
                                       type="button"
-                                      className="uu-mini-btn"
+                                      className="ah-mini-btn"
                                       disabled={draftBusy}
                                       title="仅观看模式（防误触键鼠）"
                                       onClick={() =>
@@ -1251,7 +1274,7 @@ export function UuHomeShell({
                                     </button>
                                     <button
                                       type="button"
-                                      className="uu-mini-btn"
+                                      className="ah-mini-btn"
                                       disabled={draftBusy}
                                       title="纯文件传输（不拉取视频流）"
                                       onClick={() =>
@@ -1265,7 +1288,7 @@ export function UuHomeShell({
                                     </button>
                                     <button
                                       type="button"
-                                      className="uu-mini-btn"
+                                      className="ah-mini-btn"
                                       disabled={draftBusy}
                                       title="打开远程终端"
                                       onClick={() =>
@@ -1279,7 +1302,7 @@ export function UuHomeShell({
                                     </button>
                                     <button
                                       type="button"
-                                      className="uu-mini-btn danger"
+                                      className="ah-mini-btn danger"
                                       title="断开当前连入该设备的会话"
                                       onClick={() => void handleKick(d)}
                                     >
@@ -1290,7 +1313,7 @@ export function UuHomeShell({
                                 {!d.online && !self && (
                                   <button
                                     type="button"
-                                    className="uu-mini-btn danger"
+                                    className="ah-mini-btn danger"
                                     disabled={busy}
                                     title="从云设备列表移除此离线设备"
                                     onClick={() => void handleDeleteDevice(d)}
@@ -1310,33 +1333,33 @@ export function UuHomeShell({
             )}
 
             {localDevicesCount > 0 && (
-              <div className="uu-recent-collapse">
+              <div className="ah-recent-collapse">
                 <button
                   type="button"
-                  className="uu-recent-toggle"
+                  className="ah-recent-toggle"
                   onClick={() => setRecentOpen((v) => !v)}
                   aria-expanded={recentOpen}
                 >
                   <span>{recentOpen ? "▾" : "▸"} 最近直连记录（本地 {localDevicesCount} 台）</span>
                 </button>
-                {recentOpen && <div className="uu-embedded-card">{recentNode}</div>}
+                {recentOpen && <div className="ah-embedded-card">{recentNode}</div>}
               </div>
             )}
           </div>
         )}
 
         {nav === "code" && (
-          <div className="uu-pane">
-            <header className="uu-pane-head">
+          <div className="ah-pane">
+            <header className="ah-pane-head">
               <div>
-                <h1 className="uu-pane-title">远程协助</h1>
-                <p className="uu-pane-desc">
+                <h1 className="ah-pane-title">远程协助</h1>
+                <p className="ah-pane-desc">
                   远控其他账号或临时伙伴的电脑（同账号设备请在「我的设备」中直接点击连接，无需协助码）
                 </p>
               </div>
             </header>
 
-            <div className="uu-embedded-card">{connectNode}</div>
+            <div className="ah-embedded-card">{connectNode}</div>
 
             {showHost && host?.runtime === "running" && host.code && (
               <div className="custom-well">
@@ -1442,16 +1465,16 @@ export function UuHomeShell({
               </form>
             </div>
 
-            {localDevicesCount > 0 && <div className="uu-embedded-card">{recentNode}</div>}
+            {localDevicesCount > 0 && <div className="ah-embedded-card">{recentNode}</div>}
           </div>
         )}
 
         {nav === "lan" && (
-          <div className="uu-pane">
-            <header className="uu-pane-head">
+          <div className="ah-pane">
+            <header className="ah-pane-head">
               <div>
-                <h1 className="uu-pane-title">局域网发现</h1>
-                <p className="uu-pane-desc">自动发现同网段 Airhand 设备（UDP 4435），也支持 Tailscale IP 直连探测</p>
+                <h1 className="ah-pane-title">局域网发现</h1>
+                <p className="ah-pane-desc">自动发现同网段 Airhand 设备（UDP 4435），也支持 Tailscale IP 直连探测</p>
               </div>
               <button type="button" className="ghost-btn small" onClick={() => void refreshAll()}>
                 重新扫描
@@ -1485,35 +1508,35 @@ export function UuHomeShell({
                 </p>
               </div>
             ) : (
-              <ul className="uu-device-grid" role="list">
+              <ul className="ah-device-grid" role="list">
                 {lanPeers.map((p) => {
                   const isSame = Boolean(status?.signedIn && cloudHostKeys.has(p.hostKey.toLowerCase()));
                   return (
-                    <li key={p.hostKey} className="uu-device-card">
-                      <div className="uu-device-top">
-                        <div className="uu-os-icon">
+                    <li key={p.hostKey} className="ah-device-card">
+                      <div className="ah-device-top">
+                        <div className="ah-os-icon">
                           <OsGlyph platform={p.platform} os={p.os} />
-                          <span className="uu-os-dot live" />
+                          <span className="ah-os-dot live" />
                         </div>
-                        <div className="uu-device-info">
-                          <div className="uu-device-name-row">
-                            <span className="uu-device-name">{p.name}</span>
+                        <div className="ah-device-info">
+                          <div className="ah-device-name-row">
+                            <span className="ah-device-name">{p.name}</span>
                             {isSame && <span className="custom-pill-tag good">同账号 · 免密</span>}
                           </div>
-                          <span className="uu-device-sub">
+                          <span className="ah-device-sub">
                             {fmtCode(p.controlCode)} · {p.sourceIp}
                           </span>
                           {p.locked && (
-                            <div className="uu-badges">
+                            <div className="ah-badges">
                               <span className="custom-pill-tag warn">🔒 已锁屏</span>
                             </div>
                           )}
                         </div>
                       </div>
-                      <div className="uu-device-foot">
+                      <div className="ah-device-foot">
                         <button
                           type="button"
-                          className="uu-connect-btn"
+                          className="ah-connect-btn"
                           disabled={draftBusy}
                           onClick={() =>
                             connectDevice(p.controlCode, p.hostKey, p.relayServer, false, {
@@ -1524,10 +1547,10 @@ export function UuHomeShell({
                         >
                           直连桌面
                         </button>
-                        <div className="uu-icon-actions">
+                        <div className="ah-icon-actions">
                           <button
                             type="button"
-                            className="uu-mini-btn"
+                            className="ah-mini-btn"
                             disabled={draftBusy}
                             onClick={() =>
                               connectDevice(p.controlCode, p.hostKey, p.relayServer, true, {
@@ -1540,7 +1563,7 @@ export function UuHomeShell({
                           </button>
                           <button
                             type="button"
-                            className="uu-mini-btn"
+                            className="ah-mini-btn"
                             disabled={draftBusy}
                             onClick={() =>
                               connectTerminalDevice(p.controlCode, p.hostKey, p.relayServer, {
@@ -1562,11 +1585,11 @@ export function UuHomeShell({
         )}
 
         {nav === "host" && showHost && (
-          <div className="uu-pane">
-            <header className="uu-pane-head">
+          <div className="ah-pane">
+            <header className="ah-pane-head">
               <div>
-                <h1 className="uu-pane-title">本机与安全</h1>
-                <p className="uu-pane-desc">查看同账号直连状态、当前控制者、被控安全项及系统权限</p>
+                <h1 className="ah-pane-title">本机与安全</h1>
+                <p className="ah-pane-desc">查看同账号直连状态、当前控制者、被控安全项及系统权限</p>
               </div>
               <button
                 type="button"
@@ -1626,7 +1649,11 @@ export function UuHomeShell({
                     <button
                       type="button"
                       className="ghost-btn small"
-                      onClick={() => hostAction({ cmd: "forgetPaired" })}
+                      onClick={() => {
+                        if (window.confirm(`确认清空本机已授权的 ${host.paired} 台外部设备吗？清空后这些设备再次连接将需要重新输入协助码。`)) {
+                          hostAction({ cmd: "forgetPaired" });
+                        }
+                      }}
                     >
                       清空已授权外部设备（{host.paired}）
                     </button>
@@ -1635,7 +1662,7 @@ export function UuHomeShell({
               )}
             </div>
 
-            <div className="uu-embedded-card">{thisDeviceNode}</div>
+            <div className="ah-embedded-card">{thisDeviceNode}</div>
           </div>
         )}
       </section>

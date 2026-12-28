@@ -73,15 +73,17 @@ pub fn normalize_host_key(raw: &str) -> Result<String> {
 }
 
 fn meta_path() -> PathBuf {
-    let base = crate::config::path()
-        .and_then(|p| p.parent().map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("custom-vault-meta.json")
+    super::account::user_custom_dir().join("custom-vault-meta.json")
 }
 
 fn read_meta_at(path: &PathBuf) -> VaultMetaFile {
     std::fs::read_to_string(path)
         .ok()
+        .or_else(|| {
+            super::account::legacy_config_dir()
+                .filter(|d| Some(d.as_path()) != path.parent())
+                .and_then(|d| std::fs::read_to_string(d.join("custom-vault-meta.json")).ok())
+        })
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default()
 }

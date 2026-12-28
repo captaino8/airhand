@@ -2363,6 +2363,7 @@ export class RemoteSession implements GamepadTarget {
       | { op: "stat"; path: string }
       | { op: "mkdir"; path: string }
       | { op: "remove"; path: string }
+      | { op: "rename"; from: string; to: string }
       | { op: "readChunk"; path: string; offset: number; len: number }
       | { op: "writeChunk"; path: string; offset: number; dataB64: string; finish: boolean },
   ): Promise<FsResponse> {

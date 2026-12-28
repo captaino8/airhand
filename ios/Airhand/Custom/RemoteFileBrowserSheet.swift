@@ -1,8 +1,9 @@
-// Native iOS Remote File Browser (v0.7.0):
+// Native iOS Remote File Browser:
 // Reuses the fork's end-to-end encrypted `FileManager` (`FsRequest` / `FsResponse`) protocol
 // over the active Noise session to browse, search, download (Share Sheet / Save to Files),
 // upload (from iOS Files), create folders, and delete remote files on macOS / Windows / Linux hosts.
 
+import PhotosUI
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -104,6 +105,12 @@ private func remoteBreadcrumbs(_ path: String) -> [(label: String, path: String)
 }
 
 struct RemoteFileBrowserSheet: View {
+    enum SortMode: String, CaseIterable {
+        case name = "名称"
+        case mtime = "修改时间"
+        case size = "大小"
+    }
+
     let app: AppModel
     @Bindable var session: RemoteSession
     let onClose: () -> Void
@@ -113,13 +120,25 @@ struct RemoteFileBrowserSheet: View {
     @State private var currentPath = ""
     @State private var entries: [RemoteFsEntry] = []
     @State private var loading = false
+    @State private var loadSeq = 0
     @State private var errorText: String?
     @State private var searchText = ""
     @State private var showHidden = false
+    @State private var sortMode: SortMode = .name
+    @State private var sortAsc = true
     @State private var transfer: TransferProgress?
+    @State private var transferTask: Task<Void, Never>?
     @State private var showUploadPicker = false
+    @State private var showPhotoPicker = false
+    @State private var pickedPhotos: [PhotosPickerItem] = []
+    @State private var pendingUploadURLs: [URL] = []
+    @State private var overwriteConflictNames: [String] = []
+    @State private var showOverwriteConfirm = false
     @State private var showNewFolder = false
     @State private var newFolderName = ""
+    @State private var actionEntry: RemoteFsEntry?
+    @State private var renamingEntry: RemoteFsEntry?
+    @State private var renameText = ""
     @State private var deletingEntry: RemoteFsEntry?
     @State private var shareURL: URL?
 
@@ -130,7 +149,17 @@ struct RemoteFileBrowserSheet: View {
             .filter { q.isEmpty || $0.name.lowercased().contains(q) }
             .sorted { a, b in
                 if a.isDir != b.isDir { return a.isDir }
-                return a.name.localizedStandardCompare(b.name) == .orderedAscending
+                let ordered: Bool
+                switch sortMode {
+                case .name:
+                    ordered = a.name.localizedStandardCompare(b.name) == .orderedAscending
+                case .mtime:
+                    let am = a.mtime ?? 0, bm = b.mtime ?? 0
+                    ordered = am == bm ? (a.name.localizedStandardCompare(b.name) == .orderedAscending) : (am < bm)
+                case .size:
+                    ordered = a.size == b.size ? (a.name.localizedStandardCompare(b.name) == .orderedAscending) : (a.size < b.size)
+                }
+                return sortAsc ? ordered : !ordered
             }
     }
 
@@ -176,8 +205,17 @@ struct RemoteFileBrowserSheet: View {
                     }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button {
-                        showUploadPicker = true
+                    Menu {
+                        Button {
+                            showUploadPicker = true
+                        } label: {
+                            Label("从「文件」上传", systemImage: "doc.badge.plus")
+                        }
+                        Button {
+                            showPhotoPicker = true
+                        } label: {
+                            Label("上传相册照片/视频", systemImage: "photo.on.rectangle.angled")
+                        }
                     } label: {
                         Image(systemName: "arrow.up.doc")
                     }
@@ -191,6 +229,18 @@ struct RemoteFileBrowserSheet: View {
                             Label("新建文件夹", systemImage: "folder.badge.plus")
                         }
                         .disabled(currentPath.isEmpty || session.viewOnly)
+
+                        Menu("排序方式（\(sortMode.rawValue)\(sortAsc ? " ↑" : " ↓")）") {
+                            ForEach(SortMode.allCases, id: \.self) { mode in
+                                Button {
+                                    if sortMode == mode { sortAsc.toggle() }
+                                    else { sortMode = mode; sortAsc = (mode == .name) }
+                                } label: {
+                                    Label(mode.rawValue + (sortMode == mode ? (sortAsc ? " ↑" : " ↓") : ""),
+                                          systemImage: sortMode == mode ? "checkmark" : "arrow.up.arrow.down")
+                                }
+                            }
+                        }
 
                         Toggle(isOn: $showHidden) {
                             Label("显示隐藏文件", systemImage: "eye")
@@ -213,10 +263,20 @@ struct RemoteFileBrowserSheet: View {
         }
         .preferredColorScheme(.dark)
         .task { await bootstrap() }
+        .onDisappear {
+            transferTask?.cancel()
+            transferTask = nil
+        }
+        .photosPicker(isPresented: $showPhotoPicker, selection: $pickedPhotos, maxSelectionCount: 20, matching: .any(of: [.images, .videos]))
+        .onChange(of: pickedPhotos) { _, items in
+            guard !items.isEmpty else { return }
+            pickedPhotos = []
+            Task { await exportAndQueuePhotos(items) }
+        }
         .fileImporter(isPresented: $showUploadPicker, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
             switch result {
             case .success(let urls):
-                Task { await uploadFiles(urls) }
+                queueUpload(urls)
             case .failure(let err):
                 errorText = err.localizedDescription
             }
@@ -225,9 +285,59 @@ struct RemoteFileBrowserSheet: View {
             TextField("文件夹名称", text: $newFolderName)
             Button("创建") {
                 let name = newFolderName.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !name.isEmpty { Task { await createFolder(name) } }
+                if isValidFileName(name) {
+                    Task { await createFolder(name) }
+                } else {
+                    errorText = "名称不能包含 / \\ 或为 . / .."
+                }
             }
             Button("取消", role: .cancel) {}
+        }
+        .alert("重命名", isPresented: Binding(get: { renamingEntry != nil }, set: { if !$0 { renamingEntry = nil } })) {
+            TextField("新名称", text: $renameText)
+            Button("保存") {
+                if let entry = renamingEntry {
+                    let trimmed = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if isValidFileName(trimmed) {
+                        Task { await renameEntry(entry, to: trimmed) }
+                    } else {
+                        errorText = "名称不能包含 / \\ 或为 . / .."
+                    }
+                }
+                renamingEntry = nil
+            }
+            Button("取消", role: .cancel) { renamingEntry = nil }
+        }
+        .confirmationDialog(actionEntry?.name ?? "", isPresented: Binding(get: { actionEntry != nil }, set: { if !$0 { actionEntry = nil } }),
+                            titleVisibility: .visible, presenting: actionEntry) { entry in
+            Button("下载并分享 / 保存") {
+                startDownload(entry)
+            }
+            if !session.viewOnly {
+                Button("重命名") {
+                    renameText = entry.name
+                    renamingEntry = entry
+                }
+                Button("删除", role: .destructive) {
+                    deletingEntry = entry
+                }
+            }
+        } message: { entry in
+            Text(fmtBytes(entry.size))
+        }
+        .confirmationDialog("覆盖远端已有文件？", isPresented: $showOverwriteConfirm, titleVisibility: .visible) {
+            Button("覆盖并上传", role: .destructive) {
+                let urls = pendingUploadURLs
+                pendingUploadURLs = []
+                overwriteConflictNames = []
+                startUpload(urls)
+            }
+            Button("取消", role: .cancel) {
+                pendingUploadURLs = []
+                overwriteConflictNames = []
+            }
+        } message: {
+            Text("当前目录已存在同名文件：\(overwriteConflictNames.prefix(3).joined(separator: "、"))\(overwriteConflictNames.count > 3 ? " 等 \(overwriteConflictNames.count) 项" : "")")
         }
         .confirmationDialog("删除远端项目？", isPresented: Binding(get: { deletingEntry != nil }, set: { if !$0 { deletingEntry = nil } }),
                             titleVisibility: .visible, presenting: deletingEntry) { entry in
@@ -237,10 +347,12 @@ struct RemoteFileBrowserSheet: View {
         } message: { entry in
             Text("此操作会直接删除远端电脑上的「\(entry.name)」，无法撤销。")
         }
-        .sheet(isPresented: Binding(get: { shareURL != nil }, set: { if !$0 { shareURL = nil } })) {
+        .sheet(isPresented: Binding(get: { shareURL != nil }, set: { if !$0 { cleanupSharedFile() } })) {
             if let url = shareURL {
-                ActivityShareSheet(items: [url])
-                    .ignoresSafeArea()
+                ActivityShareSheet(items: [url]) {
+                    cleanupSharedFile()
+                }
+                .ignoresSafeArea()
             }
         }
     }
@@ -300,6 +412,9 @@ struct RemoteFileBrowserSheet: View {
                         .buttonStyle(.plain)
                         .id(idx)
                     }
+                    if loading {
+                        ProgressView().controlSize(.mini).tint(Theme.c3).padding(.leading, 6)
+                    }
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 6)
@@ -326,6 +441,14 @@ struct RemoteFileBrowserSheet: View {
                 Text("\(fmtBytes(tr.done)) / \(fmtBytes(tr.total)) · \(tr.speedText)")
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(Theme.sub)
+                Button("取消") {
+                    transferTask?.cancel()
+                    transferTask = nil
+                    transfer = nil
+                }
+                .font(.caption2.weight(.bold))
+                .foregroundStyle(Theme.bad)
+                .buttonStyle(.plain)
             }
             ProgressView(value: tr.fraction)
                 .tint(Theme.c3)
@@ -357,7 +480,7 @@ struct RemoteFileBrowserSheet: View {
                         if entry.isDir {
                             Task { await loadDir(entry.path) }
                         } else {
-                            Task { await downloadFile(entry) }
+                            actionEntry = entry
                         }
                     } label: {
                         HStack(spacing: 12) {
@@ -401,6 +524,13 @@ struct RemoteFileBrowserSheet: View {
                             } label: {
                                 Label("删除", systemImage: "trash")
                             }
+                            Button {
+                                renameText = entry.name
+                                renamingEntry = entry
+                            } label: {
+                                Label("重命名", systemImage: "pencil")
+                            }
+                            .tint(Theme.c2)
                         }
                     }
                 }
@@ -458,11 +588,29 @@ struct RemoteFileBrowserSheet: View {
         else { await loadDir(currentPath) }
     }
 
+    private func isValidFileName(_ name: String) -> Bool {
+        !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains("\\")
+    }
+
+    private func cleanupSharedFile() {
+        if let url = shareURL {
+            let parent = url.deletingLastPathComponent()
+            shareURL = nil
+            if parent.lastPathComponent.hasPrefix("airhand-dl-") {
+                try? FileManager.default.removeItem(at: parent)
+            }
+        }
+    }
+
     private func loadDir(_ path: String) async {
+        loadSeq += 1
+        let seq = loadSeq
+        if path != currentPath { searchText = "" }
         loading = true
         errorText = nil
         do {
             let resp = try await session.fsRequest(["op": "list", "path": path])
+            guard seq == loadSeq else { return }
             guard resp.str("op") == "list" else {
                 errorText = resp.str("message") ?? "无法打开目录"
                 loading = false
@@ -472,9 +620,16 @@ struct RemoteFileBrowserSheet: View {
             entries = (resp["entries"] as? [JSON] ?? []).compactMap(RemoteFsEntry.from)
             loading = false
         } catch {
+            guard seq == loadSeq else { return }
             errorText = error.localizedDescription
             loading = false
         }
+    }
+
+    private func startDownload(_ entry: RemoteFsEntry) {
+        guard transfer == nil else { return }
+        transferTask?.cancel()
+        transferTask = Task { await downloadFile(entry) }
     }
 
     private func downloadFile(_ entry: RemoteFsEntry) async {
@@ -494,12 +649,14 @@ struct RemoteFileBrowserSheet: View {
         let chunkLen: UInt32 = 128 * 1024
         do {
             while true {
+                try Task.checkCancellation()
                 let resp = try await session.fsRequest([
                     "op": "readChunk",
                     "path": entry.path,
                     "offset": offset,
                     "len": chunkLen,
                 ], timeout: 30)
+                try Task.checkCancellation()
                 guard resp.str("op") == "readChunk" else {
                     throw NSError(domain: "AirhandFS", code: 1, userInfo: [NSLocalizedDescriptionKey: resp.str("message") ?? "下载失败"])
                 }
@@ -520,22 +677,67 @@ struct RemoteFileBrowserSheet: View {
                 if eof || (total > 0 && offset >= total) { break }
             }
             transfer = nil
+            transferTask = nil
             shareURL = dst
+        } catch is CancellationError {
+            transfer = nil
+            transferTask = nil
+            try? FileManager.default.removeItem(at: tmpDir)
         } catch {
             transfer = nil
+            transferTask = nil
             errorText = "下载失败：\(error.localizedDescription)"
             try? FileManager.default.removeItem(at: tmpDir)
         }
+    }
+
+    private func exportAndQueuePhotos(_ items: [PhotosPickerItem]) async {
+        let stagingDir = FileManager.default.temporaryDirectory.appendingPathComponent("airhand-photo-up-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+        var urls: [URL] = []
+        for (idx, item) in items.enumerated() {
+            if let data = try? await item.loadTransferable(type: Data.self) {
+                let ext = item.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
+                let dst = stagingDir.appendingPathComponent("IMG_\(Int(Date().timeIntervalSince1970))_\(idx + 1).\(ext)")
+                if (try? data.write(to: dst)) != nil {
+                    urls.append(dst)
+                }
+            }
+        }
+        if !urls.isEmpty {
+            queueUpload(urls)
+        }
+    }
+
+    private func queueUpload(_ urls: [URL]) {
+        guard !urls.isEmpty, !currentPath.isEmpty, transfer == nil else { return }
+        let existing = Set(entries.map(\.name))
+        let conflicts = urls.map(\.lastPathComponent).filter { existing.contains($0) }
+        if !conflicts.isEmpty {
+            pendingUploadURLs = urls
+            overwriteConflictNames = conflicts
+            showOverwriteConfirm = true
+        } else {
+            startUpload(urls)
+        }
+    }
+
+    private func startUpload(_ urls: [URL]) {
+        guard !currentPath.isEmpty, transfer == nil else { return }
+        transferTask?.cancel()
+        transferTask = Task { await uploadFiles(urls) }
     }
 
     private func uploadFiles(_ urls: [URL]) async {
         guard !currentPath.isEmpty, transfer == nil else { return }
         errorText = nil
         let chunkSize = 128 * 1024
+        var cancelled = false
         for url in urls {
             let scoped = url.startAccessingSecurityScopedResource()
             defer { if scoped { url.stopAccessingSecurityScopedResource() } }
             do {
+                try Task.checkCancellation()
                 let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
                 let total = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
                 let fh = try FileHandle(forReadingFrom: url)
@@ -545,6 +747,7 @@ struct RemoteFileBrowserSheet: View {
                 transfer = TransferProgress(name: url.lastPathComponent, direction: .upload, done: 0, total: total, startedAt: startedAt)
                 var offset: UInt64 = 0
                 while true {
+                    try Task.checkCancellation()
                     let chunk = try fh.read(upToCount: chunkSize) ?? Data()
                     let nextOffset = offset + UInt64(chunk.count)
                     let finish = chunk.isEmpty || nextOffset >= total
@@ -562,15 +765,41 @@ struct RemoteFileBrowserSheet: View {
                     transfer = TransferProgress(name: url.lastPathComponent, direction: .upload, done: offset, total: max(total, offset), startedAt: startedAt)
                     if finish { break }
                 }
+            } catch is CancellationError {
+                cancelled = true
+                break
             } catch {
                 errorText = "上传失败：\(error.localizedDescription)"
                 break
             }
         }
+        // Clean up temporary photo export staging directories if any
+        for url in urls {
+            let parent = url.deletingLastPathComponent()
+            if parent.lastPathComponent.hasPrefix("airhand-photo-up-") {
+                try? FileManager.default.removeItem(at: parent)
+            }
+        }
         transfer = nil
+        transferTask = nil
         await refresh()
-        if errorText == nil {
+        if !cancelled && errorText == nil {
             app.show("已上传 \(urls.count) 个文件到远端")
+        }
+    }
+
+    private func renameEntry(_ entry: RemoteFsEntry, to newName: String) async {
+        guard !currentPath.isEmpty, newName != entry.name else { return }
+        let target = joinRemotePath(currentPath, newName)
+        do {
+            let resp = try await session.fsRequest(["op": "rename", "from": entry.path, "to": target])
+            if resp.str("op") == "error" {
+                errorText = resp.str("message") ?? "重命名失败"
+            } else {
+                await refresh()
+            }
+        } catch {
+            errorText = error.localizedDescription
         }
     }
 
@@ -606,8 +835,13 @@ struct RemoteFileBrowserSheet: View {
 
 private struct ActivityShareSheet: UIViewControllerRepresentable {
     let items: [Any]
+    var onComplete: (() -> Void)? = nil
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: items, applicationActivities: nil)
+        let vc = UIActivityViewController(activityItems: items, applicationActivities: nil)
+        vc.completionWithItemsHandler = { _, _, _, _ in
+            onComplete?()
+        }
+        return vc
     }
     func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }

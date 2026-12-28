@@ -1,4 +1,4 @@
-// Isolated Phase 2 Host Settings panel: One-click Unattended Readiness Self-Check & UU-style macOS Root Unlock Daemon.
+// Isolated Phase 2 Host Settings panel: One-click Unattended Readiness Self-Check & macOS Root Unlock Daemon.
 import { useCallback, useEffect, useState } from "react";
 import { hostAction } from "../lib/actions";
 import { isDesktopCustomAvailable, phase2Api, type Chroma444Status, type ReadinessReport } from "./phase2-api";
@@ -7,7 +7,7 @@ const LABELS: Record<string, string> = {
   screenPermission: "屏幕与系统录音权限",
   inputPermission: "辅助功能（键鼠操控）权限",
   autoStart: "开机 / 登录自动启动",
-  unlockDaemon: "锁屏自动解锁服务（UU 远程同款）",
+  unlockDaemon: "锁屏自动解锁服务（系统级）",
   lockOnEnd: "断开远程后自动锁屏",
   autoPrivacy: "连入自动开启防窥幕布",
   accountSync: "账号设备云同步",

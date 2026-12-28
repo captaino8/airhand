@@ -112,6 +112,7 @@ final class RemoteSession {
     @ObservationIgnored weak var gamepads: Gamepads?
     /// 远端光标（UIKit 的画面直接观察，不经过 SwiftUI）
     @ObservationIgnored var onCursor: ((CursorState) -> Void)?
+    @ObservationIgnored var onRemoteClipboard: ((String) -> Void)?
     @ObservationIgnored var onPhase: ((Phase) -> Void)?
     @ObservationIgnored private(set) var cursor = CursorState()
 
@@ -542,7 +543,11 @@ final class RemoteSession {
             if let text = e.str("text"), !text.isEmpty {
                 main {
                     guard !self.viewOnly else { return }
-                    UIPasteboard.general.string = text
+                    if let cb = self.onRemoteClipboard {
+                        cb(text)
+                    } else {
+                        UIPasteboard.general.string = text
+                    }
                     self.app?.show(L.t("clipboard_received"))
                 }
             }

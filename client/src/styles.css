@@ -2674,11 +2674,11 @@ body > .software-cursor {
 
 /* ───────── 会话悬浮条：只有短线附近接管点击，边角留给远端的窗口按钮和滚动条。 ───────── */
 .hot-edge {
-  --length: min(112px, 50%);
-  --depth: 8px;
+  --length: min(220px, 50%);
+  --depth: 12px;
   --notch: 0px;
   position: absolute;
-  z-index: 4;
+  z-index: 39;
   margin: auto;
   touch-action: none;
   cursor: pointer;
@@ -2719,7 +2719,7 @@ body > .software-cursor {
 }
 .floating-bar {
   position: absolute;
-  z-index: 5;
+  z-index: 40;
   display: flex;
   flex-wrap: wrap;
   align-items: center;

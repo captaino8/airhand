@@ -1,4 +1,4 @@
-//! macOS privileged lock-screen unlock daemon (UU-Remote style `/Library/LaunchDaemons`).
+//! macOS privileged lock-screen unlock daemon (`/Library/LaunchDaemons`).
 //!
 //! Architecture:
 //! * Installed directly from the standard `.dmg` app via a single native macOS admin authorization
@@ -136,7 +136,7 @@ fn escape_applescript_str(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-/// Install or uninstall the UU-Remote–style root LaunchDaemon via a single native macOS admin prompt.
+/// Install or uninstall the root LaunchDaemon via a single native macOS admin prompt.
 pub fn set_daemon_enabled(on: bool, interactive: bool) -> Result<DaemonStatus, String> {
     if !interactive {
         return Ok(daemon_status());
@@ -160,7 +160,7 @@ pub fn set_daemon_enabled(on: bool, interactive: bool) -> Result<DaemonStatus, S
              /bin/launchctl bootstrap system '{LAUNCH_DAEMON_PLIST}' && \
              (/bin/launchctl kickstart -k system/{DAEMON_LABEL} 2>/dev/null || true)"
         );
-        let prompt = "Airhand 需要安装系统锁屏解锁服务（一次性授权），安装后即可像 UU 远程一样在锁屏界面自动解锁。";
+        let prompt = "Airhand 需要安装系统锁屏解锁服务（一次性授权），安装后即可在锁屏界面自动解锁本机。";
         let script = format!(
             "do shell script \"{}\" with administrator privileges with prompt \"{}\"",
             escape_applescript_str(&sh),

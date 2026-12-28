@@ -3,7 +3,7 @@
 //! Security properties:
 //! * Received passwords are wrapped in [`ZeroizingString`] and scrubbed from memory immediately.
 //! * Never logs passwords or password lengths.
-//! * Enforces a circuit breaker (max 2 consecutive failures -> 5-minute cooldown) so a stale
+//! * Enforces a circuit breaker (max 4 consecutive failures -> 5-minute cooldown) so a stale
 //!   saved password can never lock out the OS account.
 
 use std::sync::{LazyLock, Mutex};
@@ -140,7 +140,7 @@ pub fn perform_unlock(password: String) -> UnlockResult {
         }
     }
 
-    warn!("remote screen remained locked after 3s timeout");
+    warn!("remote screen remained locked after {}s timeout", VERIFY_TIMEOUT.as_secs());
     let tripped = BREAKER.lock().unwrap().record_failure(Instant::now());
     if tripped {
         UnlockResult::CircuitOpen

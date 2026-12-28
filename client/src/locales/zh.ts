@@ -426,7 +426,7 @@ export default {
   "route.peer": "中转观测 · 被控端",
   "route.state.waiting": "已通过中转连接，正在等待对方提供直连地址。",
   "route.state.punching": "正在尝试直连。画面和声音暂时通过中转传输。",
-  "route.state.punchFailed": "打洞未成功。本轮未检测到匹配的 UDP 打洞包，请检查网络和防火墙。",
+  "route.state.punchFailed": "本轮直连打洞未成功（常见于对称 NAT 或运营商防火墙），当前已自动走中转保障连接，稍后会自动重试直连。",
   "route.state.handshakeFailed": "已收到对方的数据包，但直连握手未完成。当前使用中转。",
   "route.state.measuring": "直连已建立，正在测量两条路径的延迟。",
   "route.state.relayFaster": "直连可用，但中转延迟更低。画面和声音继续走中转。",

@@ -23,14 +23,24 @@ interface CuratedHostRes {
   h1x: number;
   w2x: number;
   h2x: number;
+  /** 仅原生 1× 像素尺寸（如 4K/5K 原生像素），不与 1080p@2× / 2K@2× 冲突 */
+  nativeOnly?: boolean;
 }
 
-/** 精选 6 档常用分辨率（含 4K / 5K Retina）；macOS 可用独立 Retina 2× 开关切换逻辑/高分渲染 */
+const WIN_SCALES = [
+  { v: 1, label: "自动" },
+  { v: 100, label: "100%" },
+  { v: 125, label: "125%" },
+  { v: 150, label: "150%" },
+  { v: 200, label: "200%" },
+] as const;
+
+/** 精选 6 档常用分辨率（含 4K / 5K）；macOS 支持独立 Retina 2× 开关，Windows 支持直接切换 DPI 缩放 */
 const CURATED_RES: CuratedHostRes[] = [
   { id: "1080p", title: "1080p", logical: "1920×1080", w1x: 1920, h1x: 1080, w2x: 3840, h2x: 2160 },
   { id: "2k", title: "2K", logical: "2560×1440", w1x: 2560, h1x: 1440, w2x: 5120, h2x: 2880 },
-  { id: "4k", title: "4K UHD", logical: "3840×2160", w1x: 3840, h1x: 2160, w2x: 3840, h2x: 2160 },
-  { id: "5k", title: "5K Retina", logical: "5120×2880", w1x: 5120, h1x: 2880, w2x: 5120, h2x: 2880 },
+  { id: "4k", title: "4K 原生", logical: "3840×2160", w1x: 3840, h1x: 2160, w2x: 3840, h2x: 2160, nativeOnly: true },
+  { id: "5k", title: "5K 原生", logical: "5120×2880", w1x: 5120, h1x: 2880, w2x: 5120, h2x: 2880, nativeOnly: true },
   { id: "1610", title: "16:10", logical: "1680×1050", w1x: 1680, h1x: 1050, w2x: 3360, h2x: 2100 },
   { id: "mbp", title: "Mac 16:10", logical: "1440×900", w1x: 1440, h1x: 900, w2x: 2880, h2x: 1800 },
 ];
@@ -63,7 +73,7 @@ function Label({ text, hint, htmlFor }: { text: string; hint?: string; htmlFor?:
 }
 
 /**
- * UU 远程风格「画质与分辨率」面板：
+ * 现代风格「画质与分辨率」面板：
  * * 顶部一行实时生效遥测条（所见即所得）+ 账号/本机记住标识；
  * * 首屏仅保留 3 个最高频操作（清晰度模式、帧率、远端分辨率），免滚动 1 秒完成调节；
  * * 低频参数（码率上限、自适应码率、编码格式、画面增强）收敛至可展开的「高级设置」抽屉。
@@ -77,6 +87,7 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
   const [draftKbps, setDraftKbps] = useState(s.settings.bitrateKbps);
   const [localScreenSize, setLocalScreenSize] = useState(screenResolution);
   const [retina2x, setRetina2x] = useState(() => (s.virtualDisplay?.settings.scale ?? 200) >= 150);
+  const [winScale, setWinScale] = useState<number>(() => s.virtualDisplay?.settings.scale || 1);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const timer = useRef<number | undefined>(undefined);
   const pendingKbps = useRef<number | null>(null);
@@ -88,12 +99,14 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
   const vd = !s.extension ? s.virtualDisplay : null;
   const vdBusy = vd?.state === "applying" || vd?.state === "shared";
   const isMacHost = `${s.hostPlatform ?? ""} ${s.hostOs ?? ""}`.toLowerCase().includes("mac");
+  const isWinHost = `${s.hostPlatform ?? ""} ${s.hostOs ?? ""}`.toLowerCase().includes("win");
 
   useEffect(() => watchLocalScreen(setLocalScreenSize), []);
   useEffect(() => setDraftKbps(cur.bitrateKbps), [cur.bitrateKbps]);
   useEffect(() => {
     if (vd && vd.settings.scale > 0) {
       setRetina2x(vd.settings.scale >= 150);
+      setWinScale(vd.settings.scale);
     }
   }, [vd?.settings.scale]);
 
@@ -145,14 +158,23 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
 
   const matchCuratedRes = (opt: CuratedHostRes) => {
     if (!vd || vd.settings.follow) return false;
-    return (
-      (vd.settings.width === opt.w2x && vd.settings.height === opt.h2x) ||
-      (vd.settings.width === opt.w1x && vd.settings.height === opt.h1x)
-    );
+    const actualW = vd.width > 0 ? vd.width : vd.settings.width;
+    const actualH = vd.height > 0 ? vd.height : vd.settings.height;
+    const actualScale = vd.scale > 0 ? vd.scale : vd.settings.scale;
+    if (isMacHost) {
+      if (opt.nativeOnly) {
+        return actualScale < 150 && actualW === opt.w1x && actualH === opt.h1x;
+      }
+      const is2x = actualScale >= 150;
+      return is2x
+        ? actualW === opt.w2x && actualH === opt.h2x
+        : actualW === opt.w1x && actualH === opt.h1x;
+    }
+    return actualW === opt.w1x && actualH === opt.h1x;
   };
 
   return (
-    <Popover className="quality-panel qp-uu" onClose={onClose}>
+    <Popover className="quality-panel qp-modern" onClose={onClose}>
       <div className="qp-head pop-title qp-head-row">
         <span>画质与分辨率</span>
         <span className="qp-sync-badge" title="所有画质和分辨率选项自动保存">
@@ -218,11 +240,15 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
                   ? "切换中…"
                   : vd.state === "failed"
                     ? "该显示器不支持此尺寸"
-                    : vd.state === "shared"
-                      ? "多人共用不可切换"
-                      : vd.width > 0
-                        ? `${vd.width}×${vd.height}${vd.scale >= 150 ? " · Retina" : ""}`
-                        : "点击即生效"}
+                    : vd.state === "scaleFailed"
+                      ? "分辨率已生效（缩放比例不支持）"
+                      : vd.state === "deferred"
+                        ? "防窥模式期间已暂缓切换"
+                        : vd.state === "shared"
+                          ? "多人共用不可切换"
+                          : vd.width > 0
+                            ? `${vd.width}×${vd.height}${vd.scale >= 150 ? (isMacHost ? " · Retina" : ` · ${vd.scale}%`) : vd.scale > 0 && !isMacHost ? ` · ${vd.scale}%` : ""}`
+                            : "点击即生效"}
               </span>
             </div>
 
@@ -264,7 +290,7 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
             <div className="qp-res-grid qp-res-grid-3">
               {CURATED_RES.map((opt) => {
                 const active = matchCuratedRes(opt);
-                const use2x = isMacHost && retina2x;
+                const use2x = isMacHost && retina2x && !opt.nativeOnly;
                 return (
                   <button
                     key={opt.id}
@@ -275,7 +301,7 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
                       applyHostResolution({
                         width: use2x ? opt.w2x : opt.w1x,
                         height: use2x ? opt.h2x : opt.h1x,
-                        scale: use2x ? 200 : 100,
+                        scale: isMacHost ? (use2x ? 200 : 100) : winScale,
                         follow: false,
                       })
                     }
@@ -286,6 +312,33 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
                 );
               })}
             </div>
+
+            {isWinHost && (
+              <div className="qp-block" style={{ marginTop: 6 }}>
+                <div className="qp-section-row">
+                  <span className="qp-section-label">Windows 缩放 (DPI)</span>
+                  <span className="qp-res-status">{winScale === 1 ? "自动推荐" : `${winScale}%`}</span>
+                </div>
+                <div className="segmented">
+                  {WIN_SCALES.map((sc) => (
+                    <button
+                      key={sc.v}
+                      type="button"
+                      className={winScale === sc.v ? "active" : ""}
+                      disabled={vdBusy}
+                      onClick={() => {
+                        setWinScale(sc.v);
+                        if (vd && !vd.settings.follow && vd.settings.width > 0) {
+                          applyHostResolution({ ...vd.settings, scale: sc.v });
+                        }
+                      }}
+                    >
+                      {sc.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {isMacHost && (
               <div className="qp-retina-row">
@@ -398,7 +451,7 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
 
             <Label text={t("quality.codec")} />
             <div className="segmented">
-              {CODEC_PRIORITY.map((c) => {
+              {[...CODEC_PRIORITY, ...(codecOk("riv") ? (["riv"] as Codec[]) : [])].map((c) => {
                 const ok = codecOk(c);
                 const why = !decoders.includes(c) ? t("quality.noDecoder") : t("quality.noEncoder");
                 return (
@@ -409,7 +462,7 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
                     onClick={() => apply({ codec: c })}
                     title={ok ? codecHint(c) : why}
                   >
-                    {CODEC_LABEL[c]}
+                    {c === "riv" ? "RIV 无损" : CODEC_LABEL[c]}
                   </button>
                 );
               })}

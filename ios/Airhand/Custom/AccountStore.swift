@@ -204,10 +204,12 @@ final class AccountStore {
     /// 拉取账号级偏好（移动端设置、共享默认画质/路线、自定义快捷键），合并到本机设置
     @MainActor
     func pullPreferencesAndHydrate(app: AppModel) async {
-        guard isSignedIn else { return }
+        // 若本地有尚未提交完的偏好修改，跳过本次回拉避免覆盖用户刚改的设置。
+        guard isSignedIn, prefSyncTask == nil else { return }
         do {
             let data = try await makeClient().fetchPreferencesData()
-            guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+            guard prefSyncTask == nil,
+                  let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
                   let prefs = root["preferences"] as? [String: Any] else { return }
             let mobile = prefs["mobile"] as? [String: Any]
             let shared = prefs["shared"] as? [String: Any]
@@ -230,6 +232,15 @@ final class AccountStore {
             }
             if let esb = mobile?["edgeScrollBar"] as? Bool {
                 s.edgeScrollBar = esb
+            }
+            if let dtd = mobile?["doubleTapDrag"] as? Bool {
+                s.doubleTapDrag = dtd
+            }
+            if let tfz = mobile?["twoFingerDoubleTapZoom"] as? Bool {
+                s.twoFingerDoubleTapZoom = tfz
+            }
+            if let tfs = mobile?["threeFingerSwipeDesktop"] as? Bool {
+                s.threeFingerSwipeDesktop = tfs
             }
             if let aud = (mobile?["audio"] as? Bool) ?? (shared?["audio"] as? Bool) {
                 s.audio = aud
@@ -271,6 +282,7 @@ final class AccountStore {
         prefSyncTask?.cancel()
         let client = makeClient()
         prefSyncTask = Task {
+            defer { self.prefSyncTask = nil }
             try? await Task.sleep(for: .milliseconds(650))
             guard !Task.isCancelled else { return }
             var mobileDict: [String: Any] = [
@@ -279,6 +291,9 @@ final class AccountStore {
                 "naturalScroll": settings.naturalScroll,
                 "scrollSpeed": settings.scrollSpeed,
                 "edgeScrollBar": settings.edgeScrollBar,
+                "doubleTapDrag": settings.doubleTapDrag,
+                "twoFingerDoubleTapZoom": settings.twoFingerDoubleTapZoom,
+                "threeFingerSwipeDesktop": settings.threeFingerSwipeDesktop,
                 "audio": settings.audio,
                 "avSync": settings.avSync,
                 "localCursor": settings.localCursor,

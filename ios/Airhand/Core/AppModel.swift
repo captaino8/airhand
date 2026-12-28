@@ -11,9 +11,12 @@ final class AppModel {
         didSet {
             if settings != oldValue {
                 settings.save()
+                // 同步检查 suppressPrefPush，防止前台下拉云端偏好时触发多余回声 PUT，同时始终携带 shortcuts 避免丢失。
+                guard !account.suppressPrefPush else { return }
                 let snap = settings
+                let shortcuts = ShortcutStore.shared.profiles
                 Task { @MainActor [weak self] in
-                    self?.account.schedulePushMobilePreferences(settings: snap)
+                    self?.account.schedulePushMobilePreferences(settings: snap, shortcuts: shortcuts)
                 }
             }
         }
@@ -27,6 +30,8 @@ final class AppModel {
     @ObservationIgnored private(set) var controller: ControllerClient!
     @ObservationIgnored private var sameAccountRetries: [String: Int] = [:]
     @ObservationIgnored private var sameAccountRetryWork: DispatchWorkItem?
+    @ObservationIgnored private var sameAccountTerminalRetries: [String: Int] = [:]
+    @ObservationIgnored private var sameAccountTerminalRetryWork: DispatchWorkItem?
 
     /// 当前的远程会话（同一时间一个，和 Android 一样）
     var session: RemoteSession?
@@ -266,14 +271,37 @@ final class AppModel {
     private func onTerminalPhase(_ s: TerminalSession, _ phase: RemoteSession.Phase) {
         switch phase {
         case .live:
+            sameAccountTerminalRetries[s.code] = 0
             if connectingTerminalCode == s.code { connectingTerminalCode = nil }
             if terminal === s, !s.presented { showTerminal(s) }
         case .waitingHost:
             if connectingTerminalCode == s.code { connectingTerminalCode = nil }
         case .failed(let p):
+            let code = s.code
+            let hk = s.activeHostKey
+            let isCloud = account.isSignedIn && account.matchesCloudDevice(hostKey: hk, code: code) != nil
             closeTerminal(s)
+            if p.kind == "pairingRequired", isCloud {
+                let tried = sameAccountTerminalRetries[code] ?? 0
+                if tried < 2 {
+                    sameAccountTerminalRetries[code] = tried + 1
+                    connectingTerminalCode = code
+                    show("正在同步同账号设备信任，自动重连终端…")
+                    Task { @MainActor in
+                        await self.account.ensureControllerKeyRegistered()
+                    }
+                    let work = DispatchWorkItem { [weak self] in
+                        guard let self, self.connectingTerminalCode == code else { return }
+                        self.openTerminal(code: code, hostKey: hk)
+                    }
+                    sameAccountTerminalRetryWork = work
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.4, execute: work)
+                    return
+                }
+            }
+            sameAccountTerminalRetries[code] = 0
             if p.needsPairing {
-                pairingFor = PairingRequest(code: s.code, problem: p, terminal: true)
+                pairingFor = PairingRequest(code: code, problem: p, terminal: true)
             } else {
                 connectError = Messages.problem(p)
             }

@@ -78,8 +78,14 @@ struct AppSettings: Codable, Equatable {
     var naturalScroll: Bool = true
     /// 滚动灵敏度：0.7（细腻）/ 1.0（标准）/ 1.6（快速）
     var scrollSpeed: Double = 1.0
-    /// 画面右侧单指专用滚轮条（UU 远程同款）
+    /// 画面右侧单指专用滚轮条
     var edgeScrollBar: Bool = false
+    /// 触控板双击不松手拖拽
+    var doubleTapDrag: Bool = true
+    /// 双指双击快速缩放（关闭时双指右键零延迟）
+    var twoFingerDoubleTapZoom: Bool = false
+    /// 三指左右滑切换远端桌面空间
+    var threeFingerSwipeDesktop: Bool = false
     var audio: Bool = true
     var avSync: Bool = false
     var navKeys: Bool = true
@@ -115,6 +121,9 @@ struct AppSettings: Codable, Equatable {
         naturalScroll = (try? c.decode(Bool.self, forKey: .naturalScroll)) ?? d.naturalScroll
         scrollSpeed = (try? c.decode(Double.self, forKey: .scrollSpeed)).flatMap { (0.4...2.5).contains($0) ? $0 : nil } ?? d.scrollSpeed
         edgeScrollBar = (try? c.decode(Bool.self, forKey: .edgeScrollBar)) ?? d.edgeScrollBar
+        doubleTapDrag = (try? c.decode(Bool.self, forKey: .doubleTapDrag)) ?? d.doubleTapDrag
+        twoFingerDoubleTapZoom = (try? c.decode(Bool.self, forKey: .twoFingerDoubleTapZoom)) ?? d.twoFingerDoubleTapZoom
+        threeFingerSwipeDesktop = (try? c.decode(Bool.self, forKey: .threeFingerSwipeDesktop)) ?? d.threeFingerSwipeDesktop
         audio = (try? c.decode(Bool.self, forKey: .audio)) ?? d.audio
         avSync = (try? c.decode(Bool.self, forKey: .avSync)) ?? d.avSync
         navKeys = (try? c.decode(Bool.self, forKey: .navKeys)) ?? d.navKeys

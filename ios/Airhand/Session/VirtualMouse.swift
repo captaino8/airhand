@@ -203,7 +203,7 @@ final class VirtualMouseView: UIView {
     }
 }
 
-/// 画面右侧单指专用滚轮条（UU 远程同款）：
+/// 画面右侧单指专用滚轮条：
 /// - 大拇指单指上下滑动即可顺滑滚动，完全不触发双指缩放；
 /// - 松手带自然惯性滑行，支持点顶部 ▲ / 底部 ▼ 精准步进，自动遵循「Mac 自然滚动 / Windows 传统滚轮」与灵敏度设置。
 final class EdgeScrollStripView: UIView {
@@ -230,7 +230,6 @@ final class EdgeScrollStripView: UIView {
         backgroundColor = .clear
         isOpaque = false
         isHidden = true
-        isExclusiveTouch = true
         contentMode = .redraw
     }
 
@@ -296,10 +295,11 @@ final class EdgeScrollStripView: UIView {
             // 轻点顶部 ▲ 或底部 ▼ 触发精准单格滚轮
             let h = bounds.height
             let step = Int(240 * scrollSpeed)
-            if y < h * 0.34 {
+            let edgeRatio: CGFloat = embeddedStyle ? 0.24 : 0.34
+            if y < h * edgeRatio {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.6)
                 onWheel(0, step)
-            } else if y > h * 0.66 {
+            } else if y > h * (1 - edgeRatio) {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.6)
                 onWheel(0, -step)
             }
@@ -320,7 +320,7 @@ final class EdgeScrollStripView: UIView {
     }
 
     private func updateThumb(_ y: CGFloat) {
-        let pad: CGFloat = 28
+        let pad: CGFloat = embeddedStyle ? 18 : 28
         let usable = max(1, bounds.height - pad * 2)
         thumbNormalized = min(1, max(0, (y - pad) / usable))
     }
@@ -373,13 +373,13 @@ final class EdgeScrollStripView: UIView {
         ])
 
         // 中部刻度槽
-        let trackTop: CGFloat = 30
-        let trackBottom = bounds.height - 30
+        let trackTop: CGFloat = embeddedStyle ? 20 : 30
+        let trackBottom = bounds.height - trackTop
         UIColor.white.withAlphaComponent(0.16).setFill()
         UIBezierPath(roundedRect: CGRect(x: cx - 2, y: trackTop, width: 4, height: max(8, trackBottom - trackTop)), cornerRadius: 2).fill()
 
         // 随手指滑动的发光滑块
-        let thumbH: CGFloat = 40
+        let thumbH: CGFloat = embeddedStyle ? 26 : 40
         let travel = max(0, (trackBottom - trackTop) - thumbH)
         let thumbY = trackTop + travel * thumbNormalized
         let thumbRect = CGRect(x: cx - 10, y: thumbY, width: 20, height: thumbH)

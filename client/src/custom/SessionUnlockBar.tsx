@@ -1,4 +1,4 @@
-// UU-Remote–inspired frosted-glass lock-screen unlock overlay:
+// Frosted-glass lock-screen unlock overlay:
 // * Password entry & remember happens right on the lock screen (not pre-configured on Home cards).
 // * Saves or updates the local AES-256-GCM vault ONLY after the remote host confirms unlock succeeded.
 // * When a saved password becomes outdated (auto-unlock fails), prompts to update OS password and
@@ -180,7 +180,7 @@ export function SessionUnlockBar({ s }: { s: RemoteSession }) {
     }
   }, [lockState?.locked, lockState?.result, vault]);
 
-  // UU-style zero-popup automatic unlock once per lock cycle when enabled and hostKey matches.
+  // Zero-popup automatic unlock once per lock cycle when enabled and hostKey matches.
   useEffect(() => {
     if (
       !isDesktopCustomAvailable() ||
@@ -207,6 +207,36 @@ export function SessionUnlockBar({ s }: { s: RemoteSession }) {
         setShowManual(true);
       });
   }, [lockState?.locked, lockState?.canUnlock, hostKey, vault?.autoUnlock, s]);
+
+  // Watchdog: never leave the unlock card stuck spinning if host drops reply or is an older build.
+  useEffect(() => {
+    if (!busy) return;
+    const id = window.setTimeout(() => {
+      pendingSaveRef.current = null;
+      setBusy(false);
+      setShowManual(true);
+      setLocalError("解锁请求超时，请检查远端锁屏状态或手动重试");
+    }, 12_000);
+    return () => window.clearTimeout(id);
+  }, [busy]);
+
+  // Allow Escape to close management modal or minimize lock overlay cleanly.
+  useEffect(() => {
+    if (!manageOpen && !lockState?.locked) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (manageOpen) {
+        setManageOpen(false);
+        setForceUnlockForm(false);
+      } else if (lockState?.locked && !minimized) {
+        setMinimized(true);
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [manageOpen, lockState?.locked, minimized]);
 
   const unlockWithSaved = async () => {
     if (!hostKey || busy) return;
@@ -387,7 +417,10 @@ export function SessionUnlockBar({ s }: { s: RemoteSession }) {
                         checked={vault.requireBiometric}
                         onChange={(e) => void handleToggleFlags(vault.autoUnlock, e.currentTarget.checked)}
                       />
-                      <span>双重验证：自动解锁前要求本机 Touch ID 确认</span>
+                      <span>
+                        双重验证：自动解锁前要求本机{" "}
+                        {navigator.platform.toLowerCase().includes("mac") ? "Touch ID" : "Windows Hello"} 确认
+                      </span>
                     </label>
                   </div>
                   <div className="custom-unlock-actions-row">

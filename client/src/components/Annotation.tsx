@@ -9,9 +9,16 @@ import {
 import { useToolbar } from "./useToolbar";
 
 const TOOLS = { pen: IconPencil, line: IconLine, arrow: IconArrow, rectangle: IconRectangle, ellipse: IconEllipse };
+const TOOL_LIST = Object.keys(TOOLS) as Tool[];
 const COLORS = { red: 0xff4254, yellow: 0xffd33d, green: 0x32da83, blue: 0x38baff };
 type Color = keyof typeof COLORS;
 type Props = { s: RemoteSession; screen: HTMLElement };
+let lastAnnotationPrefs: { tool: Tool; color: Color; thick: boolean; top: boolean } = {
+  tool: "pen",
+  color: "red",
+  thick: false,
+  top: false,
+};
 
 export function AnnotationToggle({ s, screen }: Props) {
   const t = useT();
@@ -31,10 +38,14 @@ export function AnnotationToggle({ s, screen }: Props) {
 /** 主窗口和独立显示器各有一个画板。浮条不在画面里，缩放或滚动时不会跟着走。 */
 export function AnnotationPanel({ s, screen }: Props) {
   const t = useT();
-  const [tool, setTool] = useState<Tool>("pen");
-  const [color, setColor] = useState<Color>("red");
-  const [thick, setThick] = useState(false);
-  const [top, setTop] = useState(false);
+  const [tool, setToolState] = useState<Tool>(() => lastAnnotationPrefs.tool);
+  const [color, setColorState] = useState<Color>(() => lastAnnotationPrefs.color);
+  const [thick, setThickState] = useState(() => lastAnnotationPrefs.thick);
+  const [top, setTopState] = useState(() => lastAnnotationPrefs.top);
+  const setTool = (v: Tool) => { lastAnnotationPrefs.tool = v; setToolState(v); };
+  const setColor = (v: Color) => { lastAnnotationPrefs.color = v; setColorState(v); };
+  const setThick = (v: boolean) => { lastAnnotationPrefs.thick = v; setThickState(v); };
+  const setTop = (v: boolean) => { lastAnnotationPrefs.top = v; setTopState(v); };
   const bar = useToolbar();
   const generation = s.annotationGeneration;
   const exit = () => {
@@ -47,8 +58,11 @@ export function AnnotationPanel({ s, screen }: Props) {
     <>
       {createPortal(
         <DrawingSurface key={generation} s={s} screen={screen} generation={generation}
-          tool={tool} color={COLORS[color]} thick={thick} />, screen,
+          tool={tool} color={COLORS[color]} thick={thick} onSelectTool={setTool} />, screen,
       )}
+      <div className="custom-stage-pill custom-stage-info" style={{ pointerEvents: "none" }}>
+        <span>标注模式 · 1–5 切换工具 · 按 Esc 退出</span>
+      </div>
       <div ref={bar} className={`annotation-tools ${top ? "top" : ""}`} role="toolbar"
         aria-label={t("annotation.title")} {...{ focusgroup: "toolbar wrap" }}>
         <div role="group" aria-label={t("annotation.tool")}>
@@ -94,8 +108,8 @@ export function AnnotationPanel({ s, screen }: Props) {
 }
 
 /** 拖动只画本地预览，松开时提交一笔。之后看到的是真正从远端桌面采集回来的笔迹。 */
-function DrawingSurface({ s, screen, generation, tool, color, thick }: Props & {
-  generation: number; tool: Tool; color: number; thick: boolean;
+function DrawingSurface({ s, screen, generation, tool, color, thick, onSelectTool }: Props & {
+  generation: number; tool: Tool; color: number; thick: boolean; onSelectTool: (t: Tool) => void;
 }) {
   const drag = useRef<{ id: number; canvas: HTMLCanvasElement; stroke: Stroke } | null>(null);
   const [preview, setPreview] = useState<React.ReactNode>(null);
@@ -107,6 +121,15 @@ function DrawingSurface({ s, screen, generation, tool, color, thick }: Props & {
     const doc = screen.ownerDocument;
     const key = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing || doc.querySelector(".popover, dialog[open]")) return;
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && e.key >= "1" && e.key <= String(TOOL_LIST.length)) {
+        const picked = TOOL_LIST[Number(e.key) - 1];
+        if (picked) {
+          e.preventDefault();
+          e.stopPropagation();
+          onSelectTool(picked);
+          return;
+        }
+      }
       const undo = (e.ctrlKey || e.metaKey) && !e.shiftKey && e.code === "KeyZ";
       if (!undo && e.key !== "Escape") return;
       e.preventDefault();
@@ -122,7 +145,7 @@ function DrawingSurface({ s, screen, generation, tool, color, thick }: Props & {
       doc.removeEventListener("keydown", key);
       doc.defaultView?.removeEventListener("blur", cancel);
     };
-  }, [s, screen, generation]);
+  }, [s, screen, generation, onSelectTool]);
 
   const sample = (e: PointerEvent, finish = false) => {
     const d = drag.current;

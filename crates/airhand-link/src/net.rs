@@ -502,7 +502,7 @@ impl Observer {
                 attempts.spawn(observe(conn, addr.is_ipv4()));
             }
         }
-        let result = tokio::time::timeout(Duration::from_millis(900), async {
+        let result = tokio::time::timeout(Duration::from_millis(2000), async {
             while let Some(done) = attempts.join_next().await {
                 match done {
                     Ok(Ok(addr)) => return Some(addr),
@@ -515,7 +515,9 @@ impl Observer {
         .await
         .ok()
         .flatten();
-        *last = Some((Instant::now(), result));
+        if result.is_some() {
+            *last = Some((Instant::now(), result));
+        }
         result
     }
 }

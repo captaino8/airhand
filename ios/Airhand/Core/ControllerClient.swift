@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import Observation
 import UIKit
 
@@ -19,10 +20,40 @@ final class ControllerClient {
     @ObservationIgnored private let learnTrust: (String, String) -> Void
     @ObservationIgnored private var hostOnlineHandlers: [UUID: (String) -> Void] = [:]
     @ObservationIgnored private var serverHandlers: [UUID: (ServerState) -> Void] = [:]
+    @ObservationIgnored private let pathMonitor = NWPathMonitor()
+    @ObservationIgnored private let pathQueue = DispatchQueue(label: "app.airhand.netpath")
+    @ObservationIgnored private var lastInterfaceSignature: String?
 
     init(settings: @escaping () -> AppSettings, learnTrust: @escaping (String, String) -> Void) {
         self.settings = settings
         self.learnTrust = learnTrust
+        startNetworkMonitor()
+    }
+
+    /// 监听 Wi-Fi ↔ 4G/5G 切网：主接口切换时立刻重建控制端连接，避免等 10-20s QUIC 空闲超时。
+    private func startNetworkMonitor() {
+        pathMonitor.pathUpdateHandler = { [weak self] path in
+            guard let self, path.status == .satisfied else { return }
+            let types: [String] = [
+                path.usesInterfaceType(.wifi) ? "wifi" : nil,
+                path.usesInterfaceType(.cellular) ? "cell" : nil,
+                path.usesInterfaceType(.wiredEthernet) ? "eth" : nil,
+            ].compactMap { $0 }
+            let sig = types.joined(separator: "+")
+            guard !sig.isEmpty else { return }
+            self.lock.lock()
+            let prev = self.lastInterfaceSignature
+            self.lastInterfaceSignature = sig
+            let active = self._handle != 0 && (self.foreground || self.users > 0)
+            self.lock.unlock()
+            if let prev, prev != sig, active {
+                Log.info("network interface changed (\(prev) -> \(sig)), refreshing controller connection")
+                DispatchQueue.main.async {
+                    self.restart()
+                }
+            }
+        }
+        pathMonitor.start(queue: pathQueue)
     }
 
     /// 当前的句柄，没有连接（例如设置不对）时为 0

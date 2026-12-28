@@ -31,7 +31,7 @@ struct Quality: Equatable, Codable {
     }
 }
 
-/// 画质预设：与桌面控制台（client/src/lib/presets.ts）对齐，参考 UU 远程清晰度档位
+/// 画质预设：与桌面控制台（client/src/lib/presets.ts）对齐
 enum Preset: String, CaseIterable, Identifiable {
     case saver, balanced, smooth, hd, native
 

@@ -1146,6 +1146,14 @@ fn update_install(state: tauri::State<'_, AppState>) {
     }
 }
 
+/// 取消正在进行的更新下载
+#[tauri::command]
+fn update_cancel(state: tauri::State<'_, AppState>) {
+    if let Some(u) = state.updater.get() {
+        u.cancel();
+    }
+}
+
 /// 在浏览器里打开发布页面（新版本的更新说明）
 #[tauri::command]
 fn update_open_page(state: tauri::State<'_, AppState>) {
@@ -1338,6 +1346,7 @@ pub fn run() {
             update_status,
             update_check,
             update_install,
+            update_cancel,
             update_open_page,
             update_set_channel,
             update_set_auto_check,
@@ -1411,12 +1420,9 @@ pub fn run() {
             if let Some(u) = update::start(hub.clone(), update_target, move || h.exit(0)) {
                 let _ = app.state::<AppState>().updater.set(u);
             }
-            // 用户打开了 Airhand：打开主窗口；登录时自动启动的只在托盘里。macOS 是菜单栏程序，登录时自动启动分辨不出来，
-            // 只在第一次运行时打开（之后在访达里再打开一次 Airhand 时打开，见下面的 RunEvent::Reopen）
-            #[cfg(not(target_os = "macos"))]
+            // 用户手动打开 Airhand 时始终弹出主窗口；仅带 `--background` 参数（登录自启）静默驻留托盘。
             let show = !background;
-            #[cfg(target_os = "macos")]
-            let show = !background && first_run;
+            let _ = first_run;
             if dev_controller || show {
                 open_console(&handle);
             }

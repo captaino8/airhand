@@ -73,6 +73,7 @@ const updates: Updates = {
   onChanged: (cb) => unlistenLater(listen<UpdateStatus>("update-changed", (e) => cb(e.payload))),
   check: () => invoke<void>("update_check"),
   install: () => invoke<void>("update_install"),
+  cancel: () => invoke<void>("update_cancel"),
   openPage: () => invoke<void>("update_open_page"),
   setChannel: (channel) => invoke<void>("update_set_channel", { channel }),
   setAutoCheck: (on) => invoke<void>("update_set_auto_check", { on }),

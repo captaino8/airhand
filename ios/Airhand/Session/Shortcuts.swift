@@ -150,7 +150,7 @@ enum ShortcutProfiles {
     }
 }
 
-/// 可视化组合快捷键编辑器（UU 远程风格）：上方实时组合预览 + 4 个修饰键开关 + 分类主键网格，3 秒配好任意组合键并自动云同步。
+/// 可视化组合快捷键编辑器：上方实时组合预览 + 4 个修饰键开关 + 分类主键网格，3 秒配好任意组合键并自动云同步。
 struct ShortcutEditor: View {
     let original: SavedShortcut
     let os: OsKind

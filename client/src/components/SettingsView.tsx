@@ -1130,7 +1130,14 @@ function updateStateText(u: UpdateStatus): string {
 function UpdateButton({ u }: { u: UpdateStatus }) {
   const t = useT();
   const updates = api.updates;
-  if (!updates || u.state === "downloading" || u.state === "installing") return null;
+  if (!updates || u.state === "installing") return null;
+  if (u.state === "downloading") {
+    return updates.cancel ? (
+      <button className="ghost-btn" onClick={() => void updates.cancel?.()}>
+        取消下载
+      </button>
+    ) : null;
+  }
   const release = "release" in u ? u.release : null;
   const manual = !u.canInstall || (u.state === "failed" && u.problem.kind === "noPermission");
   if (release) {

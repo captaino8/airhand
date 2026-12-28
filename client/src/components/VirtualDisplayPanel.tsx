@@ -188,7 +188,7 @@ export function VirtualDisplayPanel({ s }: { s: RemoteSession }) {
           onChange={(e) => update({ scale: Number(e.currentTarget.value) })}>
           <option value={0}>{t("virtual.primary")}</option>
           <option value={1}>{t("virtual.recommended")}</option>
-          {[100, 125, 150, 175, 200].map((n) => (
+          {(s.hostPlatform === "mac" ? [100, 200] : [100, 125, 150, 175, 200]).map((n) => (
             <option value={n} key={n}>
               {n === 200 ? "200%（HiDPI 视网膜）" : n === 100 ? "100%（标准 1×）" : `${n}%`}
             </option>

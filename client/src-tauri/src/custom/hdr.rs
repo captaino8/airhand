@@ -90,15 +90,18 @@ pub struct QualityPrefsPatch {
 }
 
 fn quality_prefs_path() -> PathBuf {
-    let base = crate::config::path()
-        .and_then(|p| p.parent().map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("custom-quality-prefs.json")
+    super::account::user_custom_dir().join("custom-quality-prefs.json")
 }
 
 pub fn load_quality_prefs() -> QualityPrefs {
-    std::fs::read_to_string(quality_prefs_path())
+    let primary = quality_prefs_path();
+    std::fs::read_to_string(&primary)
         .ok()
+        .or_else(|| {
+            super::account::legacy_config_dir()
+                .filter(|d| Some(d.as_path()) != primary.parent())
+                .and_then(|d| std::fs::read_to_string(d.join("custom-quality-prefs.json")).ok())
+        })
         .and_then(|s| serde_json::from_str::<QualityPrefs>(&s).ok())
         .unwrap_or_default()
 }
@@ -205,15 +208,18 @@ pub struct Chroma444Status {
 }
 
 fn chroma444_pref_path() -> PathBuf {
-    let base = crate::config::path()
-        .and_then(|p| p.parent().map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from("."));
-    base.join("custom-chroma444.json")
+    super::account::user_custom_dir().join("custom-chroma444.json")
 }
 
 fn load_chroma444_pref() -> bool {
-    std::fs::read_to_string(chroma444_pref_path())
+    let primary = chroma444_pref_path();
+    std::fs::read_to_string(&primary)
         .ok()
+        .or_else(|| {
+            super::account::legacy_config_dir()
+                .filter(|d| Some(d.as_path()) != primary.parent())
+                .and_then(|d| std::fs::read_to_string(d.join("custom-chroma444.json")).ok())
+        })
         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
         .and_then(|v| v.get("enabled").and_then(|b| b.as_bool()))
         // Default ON on Apple Silicon macOS so text & small UI elements are crisp out of the box.

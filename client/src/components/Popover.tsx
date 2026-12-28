@@ -18,18 +18,27 @@ export function Popover({ className, onClose, children }: { className: string; o
     const win = ref.current!.ownerDocument.defaultView!;
     const close = (e: PointerEvent) => {
       const anchor = ref.current?.parentElement;
-      if (anchor && !anchor.contains(e.target as Node)) onClose();
+      if (anchor && !anchor.contains(e.target as Node)) {
+        // 捕获阶段先拦截：点远端画面关闭下拉菜单时，不再把这次点击漏传给远端电脑。
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
     };
     const esc = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
     };
     // 推迟到下一轮再开始监听：打开弹出层的那次点击不算"点击外面"
-    const timer = win.setTimeout(() => win.addEventListener("pointerdown", close), 0);
-    win.addEventListener("keydown", esc);
+    const timer = win.setTimeout(() => win.addEventListener("pointerdown", close, true), 0);
+    win.addEventListener("keydown", esc, true);
     return () => {
       win.clearTimeout(timer);
-      win.removeEventListener("pointerdown", close);
-      win.removeEventListener("keydown", esc);
+      win.removeEventListener("pointerdown", close, true);
+      win.removeEventListener("keydown", esc, true);
     };
   }, [onClose]);
   useLayoutEffect(() => {

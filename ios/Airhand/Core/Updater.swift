@@ -89,8 +89,8 @@ enum UpdateCheck {
     /// 发布里的 IPA 叫 `Airhand_<版本>_ios-unsigned.ipa`（见 release.yml）
     static let assetSuffix = "ios-unsigned.ipa"
 
-    /// 从 GitHub API 回答的发布列表里挑出这个通道上比 `current` 新、有 IPA 的最新版本。文件必须在 `repo` 的下载地址下面
-    static func pick(_ releases: [JSON], channel: UpdateChannel, current: AppVersion, repo: String, suffix: String = assetSuffix) -> UpdateRelease? {
+    /// 从 GitHub API 或自托管镜像回答的发布列表里挑出这个通道上比 `current` 新、有 IPA 的最新版本。
+    static func pick(_ releases: [JSON], channel: UpdateChannel, current: AppVersion, repo: String, suffix: String = assetSuffix, mirrorPrefix: String? = nil) -> UpdateRelease? {
         let download = "https://github.com/\(repo)/releases/download/"
         let pages = "https://github.com/\(repo)/releases/"
         var best: (AppVersion, UpdateRelease)?
@@ -101,7 +101,11 @@ enum UpdateCheck {
             if let b = best, v <= b.0 { continue }
             let name = "Airhand_\(v)_\(suffix)"
             let assets = (r["assets"] as? [JSON]) ?? []
-            guard assets.contains(where: { $0.str("name") == name && ($0.str("browser_download_url") ?? "").hasPrefix(download) }) else { continue }
+            guard assets.contains(where: {
+                guard $0.str("name") == name else { return false }
+                let u = $0.str("browser_download_url") ?? ""
+                return u.hasPrefix(download) || (mirrorPrefix.map { u.hasPrefix($0) } ?? false)
+            }) else { continue }
             let html = r.str("html_url") ?? ""
             best = (v, UpdateRelease(version: v.description, prerelease: pre,
                                      page: html.hasPrefix(pages) ? html : "https://github.com/\(repo)/releases/tag/\(tag)"))
@@ -168,12 +172,13 @@ final class Updater {
         guard let repo = Updater.repo, state != .checking else { return }
         let before = state
         let channel = self.channel
+        let mirrorBase = AppModel.shared.account.effectiveServerURL.trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
         state = .checking
         Task {
             let result: Result<UpdateRelease?, Error>
             do {
-                let list = try await Updater.releases(repo, channel)
-                result = .success(UpdateCheck.pick(list, channel: channel, current: Updater.current, repo: repo))
+                let (list, mirrorPrefix) = try await Updater.releases(repo, channel, mirrorBase: mirrorBase)
+                result = .success(UpdateCheck.pick(list, channel: channel, current: Updater.current, repo: repo, mirrorPrefix: mirrorPrefix))
             } catch {
                 result = .failure(error)
             }
@@ -225,21 +230,49 @@ final class Updater {
         }
     }
 
-    /// 这个通道上的发布：正式版问 GitHub 标成"最新"的那一个，预发布版要最近的 30 个
-    private static func releases(_ repo: String, _ channel: UpdateChannel) async throws -> [JSON] {
+    /// 优先查自托管账号服务器的 `/updates/releases.json` 镜像（国内免梯子秒开），失败再回退 GitHub API（支持 ETag 304）。
+    private static var cachedETag: String?
+    private static var cachedReleases: [JSON] = []
+
+    private static func releases(_ repo: String, _ channel: UpdateChannel, mirrorBase: String) async throws -> ([JSON], String?) {
+        if mirrorBase.hasPrefix("https://"), let mirrorURL = URL(string: "\(mirrorBase)/updates/releases.json") {
+            var mreq = URLRequest(url: mirrorURL)
+            mreq.setValue("Airhand/\(AppModel.version) (ios)", forHTTPHeaderField: "User-Agent")
+            mreq.timeoutInterval = 8
+            if let (data, resp) = try? await URLSession.shared.data(for: mreq),
+               let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+               let obj = try? JSONSerialization.jsonObject(with: data) {
+                let list = (obj as? [JSON]) ?? (obj as? JSON).map { [$0] }
+                if let list, !list.isEmpty {
+                    return (list, "\(mirrorBase)/")
+                }
+            }
+        }
         let api = "https://api.github.com/repos/\(repo)/releases"
-        var req = URLRequest(url: URL(string: channel == .stable ? "\(api)/latest" : "\(api)?per_page=30")!)
+        var req = URLRequest(url: URL(string: channel == .stable ? "\(api)?per_page=15" : "\(api)?per_page=30")!)
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         req.setValue("Airhand/\(AppModel.version) (ios)", forHTTPHeaderField: "User-Agent")
-        req.timeoutInterval = 30
+        if let etag = cachedETag, !cachedReleases.isEmpty {
+            req.setValue(etag, forHTTPHeaderField: "If-None-Match")
+        }
+        req.timeoutInterval = 20
         let (data, resp) = try await URLSession.shared.data(for: req)
-        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-        // 还没有正式版
-        if channel == .stable && code == 404 { return [] }
+        let http = resp as? HTTPURLResponse
+        let code = http?.statusCode ?? 0
+        if code == 304, !cachedReleases.isEmpty {
+            return (cachedReleases, nil)
+        }
+        if channel == .stable && code == 404 { return ([], nil) }
         guard (200..<300).contains(code) else { throw UpdateError.http(code) }
         let obj = try? JSONSerialization.jsonObject(with: data)
-        if let one = obj as? JSON { return [one] }
-        if let list = obj as? [JSON] { return list }
+        if let one = obj as? JSON {
+            if let etag = http?.value(forHTTPHeaderField: "ETag") { cachedETag = etag; cachedReleases = [one] }
+            return ([one], nil)
+        }
+        if let list = obj as? [JSON] {
+            if let etag = http?.value(forHTTPHeaderField: "ETag") { cachedETag = etag; cachedReleases = list }
+            return (list, nil)
+        }
         throw UpdateError.format
     }
 }

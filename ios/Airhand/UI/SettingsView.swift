@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 设置（UU 远程移动端风格精简版）：账号同步、远程控制体验、本机安全，技术性的中继/证书项收进“网络与高级设置”子页。
+/// 设置：账号同步、远程控制体验、本机安全，技术性的中继/证书项收进“网络与高级设置”子页。
 struct SettingsView: View {
     @Bindable var app: AppModel
     @State private var name = ""
@@ -79,8 +79,29 @@ struct SettingsView: View {
                     }
                     Toggle(isOn: $app.settings.edgeScrollBar) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("右侧单指滚轮条")
-                            Text("在画面边缘显示半透明单指滚动条，大拇指上下滑即可顺滑翻页")
+                            Text("右侧单指滚轮条（竖屏）")
+                            Text("竖屏时在画面右侧显示半透明滚轮条，横屏已自动内嵌于右翼边栏")
+                                .font(.caption).foregroundStyle(Theme.sub)
+                        }
+                    }
+                    Toggle(isOn: $app.settings.doubleTapDrag) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("双击不松手拖动")
+                            Text("触控板模式下双击后按住直接拖拽窗口或框选文字")
+                                .font(.caption).foregroundStyle(Theme.sub)
+                        }
+                    }
+                    Toggle(isOn: $app.settings.twoFingerDoubleTapZoom) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("双指双击快速缩放")
+                            Text("双指连点在 1:1 适配与 2.0× 放大之间快速切换")
+                                .font(.caption).foregroundStyle(Theme.sub)
+                        }
+                    }
+                    Toggle(isOn: $app.settings.threeFingerSwipeDesktop) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("三指左右滑切换桌面")
+                            Text("在远端 Mac 空间或 Windows 虚拟桌面间快速切换")
                                 .font(.caption).foregroundStyle(Theme.sub)
                         }
                     }

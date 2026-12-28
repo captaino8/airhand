@@ -49,7 +49,14 @@ export function SessionOverlay({ s }: { s: Session }) {
           </h2>
           {(waiting || reason) && <p className="muted">{waiting ? t("session.waitingHint") : reason}</p>}
           {!waiting && s.retries > 0 && <p className="muted small">{t("session.attempt", { n: s.retries })}</p>}
-          <div className="overlay-actions">{close}</div>
+          <div className="overlay-actions">
+            {s.state === "reconnecting" && (
+              <button type="button" className="primary-btn" onClick={() => s.reconnect()}>
+                <IconRefresh size={16} />{t("session.reconnect")}
+              </button>
+            )}
+            {close}
+          </div>
         </div>
       )}
     </div>

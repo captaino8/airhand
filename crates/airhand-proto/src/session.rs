@@ -473,6 +473,16 @@ pub enum FsRequest {
         #[n(4)]
         finish: bool,
     },
+    #[n(7)]
+    Rename {
+        #[n(0)]
+        #[serde(rename = "reqId")]
+        req_id: u32,
+        #[n(1)]
+        from: String,
+        #[n(2)]
+        to: String,
+    },
 }
 
 #[derive(Encode, Decode, Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]

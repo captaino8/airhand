@@ -888,7 +888,9 @@ export function SessionView({ s }: { s: RemoteSession }) {
                       }}
                     >
                       <span>锁定远端屏幕</span>
-                      <span className="muted small">{s.hostPlatform === "mac" ? "⌃⌘Q" : "Win+L"}</span>
+                      <span className="muted small">
+                        {s.hostPlatform === "mac" ? "⌃⌘Q" : s.hostPlatform === "linux" ? "Super+L" : "Win+L"}
+                      </span>
                     </button>
                   )}
                   <div className="dd-sep" />
@@ -925,22 +927,6 @@ export function SessionView({ s }: { s: RemoteSession }) {
                     <span>{toolsState.recording ? "● 停止录屏" : "开始录屏"}</span>
                     <span className="muted small">WebM</span>
                   </button>
-                  {isDesktopCustomAvailable() && (
-                    <>
-                      <div className="dd-sep" />
-                      <button
-                        type="button"
-                        className="dd-item"
-                        onClick={() => {
-                          dispatchSessionToolsAction(s.id, "toggleClipboardPause");
-                          closeMenu();
-                        }}
-                      >
-                        <span>剪贴板同步</span>
-                        <span className="muted small">{toolsState.clipPaused ? "已暂停" : "开启"}</span>
-                      </button>
-                    </>
-                  )}
                 </Dropdown>
               )}
             </div>

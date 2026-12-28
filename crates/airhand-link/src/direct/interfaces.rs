@@ -19,22 +19,52 @@ pub(super) async fn add(out: &mut Vec<SocketAddr>, local: SocketAddr, round: u32
     }
 }
 
-/// 公网单播 IPv6（`2000::/3`）：4G/5G 蜂窝与家庭宽带大多具备公网 IPv6，可绕开运营商 IPv4 对称 CGNAT 直接打洞。
+/// 公网单播 IPv6（`2000::/3`，排除 Teredo `2001::/32`、文档 `2001:db8::/32` 与 6to4 `2002::/16`）：
+/// 4G/5G 蜂窝与家庭宽带大多具备公网 IPv6，可绕开运营商 IPv4 对称 CGNAT 直接打洞。
 fn is_global_ipv6(ip: std::net::IpAddr) -> bool {
-    matches!(ip, std::net::IpAddr::V6(v6) if (v6.segments()[0] & 0xe000) == 0x2000)
+    let std::net::IpAddr::V6(v6) = ip else {
+        return false;
+    };
+    let s = v6.segments();
+    if (s[0] & 0xe000) != 0x2000 {
+        return false;
+    }
+    if s[0] == 0x2001 && (s[1] == 0x0000 || s[1] == 0x0db8) {
+        return false;
+    }
+    if s[0] == 0x2002 {
+        return false;
+    }
+    true
+}
+
+/// APIPA (`169.254.0.0/16`) 与 Clash/Surge 等代理常用的 Fake-IP / 基准测试段 (`198.18.0.0/15`)。
+pub(super) fn is_low_priority_ipv4(ip: std::net::IpAddr) -> bool {
+    let std::net::IpAddr::V4(v4) = ip else {
+        return false;
+    };
+    let o = v4.octets();
+    (o[0] == 169 && o[1] == 254) || (o[0] == 198 && (o[1] == 18 || o[1] == 19))
 }
 
 fn append(out: &mut Vec<SocketAddr>, local: SocketAddr, round: u32, interfaces: &[Interface]) {
+    let mut seen: BTreeSet<_> = out.iter().copied().collect();
     let mut by_interface: BTreeMap<_, BTreeSet<SocketAddr>> = BTreeMap::new();
     for iface in interfaces.iter().filter(|i| i.is_oper_up()) {
         let ip = iface.ip().to_canonical();
         if ip.is_loopback() || !super::usable_ip(ip) || (ip.is_ipv6() && local.is_ipv4()) {
             continue;
         }
-        // 分层优先级：0 = 公网单播 IPv6（含蜂窝 pdp_ip0），1 = IPv4，2 = 局域/ULA IPv6。
-        // 按 (tier, is_p2p, iface_name) 分组，确保双栈网卡的公网 IPv6 与 IPv4 在第一轮都能拿到 ordinal=0。
+        let addr = SocketAddr::new(ip, local.port());
+        // 先去重再编号，避免某块双栈网卡的第 1 个公网 IPv6 已在 `out` 时把第 2 个公网 IPv6 降权到 ordinal=1。
+        if seen.contains(&addr) {
+            continue;
+        }
+        // 分层优先级：0 = 公网单播 IPv6（含蜂窝 pdp_ip0），1 = 常规 IPv4，2 = 局域/ULA IPv6，3 = Fake-IP/APIPA。
         let tier: u8 = if is_global_ipv6(ip) {
             0
+        } else if is_low_priority_ipv4(ip) {
+            3
         } else if ip.is_ipv4() {
             1
         } else {
@@ -43,27 +73,38 @@ fn append(out: &mut Vec<SocketAddr>, local: SocketAddr, round: u32, interfaces: 
         by_interface
             .entry((tier, iface.is_p2p(), &iface.name))
             .or_default()
-            .insert(SocketAddr::new(ip, local.port()));
+            .insert(addr);
     }
 
-    // 每层先取每块网卡的第一个地址，再取第二个。同一层里公网 IPv6 优先（普通网卡优先于蜂窝 p2p），
-    // 其次普通 IPv4，最后隧道 IPv4 和 ULA IPv6，保证首轮直连探测不被虚拟网卡/VPN 挤掉公网 IPv6。
+    let mut pinned_v6 = Vec::new();
     let mut extra = Vec::new();
     for ((tier, point_to_point, _), addrs) in by_interface {
         for (ordinal, addr) in addrs.into_iter().enumerate() {
-            extra.push((ordinal, tier, point_to_point, addr));
+            if tier == 0 {
+                pinned_v6.push((ordinal, point_to_point, addr));
+            } else {
+                extra.push((ordinal, tier, point_to_point, addr));
+            }
         }
     }
+    pinned_v6.sort_unstable();
+    pinned_v6.retain(|(_, _, addr)| seen.insert(*addr));
     extra.sort_unstable();
-    let mut seen: BTreeSet<_> = out.iter().copied().collect();
     extra.retain(|(_, _, _, addr)| seen.insert(*addr));
 
-    let room = MAX_DIRECT_ADDRS - out.len();
-    if extra.len() > room {
-        let skip = u64::from(round.saturating_sub(1)) * room as u64 % extra.len() as u64;
-        extra.rotate_left(skip as usize);
+    let room = MAX_DIRECT_ADDRS.saturating_sub(out.len());
+    // 公网单播 IPv6 在所有重连轮次都置顶保留，仅对其余候选做轮转，避免第 2 轮把公网 IPv6 顶出 8 槽上限。
+    let v6_take = pinned_v6.len().min(room);
+    out.extend(pinned_v6.into_iter().take(v6_take).map(|(_, _, addr)| addr));
+
+    let rem = MAX_DIRECT_ADDRS.saturating_sub(out.len());
+    if rem > 0 && !extra.is_empty() {
+        if extra.len() > rem {
+            let skip = u64::from(round.saturating_sub(1)) * rem as u64 % extra.len() as u64;
+            extra.rotate_left(skip as usize);
+        }
+        out.extend(extra.into_iter().take(rem).map(|(_, _, _, addr)| addr));
     }
-    out.extend(extra.into_iter().take(room).map(|(_, _, _, addr)| addr));
 }
 
 #[cfg(test)]
@@ -145,7 +186,7 @@ mod tests {
         assert_eq!(out, [v4]);
         out.clear();
         append(&mut out, "[::]:5000".parse().unwrap(), 1, &interfaces);
-        assert_eq!(out, [v4, "[fd00::2]:5000".parse().unwrap()]);
+        assert_eq!(out, ["[fd00::2]:5000".parse().unwrap(), v4]);
     }
 
     #[test]

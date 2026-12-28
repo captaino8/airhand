@@ -149,6 +149,31 @@ struct TerminalKeyBar: View {
 
     var body: some View {
         HStack(spacing: 0) {
+            if keys.ctrl != .off || keys.alt != .off {
+                HStack(spacing: 4) {
+                    if keys.ctrl != .off {
+                        Text(keys.ctrl == .locked ? "Ctrl🔒" : "Ctrl")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background(Theme.c2, in: Capsule())
+                    }
+                    if keys.alt != .off {
+                        Text(keys.alt == .locked ? "Alt🔒" : "Alt")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background(Theme.c2, in: Capsule())
+                    }
+                }
+                .padding(.leading, 6)
+                .onTapGesture {
+                    keys.ctrl = .off
+                    keys.alt = .off
+                }
+            }
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     key("Esc") { keys.key("Escape") }
@@ -251,7 +276,8 @@ struct TerminalToast: View {
 /// 盖在终端上的那一层：正在打开、程序退出了 / 开不了，连接中、断线重连、对方离线、已结束（和远程画面的 SessionOverlay 一样）
 struct TerminalOverlay: View {
     let session: TerminalSession
-    let close: () -> Void
+    let closeTab: () -> Void
+    let disconnect: () -> Void
 
     var body: some View {
         ZStack {
@@ -299,7 +325,7 @@ struct TerminalOverlay: View {
                     .multilineTextAlignment(.center)
             }
             Button(L.t("terminal_restart")) { session.restart(session.active) }.buttonStyle(PrimaryButtonStyle(enabled: true))
-            Button(L.t("close"), action: close).buttonStyle(SecondaryButtonStyle())
+            Button(L.t("close"), action: closeTab).buttonStyle(SecondaryButtonStyle())
         }
         .padding(24)
         .frame(maxWidth: 380)
@@ -312,24 +338,27 @@ struct TerminalOverlay: View {
             switch session.phase {
             case .connecting:
                 spinner(L.t("session_connecting", session.hostName))
-                Button(L.t("close"), action: close).buttonStyle(SecondaryButtonStyle())
+                Button(L.t("close"), action: disconnect).buttonStyle(SecondaryButtonStyle())
             case .reconnecting(let p):
                 spinner(L.t("session_reconnecting"))
                 Text(Messages.problem(p)).font(.footnote).foregroundStyle(Theme.sub).multilineTextAlignment(.center)
-                Button(L.t("close"), action: close).buttonStyle(SecondaryButtonStyle())
+                HStack(spacing: 12) {
+                    Button("立即重试") { session.retryNow() }.buttonStyle(SecondaryButtonStyle())
+                    Button(L.t("close"), action: disconnect).buttonStyle(SecondaryButtonStyle())
+                }
             case .waitingHost:
                 Image(systemName: "icloud.slash").font(.system(size: 44)).foregroundStyle(Theme.sub)
                 Text(L.t("session_waiting_host", session.hostName)).font(.title3.weight(.semibold)).foregroundStyle(.white)
                 Text(L.t("session_waiting_host_detail")).font(.subheadline).foregroundStyle(Theme.sub).multilineTextAlignment(.center)
                 HStack(spacing: 12) {
                     Button(L.t("retry")) { session.retryNow() }.buttonStyle(SecondaryButtonStyle())
-                    Button(L.t("close"), action: close).buttonStyle(SecondaryButtonStyle())
+                    Button(L.t("close"), action: disconnect).buttonStyle(SecondaryButtonStyle())
                 }
             case .ended(let p), .failed(let p):
                 Image(systemName: "bolt.horizontal.circle").font(.system(size: 48)).foregroundStyle(Theme.sub)
                 Text(L.t("session_ended")).font(.title3.weight(.semibold)).foregroundStyle(.white)
                 Text(Messages.problem(p)).font(.subheadline).foregroundStyle(Theme.sub).multilineTextAlignment(.center)
-                Button(L.t("close"), action: close).buttonStyle(SecondaryButtonStyle())
+                Button(L.t("close"), action: disconnect).buttonStyle(SecondaryButtonStyle())
             case .live, .closed:
                 EmptyView()
             }

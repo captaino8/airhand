@@ -8,17 +8,14 @@ export interface ToolbarPreferences {
 
 /** 顶端可能还有常驻菜单栏或刘海，鼠标移出网页时留出这部分高度。 */
 const LEAVE_TOP = 48;
-/** 覆盖短线和工具栏之间的 8px 间隙。 */
-const KEEP_NEAR = 8;
+/** 覆盖短线和工具栏之间的间隙，防止轻微抖动误收起。 */
+const KEEP_NEAR = 12;
 
-/**
- * 用实际命中的短线唤出，不在每次远程鼠标移动时测量窗口。标签栏、窗口角落和拖动经过都不触发。
- * 只在指针明确移开时收起，不能只用 :hover：macOS 菜单栏滑下来盖住网页时也会失去悬停。
- */
 export function watchToolbarEdge(bar: HTMLElement, handle: HTMLElement, fullscreen: boolean, show: (visible: boolean) => void) {
   const doc = bar.ownerDocument;
   const win = doc.defaultView!;
   let revealed = false;
+  const hasPopover = () => typeof bar.querySelector === "function" && !!bar.querySelector(".popover");
   const reveal = (next: boolean) => {
     if (revealed === next) return;
     revealed = next;
@@ -31,6 +28,8 @@ export function watchToolbarEdge(bar: HTMLElement, handle: HTMLElement, fullscre
     }
     if (e.target !== win && bar.contains(e.target as Node)) return reveal(true);
     if (!revealed) return;
+    // 按住滑块拖动或下拉菜单打开期间不自动收起。
+    if (e.type !== "pointerdown" && (e.buttons !== 0 || hasPopover())) return;
     if (e.type !== "pointerdown") {
       const r = bar.getBoundingClientRect();
       if (e.clientX >= r.left - KEEP_NEAR && e.clientX <= r.right + KEEP_NEAR &&
@@ -40,6 +39,7 @@ export function watchToolbarEdge(bar: HTMLElement, handle: HTMLElement, fullscre
   };
   const onLeave = (e: MouseEvent) => {
     if (e.relatedTarget) return;
+    if (hasPopover()) return;
     if (fullscreen && handle.dataset.edge === "top" && !e.buttons && e.clientY <= LEAVE_TOP) {
       const r = (revealed ? bar : handle).getBoundingClientRect();
       return reveal(e.clientX >= r.left && e.clientX <= r.right);

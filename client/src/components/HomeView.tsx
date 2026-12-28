@@ -7,8 +7,7 @@ import { problemText } from "../lib/messages";
 import { store, useStore } from "../lib/store";
 import { ConnectCard } from "./ConnectCard";
 import { DeviceList } from "./DeviceList";
-import { AccountDevicesPanel } from "../custom/AccountDevicesPanel";
-import { UuHomeShell } from "../custom/UuHomeShell";
+import { AccountHomeShell } from "../custom/AccountHomeShell";
 import { isDesktopCustomAvailable } from "../custom/phase2-api";
 import { IconCheck, IconCopy, IconInfo, IconMonitor, IconRefresh, IconShieldCheck, IconTerminal, IconWarn } from "./Icons";
 import { PairingCode } from "./PairingCode";
@@ -20,8 +19,8 @@ export function HomeView() {
   const showHost = !!api.host && (host === null || host.available);
   if (isDesktopCustomAvailable()) {
     return (
-      <div className="home uu-home-root">
-        <UuHomeShell
+      <div className="home ah-home-root">
+        <AccountHomeShell
           host={host}
           showHost={showHost}
           connectNode={<ConnectCard />}
@@ -37,7 +36,6 @@ export function HomeView() {
         <ConnectCard />
         {showHost && <ThisDevice host={host} />}
         <DeviceList />
-        <AccountDevicesPanel />
       </div>
     </div>
   );

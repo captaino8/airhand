@@ -113,6 +113,29 @@ pub fn handle_request(req: FsRequest) -> FsResponse {
                 message: format!("invalid base64 chunk: {e}"),
             },
         },
+        FsRequest::Rename { req_id, from, to } => {
+            let src = Path::new(&from);
+            let dst = Path::new(&to);
+            if src.parent().is_none() || dst.parent().is_none() {
+                return FsResponse::Error {
+                    req_id,
+                    message: "refusing to rename filesystem root".into(),
+                };
+            }
+            if dst.exists() {
+                return FsResponse::Error {
+                    req_id,
+                    message: "目标名称已存在".into(),
+                };
+            }
+            match fs::rename(src, dst) {
+                Ok(()) => FsResponse::Ok { req_id },
+                Err(e) => FsResponse::Error {
+                    req_id,
+                    message: format!("重命名失败: {e}"),
+                },
+            }
+        }
     }
 }
 
@@ -304,6 +327,11 @@ fn write_chunk(target: &Path, offset: u64, data: &[u8], finish: bool) -> Result<
     if finish {
         f.flush().map_err(|e| format!("刷盘失败: {e}"))?;
         drop(f);
+        // Windows 的 std::fs::rename 在目标文件已存在时会直接失败，先清理旧文件以支持安全覆写。
+        #[cfg(windows)]
+        if target.is_file() {
+            let _ = fs::remove_file(target);
+        }
         fs::rename(&part, target).map_err(|e| format!("完成文件重命名失败: {e}"))?;
     }
     Ok(written_offset)

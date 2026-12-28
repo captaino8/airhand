@@ -158,7 +158,13 @@ impl Gate for DesktopGate {
         if self.pairing.is_known(key) || crate::custom::account::is_trusted_controller_key(key) {
             return true;
         }
-        if crate::custom::account::refresh_trusted_keys_on_demand() {
+        let refreshed = match tokio::runtime::Handle::try_current() {
+            Ok(h) if h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread => {
+                tokio::task::block_in_place(crate::custom::account::refresh_trusted_keys_on_demand)
+            }
+            _ => crate::custom::account::refresh_trusted_keys_on_demand(),
+        };
+        if refreshed {
             return crate::custom::account::is_trusted_controller_key(key);
         }
         false

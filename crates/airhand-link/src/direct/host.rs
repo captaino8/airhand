@@ -39,8 +39,14 @@ const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 /// 直连断了之后过这么久再来一轮
 const RETRY_AFTER_LOSS: Duration = Duration::from_secs(2);
-/// 打不通（例如对称 NAT）：再试几次，间隔越来越长，之后这个会话不再试
-const RETRY_AFTER_FAILURE: [Duration; 2] = [Duration::from_secs(10), Duration::from_secs(30)];
+/// 打不通（例如对称 NAT）：先短间隔再慢退避（10s → 30s → 2m → 5m 上限），
+/// 避免 Wi-Fi ↔ 5G 切换或回到局域网后永久停在中转。
+const RETRY_AFTER_FAILURE: [Duration; 4] = [
+    Duration::from_secs(10),
+    Duration::from_secs(30),
+    Duration::from_secs(120),
+    Duration::from_secs(300),
+];
 
 #[derive(Default)]
 struct HubState {
@@ -250,20 +256,16 @@ pub(crate) async fn run(mut s: Session) {
             tokio::time::sleep(RETRY_AFTER_LOSS).await;
             continue;
         }
-        // 没连上，或者连上了却用不了：都算没打通，间隔越来越长（不能每轮都当成"通过又断了"，那样会一直重来）
-        let Some(wait) = RETRY_AFTER_FAILURE.get(failures) else {
-            info!(
-                session_id = s.session_id,
-                "no direct path, staying on the relay"
-            );
-            return;
-        };
-        failures += 1;
+        // 没连上，或者连上了却用不了：按指数退避继续低频探测（上限 5 分钟），方便切网后自动恢复直连。
+        let wait = RETRY_AFTER_FAILURE[failures.min(RETRY_AFTER_FAILURE.len() - 1)];
+        failures = failures.saturating_add(1);
         debug!(
             session_id = s.session_id,
-            round, "no direct path this round"
+            round,
+            retry_secs = wait.as_secs(),
+            "no direct path this round"
         );
-        tokio::time::sleep(*wait).await;
+        tokio::time::sleep(wait).await;
     }
 }
 
