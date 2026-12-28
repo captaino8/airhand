@@ -322,8 +322,8 @@ fn wait_for_heartbeat(timeout: Duration) {
 /// (read-only for non-elevated users), so per-user state belongs in `%LOCALAPPDATA%\Airhand`.
 pub(crate) fn user_custom_dir() -> PathBuf {
     #[cfg(windows)]
-    if let Some(dir) = dirs::data_local_dir() {
-        return dir.join("Airhand");
+    if let Some(dir) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
+        return PathBuf::from(dir).join("Airhand");
     }
     crate::config::path()
         .and_then(|p| p.parent().map(PathBuf::from))
