@@ -8,7 +8,8 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo build --release \
  && cp target/release/airhand-account-server /airhand-account-server
 
-FROM gcr.io/distroless/cc-debian12
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /airhand-account-server /usr/local/bin/airhand-account-server
 ENV ACCOUNT_LISTEN=0.0.0.0:4434 \
     ACCOUNT_DB=/data/account.db \

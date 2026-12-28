@@ -57,8 +57,6 @@ import {
 } from "../custom/SessionToolsBar";
 import { isDesktopCustomAvailable } from "../custom/phase2-api";
 import { ShortcutPicker, SystemShortcuts } from "./SystemShortcuts";
-import { canSwapCtrlCommand } from "../custom/key-map";
-import { OS } from "../lib/platform";
 import { SessionToolbar, ToolbarControls } from "./SessionToolbar";
 import { QualityPanel, fmtKbps } from "./QualityPanel";
 import { VirtualDisplayPanel, useVirtualDisplayFollow } from "./VirtualDisplayPanel";

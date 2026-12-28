@@ -11,8 +11,8 @@ mod http;
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail};
 use rustls::ServerConfig;
@@ -28,6 +28,11 @@ use auth::load_or_create_secret;
 use db::Db;
 
 const TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+const TLS_RELOAD_INTERVAL: Duration = Duration::from_secs(3600);
+
+fn file_mtime(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).ok()?.modified().ok()
+}
 
 fn env_non_empty(name: &str) -> Option<String> {
     std::env::var(name)
@@ -96,6 +101,14 @@ async fn main() -> Result<()> {
                 .map(|p| p.join("altstore"))
                 .unwrap_or_else(|| PathBuf::from("/data/altstore"))
         });
+    let updates_dir = env_non_empty("ACCOUNT_UPDATES_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            db_path
+                .parent()
+                .map(|p| p.join("updates"))
+                .unwrap_or_else(|| PathBuf::from("/data/updates"))
+        });
     let invite_code = env_non_empty("ACCOUNT_INVITE_CODE");
     let allow_register = std::env::var("ACCOUNT_ALLOW_REGISTER")
         .map(|v| !matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no"))
@@ -122,19 +135,48 @@ async fn main() -> Result<()> {
         admin_enabled,
         admin_user,
         altstore_dir,
+        updates_dir,
     });
+
+    let tls_enabled = tls.is_some();
+    let tls_holder = Arc::new(RwLock::new(tls));
+    if let (Some(cert_path), Some(key_path)) = (tls_cert.clone(), tls_key.clone()) {
+        let holder = tls_holder.clone();
+        tokio::spawn(async move {
+            let mut last = (file_mtime(&cert_path), file_mtime(&key_path));
+            let mut ticker = tokio::time::interval(TLS_RELOAD_INTERVAL);
+            ticker.tick().await;
+            loop {
+                ticker.tick().await;
+                let cur = (file_mtime(&cert_path), file_mtime(&key_path));
+                if cur != last {
+                    match load_tls_acceptor(Some(&cert_path), Some(&key_path)) {
+                        Ok(Some(next)) => {
+                            if let Ok(mut w) = holder.write() {
+                                *w = Some(next);
+                            }
+                            last = cur;
+                            info!("reloaded renewed TLS certificate and private key");
+                        }
+                        Ok(None) => {}
+                        Err(e) => warn!("failed to reload TLS certificate (keeping current): {e:#}"),
+                    }
+                }
+            }
+        });
+    }
 
     let listener = TcpListener::bind(&listen).await?;
     info!(
         listen = %listener.local_addr()?,
-        tls = tls.is_some(),
+        tls = tls_enabled,
         db = %db_path.display(),
         invite_required = state.invite_code.is_some(),
         allow_register = state.allow_register,
         "airhand-account-server listening"
     );
 
-    serve(listener, state, tls).await
+    serve(listener, state, tls_holder).await
 }
 
 const DEFAULT_SUPER_ADMIN_EMAIL: &str = "admin@airhand.local";
@@ -214,7 +256,11 @@ async fn handle_connection<S: AsyncRead + AsyncWrite + Unpin>(
     let _ = stream.shutdown().await;
 }
 
-async fn serve(listener: TcpListener, state: Arc<AppState>, tls: Option<TlsAcceptor>) -> Result<()> {
+async fn serve(
+    listener: TcpListener,
+    state: Arc<AppState>,
+    tls: Arc<RwLock<Option<TlsAcceptor>>>,
+) -> Result<()> {
     loop {
         tokio::select! {
             res = listener.accept() => {
@@ -226,10 +272,10 @@ async fn serve(listener: TcpListener, state: Arc<AppState>, tls: Option<TlsAccep
                     }
                 };
                 let state = state.clone();
-                let tls = tls.clone();
+                let acceptor = tls.read().ok().and_then(|g| g.clone());
                 tokio::spawn(async move {
                     let _ = stream.set_nodelay(true);
-                    match tls {
+                    match acceptor {
                         Some(acceptor) => {
                             match tokio::time::timeout(TLS_HANDSHAKE_TIMEOUT, acceptor.accept(stream)).await {
                                 Ok(Ok(tls_stream)) => handle_connection(tls_stream, peer, state).await,
@@ -267,6 +313,7 @@ mod tests {
             admin_enabled: true,
             admin_user: None,
             altstore_dir: dir.join("altstore"),
+            updates_dir: dir.join("updates"),
         })
     }
 

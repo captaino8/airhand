@@ -122,6 +122,7 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
     ? (visiblePresets.find((p) => p.settings.fps === cur.fps && p.settings.bitrateKbps === cur.bitrateKbps)?.id ?? null)
     : preset;
   const codecOk = (c: Codec) => codecUsable(c, decoders, s.hostCodecs);
+  // 高亮对方实际在用的格式（与工具栏一致）：请求的格式对方建不起来时会回退到 H.264
   const activeCodec = s.encoder?.codec ?? cur.codec;
 
   const liveMetrics = [

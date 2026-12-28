@@ -1175,6 +1175,11 @@ open_enum! {
         H265 = 1 => "h265",
         /// AV1 OBU：同画质约节省 40~50% 带宽（需要较新的 GPU）
         AV1 = 2 => "av1",
+        /// AV1 High，8 位 4:4:4，OBU（协议占位兼容）
+        AV1High = 3 => "av1High",
+        /// RIV Hybrid（无损桌面 + 协商的视频层）。只在双方明确支持、用户选择时请求。
+        /// 关键帧是 Session::header + 一条独立记录；其余帧每包一条记录。HOLD 不占画面序号。
+        Riv = 4 => "riv",
     }
 }
 
@@ -1528,6 +1533,11 @@ pub struct QualitySettings {
     #[cbor(n(6), skip_if = "is_false")]
     #[serde(default, skip_serializing_if = "is_false")]
     pub video_paused: bool,
+    /// 透传 RIV VideoSet：每个视频格式都必须显式声明，空集只接收无损桌面。
+    /// 由实际解码器填写，不存入设备画质。
+    #[cbor(n(7), skip_if = "is_zero")]
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub riv_video_mask: u8,
 }
 
 /// 默认是 false 的开关在数组末尾时省略
@@ -1545,6 +1555,7 @@ impl Default for QualitySettings {
             codec: Codec::H264,
             draw_cursor: false,
             video_paused: false,
+            riv_video_mask: 0,
         }
     }
 }
@@ -1555,6 +1566,9 @@ impl QualitySettings {
         self.fps = self.fps.clamp(1, 144);
         self.bitrate_kbps = self.bitrate_kbps.clamp(100, 100_000);
         self.codec = self.codec.or_h264();
+        if self.codec != Codec::Riv {
+            self.riv_video_mask = 0;
+        }
         self
     }
 }
@@ -1914,14 +1928,24 @@ mod tests {
 
     #[test]
     fn codec_codes_match_the_media_header() {
-        for (c, id) in [(Codec::H264, 0), (Codec::H265, 1), (Codec::AV1, 2)] {
+        let codecs = [
+            Codec::H264,
+            Codec::H265,
+            Codec::AV1,
+            Codec::AV1High,
+            Codec::Riv,
+        ];
+        assert_eq!(Codec::KNOWN, codecs);
+        for (id, c) in codecs.into_iter().enumerate() {
+            let id = id as u32;
             assert_eq!(c.code(), id);
             assert_eq!(Codec::from_code(id), c);
             // CBOR 里的编号和媒体包头里的一样
             assert_eq!(minicbor::to_vec(c).unwrap(), [id as u8]);
         }
-        assert_eq!(Codec::from_code(3), Codec::Unknown(3));
-        assert_eq!(Codec::KNOWN, [Codec::H264, Codec::H265, Codec::AV1]);
+        assert_eq!(Codec::from_code(5), Codec::Unknown(5));
+        assert_eq!(serde_json::to_value(Codec::AV1High).unwrap(), "av1High");
+        assert_eq!(serde_json::to_value(Codec::Riv).unwrap(), "riv");
     }
 
     /// 对方版本新增的编码格式、结束原因：认识的照用，不认识的留着原值，由收的一方决定怎么办
@@ -2079,6 +2103,7 @@ mod tests {
             codec: Codec::AV1,
             draw_cursor: true,
             video_paused: true,
+            riv_video_mask: 0,
         };
         assert_eq!(
             serde_json::to_value(q).unwrap(),

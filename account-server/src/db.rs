@@ -715,12 +715,16 @@ impl Db {
     pub fn patch_device(&self, user_id: i64, device_id: &str, patch: DevicePatch) -> Result<bool> {
         let conn = self.conn.lock().unwrap();
         let now = now_ms();
+        let alias_set = patch.alias.is_some();
         let alias = patch
             .alias
-            .map(|s| s.trim().chars().take(100).collect::<String>());
+            .map(|s| s.trim().chars().take(100).collect::<String>())
+            .filter(|s| !s.is_empty());
+        let group_set = patch.group_name.is_some();
         let group_name = patch
             .group_name
-            .map(|s| s.trim().chars().take(60).collect::<String>());
+            .map(|s| s.trim().chars().take(60).collect::<String>())
+            .filter(|s| !s.is_empty());
         let config_json = if let Some(patch_cfg) = patch.config {
             let existing_raw: Option<Option<String>> = conn
                 .query_row(
@@ -756,13 +760,13 @@ impl Db {
 
         let updated = conn.execute(
             "UPDATE devices
-             SET alias = COALESCE(?1, alias),
-                 group_name = COALESCE(?2, group_name),
+             SET alias = CASE WHEN ?8 THEN ?1 ELSE alias END,
+                 group_name = CASE WHEN ?9 THEN ?2 ELSE group_name END,
                  config_json = COALESCE(?3, config_json),
                  mac_addrs_json = COALESCE(?4, mac_addrs_json),
                  updated_at = ?5
              WHERE id = ?6 AND user_id = ?7",
-            params![alias, group_name, config_json, macs_json, now, device_id, user_id],
+            params![alias, group_name, config_json, macs_json, now, device_id, user_id, alias_set, group_set],
         )?;
         Ok(updated > 0)
     }

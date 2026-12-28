@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { forgetDevice, openSession, openTerminal, renameDevice, restoreDevice } from "../lib/actions";
 import { api, type SavedDevice } from "../lib/api";
+import { bestCodec } from "../lib/codec";
 import { deviceTitle, fmtCode, matchDevice, relativeTime } from "../lib/devices";
 import { getLang, useT } from "../lib/i18n";
 import { sessionStateText } from "../lib/messages";
@@ -22,6 +23,7 @@ export function DeviceList() {
   const preset = useStore((s) => s.draft.preset);
   const mode = useStore((s) => s.draft.mode === "terminal" ? "desktop" : s.draft.mode);
   const decoders = useStore((s) => s.decoders);
+  const codec = bestCodec(decoders);
   const [query, setQuery] = useState("");
   const [removed, setRemoved] = useState<SavedDevice | null>(null);
   const search = useRef<HTMLInputElement>(null);
@@ -66,15 +68,16 @@ export function DeviceList() {
       {shown.length > 0 ? (
         <ul className="device-grid" role="list">
           {shown.map((d) => (
-            <DeviceItem key={`${d.server}/${d.code}`} device={d} session={mode === "application" ? undefined : open.get(d.code)} disabled={disabled}
+            <DeviceItem key={`${d.server}/${d.code}`} device={d} session={mode === "application" ? undefined : open.get(d.code)} disabled={disabled || !codec}
               mode={mode}
-              onOpen={() => void openSession(d.code, resolveInitialQuality(d.quality, preset, decoders), { mode })}
+              onOpen={() => { if (codec) void openSession(d.code, resolveInitialQuality(d.quality, preset, decoders), { mode }); }}
               onFiles={() => {
+                if (!codec) return;
                 markFilesOnlyLaunch(d.code);
                 const q = resolveInitialQuality(d.quality, preset, decoders);
                 void openSession(d.code, { ...q, videoPaused: true }, { mode: "desktop" });
               }}
-              onApp={() => void openSession(d.code, resolveInitialQuality(d.quality, preset, decoders), { mode: "application" })}
+              onApp={() => { if (codec) void openSession(d.code, resolveInitialQuality(d.quality, preset, decoders), { mode: "application" }); }}
               onForget={() => {
                 forgetDevice(d);
                 setRemoved(d);

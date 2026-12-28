@@ -20,6 +20,7 @@ pub struct AppState {
     pub admin_enabled: bool,
     pub admin_user: Option<String>,
     pub altstore_dir: std::path::PathBuf,
+    pub updates_dir: std::path::PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -142,7 +143,10 @@ pub fn handle(state: &Arc<AppState>, req: &HttpRequest) -> HttpResponse {
             resp
         }
         ("GET" | "HEAD", path) if path.starts_with("/altstore/") => {
-            serve_altstore_file(state, path, req.method == "HEAD")
+            serve_static_file(&state.altstore_dir, "/altstore/", req)
+        }
+        ("GET" | "HEAD", path) if path.starts_with("/updates/") => {
+            serve_static_file(&state.updates_dir, "/updates/", req)
         }
         ("GET", "/admin") | ("GET", "/admin/") => {
             if !state.admin_enabled {
@@ -701,14 +705,47 @@ fn with_admin(
     })
 }
 
-/// Serve self-hosted AltStore/SideStore source files (`altstore-source.json`, `AppIcon.png`, `*.ipa`)
-/// directly over the sidecar's Let's Encrypt HTTPS listener for fast domestic downloads.
-fn serve_altstore_file(state: &Arc<AppState>, req_path: &str, head_only: bool) -> HttpResponse {
-    let Some(name) = req_path.strip_prefix("/altstore/") else {
+/// Parse a single HTTP byte-range header (`Range: bytes=start-end`, `bytes=start-`, or `bytes=-suffix`).
+fn parse_byte_range(header: &str, total: u64) -> Option<Result<(u64, u64), ()>> {
+    let spec = header.trim().strip_prefix("bytes=")?;
+    if spec.contains(',') || total == 0 {
+        return Some(Err(()));
+    }
+    let (a, b) = spec.split_once('-')?;
+    let (a, b) = (a.trim(), b.trim());
+    if a.is_empty() {
+        let suffix: u64 = b.parse().ok()?;
+        if suffix == 0 {
+            return Some(Err(()));
+        }
+        let start = total.saturating_sub(suffix);
+        return Some(Ok((start, total - 1)));
+    }
+    let start: u64 = a.parse().ok()?;
+    if start >= total {
+        return Some(Err(()));
+    }
+    let end = if b.is_empty() {
+        total - 1
+    } else {
+        let parsed: u64 = b.parse().ok()?;
+        if parsed < start {
+            return Some(Err(()));
+        }
+        parsed.min(total - 1)
+    };
+    Some(Ok((start, end)))
+}
+
+/// Serve self-hosted AltStore/SideStore (`/altstore/*`) and desktop/iOS update mirror (`/updates/*`)
+/// files with HTTP `Range` (resumable 206 downloads) and weak `ETag` (`304 Not Modified`).
+fn serve_static_file(dir: &std::path::Path, prefix: &str, req: &HttpRequest) -> HttpResponse {
+    let head_only = req.method == "HEAD";
+    let Some(name) = req.path.strip_prefix(prefix) else {
         return HttpResponse::error(404, "not found");
     };
     if name.is_empty()
-        || name.len() > 128
+        || name.len() > 160
         || name.starts_with('.')
         || name.contains("..")
         || !name
@@ -720,7 +757,7 @@ fn serve_altstore_file(state: &Arc<AppState>, req_path: &str, head_only: bool) -
     let lower = name.to_ascii_lowercase();
     let (content_type, cache_control) = if lower.ends_with(".json") {
         ("application/json; charset=utf-8", "no-cache")
-    } else if lower.ends_with(".ipa") {
+    } else if lower.ends_with(".ipa") || lower.ends_with(".dmg") || lower.ends_with(".exe") {
         ("application/octet-stream", "public, max-age=31536000, immutable")
     } else if lower.ends_with(".png") {
         ("image/png", "public, max-age=86400")
@@ -729,12 +766,30 @@ fn serve_altstore_file(state: &Arc<AppState>, req_path: &str, head_only: bool) -
     } else {
         return HttpResponse::error(403, "unsupported file type");
     };
-    let full = state.altstore_dir.join(name);
+    let full = dir.join(name);
     let Ok(meta) = std::fs::metadata(&full) else {
         return HttpResponse::error(404, "file not found");
     };
     if !meta.is_file() {
         return HttpResponse::error(404, "file not found");
     }
-    HttpResponse::file(full, meta.len(), content_type, cache_control, head_only)
+    let len = meta.len();
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let etag = format!("W/\"{len:x}-{mtime:x}\"");
+    if let Some(inm) = req.headers.get("if-none-match") {
+        if inm.trim() == "*" || inm.split(',').any(|tag| tag.trim() == etag) {
+            return HttpResponse::not_modified(cache_control, etag);
+        }
+    }
+    let range = match req.headers.get("range").and_then(|h| parse_byte_range(h, len)) {
+        Some(Ok(r)) => Some(r),
+        Some(Err(())) => return HttpResponse::range_not_satisfiable(len),
+        None => None,
+    };
+    HttpResponse::file(full, len, content_type, cache_control, Some(etag), range, head_only)
 }

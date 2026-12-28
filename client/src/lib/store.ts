@@ -302,11 +302,12 @@ export function resolveInitialQuality(
 ): QualitySettings {
   const prefQ = sanitizeQuality(lookupDevicePref(hostKey, code)?.quality);
   const base = prefQ ?? existing ?? state.defaultQuality;
+  const fallback: Codec = bestCodec(decoders) ?? "h264";
   if (base) {
-    const codec = decoders.includes(base.codec) ? base.codec : bestCodec(decoders);
+    const codec = decoders.includes(base.codec) ? base.codec : fallback;
     return { ...base, codec };
   }
-  return presetSettings(preset, bestCodec(decoders));
+  return presetSettings(preset, fallback);
 }
 
 /** 本地光标的设置（桌面版优先读磁盘注入，读不到就是打开） */
@@ -326,16 +327,6 @@ const injected = globalThis as {
   __AIRHAND_TOOLBAR__?: ToolbarPreferences;
   __AIRHAND_METAL_CODECS__?: unknown;
 };
-
-function loadSoftwareCursor(): boolean {
-  const saved = injected.__AIRHAND_SOFTWARE_CURSOR__;
-  if (typeof saved === "boolean") return saved;
-  try {
-    return globalThis.localStorage?.getItem(SOFTWARE_CURSOR_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
 
 function loadToggle(key: string, saved: boolean | undefined, fallback: boolean): boolean {
   if (typeof saved === "boolean") return saved;
@@ -417,7 +408,7 @@ let state: State = {
   app: null,
   host: null,
   update: null,
-  ...decoderSupport(["h264"], api.kind === "desktop" ? injected.__AIRHAND_METAL_CODECS__ : undefined),
+  ...decoderSupport([], api.kind === "desktop" ? injected.__AIRHAND_METAL_CODECS__ : undefined),
   immersive: false,
   toolbar: loadToolbar(),
   toolbarSaveFailed: false,

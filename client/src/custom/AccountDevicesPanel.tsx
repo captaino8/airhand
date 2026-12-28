@@ -277,7 +277,7 @@ function AccountDevicesPanelInner() {
       });
       setGuestRedeemCode("");
       setMsg({ tone: "good", text: `已核销访客码，正在连接 ${fmtCode(info.controlCode)}` });
-      void openSession(info.controlCode, presetSettings(preset, codec), {
+      void openSession(info.controlCode, presetSettings(preset, codec ?? "h264"), {
         mode: "desktop",
         pairing: info.pairingCode ?? undefined,
       });

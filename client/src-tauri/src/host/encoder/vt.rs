@@ -53,9 +53,9 @@ const START_CODE: [u8; 4] = [0, 0, 0, 1];
 fn codec_type(c: Codec) -> CMVideoCodecType {
     match c {
         // 不认识的格式不会走到这里：Encoder::new 只用认识的格式
-        Codec::H264 | Codec::Unknown(_) => kCMVideoCodecType_H264,
+        Codec::H264 | Codec::Riv | Codec::Unknown(_) => kCMVideoCodecType_H264,
         Codec::H265 => kCMVideoCodecType_HEVC,
-        Codec::AV1 => kCMVideoCodecType_AV1,
+        Codec::AV1 | Codec::AV1High => kCMVideoCodecType_AV1,
     }
 }
 
@@ -97,7 +97,7 @@ fn check_property_status(codec: Codec, key: &CFString, status: i32) -> Result<()
 /// 本机是否有这种格式的硬件编码器（Apple 芯片：H.264 / HEVC）。
 pub fn has_hardware(codec: Codec) -> bool {
     // AV1 的输出是 OBU 而不是 NAL，这里只实现了 H.264 / HEVC 的打包（目前的 Apple 芯片也只能硬件解码 AV1）
-    if codec == Codec::AV1 {
+    if matches!(codec, Codec::AV1 | Codec::AV1High | Codec::Riv) {
         return false;
     }
     let spec = hardware_spec(false);
@@ -168,8 +168,8 @@ impl VtEncoder {
         kbps: u32,
         gpu: Option<&GpuFrame>,
     ) -> Result<Self> {
-        if codec == Codec::AV1 {
-            bail!("VideoToolbox can't encode AV1");
+        if matches!(codec, Codec::AV1 | Codec::AV1High | Codec::Riv) {
+            bail!("VideoToolbox can't encode {codec:?}");
         }
         let hdr = codec == Codec::H265 && crate::custom::hdr::is_active();
         let chroma444 =
@@ -242,7 +242,7 @@ impl VtEncoder {
                 name: format!(
                     "VideoToolbox {}",
                     match codec {
-                        Codec::H264 | Codec::Unknown(_) => "H.264",
+                        Codec::H264 | Codec::Riv | Codec::Unknown(_) => "H.264",
                         Codec::H265 => {
                             if hdr {
                                 "HEVC Main10 (HDR10)"
@@ -252,7 +252,7 @@ impl VtEncoder {
                                 "HEVC"
                             }
                         }
-                        Codec::AV1 => "AV1",
+                        Codec::AV1 | Codec::AV1High => "AV1",
                     }
                 ),
                 hardware: true,

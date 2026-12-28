@@ -1,16 +1,18 @@
 //! Minimal, strict async HTTP/1.1 JSON/HTML server over plain TCP or TLS streams.
 
 use std::collections::HashMap;
+use std::io::SeekFrom;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
 use serde::Serialize;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt};
 
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_BODY_BYTES: usize = 256 * 1024;
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
+const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug)]
 pub struct HttpRequest {
@@ -40,8 +42,12 @@ pub struct HttpResponse {
     pub reason: &'static str,
     pub content_type: &'static str,
     pub cache_control: Option<&'static str>,
+    pub etag: Option<String>,
+    pub content_range: Option<String>,
+    pub accept_ranges: bool,
     pub body: Vec<u8>,
     pub file_path: Option<PathBuf>,
+    pub file_offset: u64,
     pub file_len: Option<u64>,
     pub head_only: bool,
 }
@@ -54,8 +60,12 @@ impl HttpResponse {
             reason: status_reason(status),
             content_type: "application/json; charset=utf-8",
             cache_control: None,
+            etag: None,
+            content_range: None,
+            accept_ranges: false,
             body,
             file_path: None,
+            file_offset: 0,
             file_len: None,
             head_only: false,
         }
@@ -67,8 +77,12 @@ impl HttpResponse {
             reason: "OK",
             content_type: "text/html; charset=utf-8",
             cache_control: None,
+            etag: None,
+            content_range: None,
+            accept_ranges: false,
             body: html.as_bytes().to_vec(),
             file_path: None,
+            file_offset: 0,
             file_len: None,
             head_only: false,
         }
@@ -79,17 +93,76 @@ impl HttpResponse {
         len: u64,
         content_type: &'static str,
         cache_control: &'static str,
+        etag: Option<String>,
+        range: Option<(u64, u64)>,
         head_only: bool,
     ) -> Self {
+        match range {
+            Some((start, end)) => {
+                let slice_len = end.saturating_sub(start) + 1;
+                Self {
+                    status: 206,
+                    reason: "Partial Content",
+                    content_type,
+                    cache_control: Some(cache_control),
+                    etag,
+                    content_range: Some(format!("bytes {start}-{end}/{len}")),
+                    accept_ranges: true,
+                    body: Vec::new(),
+                    file_path: Some(path),
+                    file_offset: start,
+                    file_len: Some(slice_len),
+                    head_only,
+                }
+            }
+            None => Self {
+                status: 200,
+                reason: "OK",
+                content_type,
+                cache_control: Some(cache_control),
+                etag,
+                content_range: None,
+                accept_ranges: true,
+                body: Vec::new(),
+                file_path: Some(path),
+                file_offset: 0,
+                file_len: Some(len),
+                head_only,
+            },
+        }
+    }
+
+    pub fn not_modified(cache_control: &'static str, etag: String) -> Self {
         Self {
-            status: 200,
-            reason: "OK",
-            content_type,
+            status: 304,
+            reason: "Not Modified",
+            content_type: "text/plain; charset=utf-8",
             cache_control: Some(cache_control),
+            etag: Some(etag),
+            content_range: None,
+            accept_ranges: true,
             body: Vec::new(),
-            file_path: Some(path),
-            file_len: Some(len),
-            head_only,
+            file_path: None,
+            file_offset: 0,
+            file_len: Some(0),
+            head_only: true,
+        }
+    }
+
+    pub fn range_not_satisfiable(total_len: u64) -> Self {
+        Self {
+            status: 416,
+            reason: "Range Not Satisfiable",
+            content_type: "text/plain; charset=utf-8",
+            cache_control: None,
+            etag: None,
+            content_range: Some(format!("bytes */{total_len}")),
+            accept_ranges: true,
+            body: Vec::new(),
+            file_path: None,
+            file_offset: 0,
+            file_len: Some(0),
+            head_only: true,
         }
     }
 
@@ -110,8 +183,12 @@ impl HttpResponse {
             reason: "No Content",
             content_type: "text/plain; charset=utf-8",
             cache_control: None,
+            etag: None,
+            content_range: None,
+            accept_ranges: false,
             body: Vec::new(),
             file_path: None,
+            file_offset: 0,
             file_len: None,
             head_only: false,
         }
@@ -123,6 +200,8 @@ fn status_reason(code: u16) -> &'static str {
         200 => "OK",
         201 => "Created",
         204 => "No Content",
+        206 => "Partial Content",
+        304 => "Not Modified",
         400 => "Bad Request",
         401 => "Unauthorized",
         403 => "Forbidden",
@@ -130,6 +209,7 @@ fn status_reason(code: u16) -> &'static str {
         405 => "Method Not Allowed",
         409 => "Conflict",
         413 => "Payload Too Large",
+        416 => "Range Not Satisfiable",
         _ => "Internal Server Error",
     }
 }
@@ -208,42 +288,65 @@ pub async fn read_request<S: AsyncRead + Unpin>(stream: &mut S) -> Result<HttpRe
 
 pub async fn write_response<S: AsyncWrite + Unpin>(stream: &mut S, resp: &HttpResponse) -> Result<()> {
     let content_len = resp.file_len.unwrap_or(resp.body.len() as u64);
-    let cache_hdr = resp
-        .cache_control
-        .map(|cc| format!("Cache-Control: {cc}\r\n"))
-        .unwrap_or_default();
+    let mut extra = String::new();
+    if let Some(cc) = resp.cache_control {
+        extra.push_str(&format!("Cache-Control: {cc}\r\n"));
+    }
+    if let Some(ref etag) = resp.etag {
+        extra.push_str(&format!("ETag: {etag}\r\n"));
+    }
+    if resp.accept_ranges {
+        extra.push_str("Accept-Ranges: bytes\r\n");
+    }
+    if let Some(ref cr) = resp.content_range {
+        extra.push_str(&format!("Content-Range: {cr}\r\n"));
+    }
     let head = format!(
         "HTTP/1.1 {} {}\r\n\
          Content-Type: {}\r\n\
          Content-Length: {}\r\n\
          {}\
          Access-Control-Allow-Origin: *\r\n\
-         Access-Control-Allow-Headers: Authorization, Content-Type\r\n\
-         Access-Control-Allow-Methods: GET, HEAD, POST, PATCH, DELETE, OPTIONS\r\n\
+         Access-Control-Allow-Headers: Authorization, Content-Type, Range, If-None-Match\r\n\
+         Access-Control-Allow-Methods: GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS\r\n\
          Connection: close\r\n\r\n",
         resp.status,
         resp.reason,
         resp.content_type,
         content_len,
-        cache_hdr,
+        extra,
     );
-    stream.write_all(head.as_bytes()).await?;
+    tokio::time::timeout(WRITE_TIMEOUT, stream.write_all(head.as_bytes()))
+        .await
+        .map_err(|_| anyhow::anyhow!("response header write timeout"))??;
     if !resp.head_only {
         if let Some(ref path) = resp.file_path {
             let mut file = tokio::fs::File::open(path).await?;
+            if resp.file_offset > 0 {
+                file.seek(SeekFrom::Start(resp.file_offset)).await?;
+            }
+            let mut remaining = content_len;
             let mut buf = vec![0u8; 64 * 1024];
-            loop {
-                let n = file.read(&mut buf).await?;
+            while remaining > 0 {
+                let want = (remaining as usize).min(buf.len());
+                let n = file.read(&mut buf[..want]).await?;
                 if n == 0 {
                     break;
                 }
-                stream.write_all(&buf[..n]).await?;
+                tokio::time::timeout(WRITE_TIMEOUT, stream.write_all(&buf[..n]))
+                    .await
+                    .map_err(|_| anyhow::anyhow!("file stream write timeout"))??;
+                remaining -= n as u64;
             }
         } else if !resp.body.is_empty() {
-            stream.write_all(&resp.body).await?;
+            tokio::time::timeout(WRITE_TIMEOUT, stream.write_all(&resp.body))
+                .await
+                .map_err(|_| anyhow::anyhow!("response body write timeout"))??;
         }
     }
-    stream.flush().await?;
+    tokio::time::timeout(WRITE_TIMEOUT, stream.flush())
+        .await
+        .map_err(|_| anyhow::anyhow!("response flush timeout"))??;
     Ok(())
 }
 

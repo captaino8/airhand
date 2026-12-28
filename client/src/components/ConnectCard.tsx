@@ -195,7 +195,7 @@ export function ConnectCard() {
     setFeedback(null);
     const options = { pairing: pairing || null };
     if (terminal) void openTerminal(code, options);
-    else void openSession(code, resolveInitialQuality(known?.quality, preset, decoders), { ...options, mode });
+    else if (codec) void openSession(code, resolveInitialQuality(known?.quality, preset, decoders), { ...options, mode });
   };
 
   return (
@@ -310,7 +310,7 @@ export function ConnectCard() {
           <div className="field">
             <div className="field-label">
               <span id="quality-title">{t("connect.quality")}</span>
-              <span className="codec-hint">{t("connect.prefer", { codec: CODEC_LABEL[codec] })}</span>
+              {codec && <span className="codec-hint">{t("connect.prefer", { codec: CODEC_LABEL[codec] })}</span>}
             </div>
             <select className="compact-presets" value={preset} disabled={busy} aria-labelledby="quality-title"
               onChange={(e) => {
@@ -333,7 +333,7 @@ export function ConnectCard() {
         )}
 
         <div className="card-actions">
-          <button type="submit" className="primary-btn large" disabled={busy || saving || !online}>
+          <button type="submit" className="primary-btn large" disabled={busy || saving || !online || (!terminal && !codec)}>
             {busy && <span className="spinner" />}
             <span>{t(busy ? "connect.busy" : terminal ? "connect.openTerminal" : application ? "apps.choose" : "connect.go")}</span>
             {!busy && <IconArrowRight size={18} />}

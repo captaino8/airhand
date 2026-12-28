@@ -692,7 +692,7 @@ export function UuHomeShell({
       });
       setGuestRedeemCode("");
       setMsg({ tone: "good", text: `已核销访客码，正在连接 ${fmtCode(info.controlCode)}` });
-      void openSession(info.controlCode, presetSettings(preset, codec), {
+      void openSession(info.controlCode, presetSettings(preset, codec ?? "h264"), {
         server: resolveKnownRelay(info.relayServer),
         mode: "desktop",
         pairing: info.pairingCode ?? undefined,

@@ -5,6 +5,7 @@ import vm from "node:vm";
 import { stripTypeScriptTypes } from "node:module";
 import { ConnectionAttempt } from "../src/lib/connection-attempt.ts";
 import { bestCodec, codecUsable, decoderSupport } from "../src/lib/codec.ts";
+import { rivVideoMask } from "../src/lib/riv.ts";
 import { extensionResolution, oriented, validVirtualLayout } from "../src/lib/connection-form.ts";
 import { renderPlan } from "../src/lib/enhance.ts";
 import { fitSize, stricter, viewMaxShort } from "../src/lib/fit.ts";
@@ -57,10 +58,10 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
   let resolve: (value: any) => void = () => {};
   const calls: any[] = [];
   const timers: (() => void)[] = [];
-  const storeState: any = { enhance: "off", ...decoderSupport(["h264"], []), softwareCursor: false };
+  const storeState: any = { enhance: "off", ...decoderSupport(["h264", "h265"], []), softwareCursor: false };
   const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt, oriented, extensionResolution, validVirtualLayout, OS: "win",
     fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, placeDisplays, RemoteInput, devicePixelRatio: 1,
-    codecUsable: () => true, bestCodec: () => "h264",
+    codecUsable: () => true, bestCodec: () => "h264", rivVideoMask,
     RECOVERS: { captureRecovered: "captureFailed", audioRecovered: "audioFailed" },
     store: { get: () => storeState, setWebDecoders: (web: any) =>
       Object.assign(storeState, decoderSupport(web, storeState.nativeDecoders)) },
@@ -239,6 +240,68 @@ test("Metal：稳定播放后重置预算；转到后台取消重试，旧定时
   assert.equal(pending.size, 0);
 });
 
+test("已保存的 RIV 偏好等被控端确认支持，失败时只停用 RIV", () => {
+  const { session: s, store, sandbox, calls } = sessionHarness();
+  Object.assign(sandbox, { bestCodec, codecUsable, CODEC_LABEL: { riv: "RIV", av1: "AV1" } });
+  Object.assign(store, decoderSupport(["h264", "av1", "riv"], []));
+  Object.assign(s, { sid: 7, settings: { codec: "riv" }, hostCodecs: ["h264"], rivDecoders: ["av1"] });
+  s.requestedCodec = s.effectiveSettings().codec;
+  assert.equal(s.requestedCodec, "h264");
+  s.hostCodecs = ["h264", "av1", "riv"];
+  s.fitCodec();
+  assert.equal(calls.at(-1)[2].codec, "riv");
+  s.onUndecodable("riv");
+  assert.equal(calls.at(-1)[2].codec, "av1");
+  assert.deepEqual(store.webDecoders, ["av1", "h264"]);
+});
+
+test("RIV 显式声明视频层，撤回 H.264 后只传无损桌面，不禁用其他连接的解码器", () => {
+  const { session: s, store, calls } = sessionHarness();
+  Object.assign(store, decoderSupport(["av1", "h265", "h264", "riv"], ["av1"]));
+  Object.assign(s, { sid: 7, settings: { codec: "riv", rivVideoMask: 255 }, hostCodecs: ["riv"], rivDecoders: ["h265"] });
+  assert.equal(s.effectiveSettings().rivVideoMask, 8);
+  s.rivDecoders = ["av1", "h265", "h264"];
+  s.pushSettings();
+  assert.equal(calls.at(-1)[2].rivVideoMask, 28);
+  s.onUndecodable("riv", "av1");
+  assert.equal(calls.at(-1)[2].rivVideoMask, 24);
+  const count = calls.length;
+  s.onUndecodable("riv", "av1");
+  assert.equal(calls.length, count);
+  s.onUndecodable("riv", "h265");
+  assert.equal(calls.at(-1)[2].rivVideoMask, 16);
+  s.onUndecodable("riv", "h264");
+  assert.equal(calls.at(-1)[2].rivVideoMask, 0);
+  assert.equal(calls.at(-1)[2].codec, "riv");
+  assert.deepEqual(store.webDecoders, ["av1", "h265", "h264", "riv"]);
+});
+
+test("没有公共视频解码器时可通过 RIV 连接，不使用保存的 H.264 能力", () => {
+  const { session: s, store, sandbox, calls } = sessionHarness();
+  Object.assign(sandbox, { bestCodec, codecUsable });
+  Object.assign(store, decoderSupport(["riv"], []));
+  Object.assign(s, { sid: 7, settings: { codec: "h264", rivVideoMask: 16 }, hostCodecs: ["h264", "riv"], rivDecoders: [] });
+  assert.equal(s.effectiveSettings().codec, "riv");
+  s.fitCodec();
+  assert.equal(calls.at(-1)[2].codec, "riv");
+  assert.equal(calls.at(-1)[2].rivVideoMask, 0);
+});
+
+test("已保存的真彩偏好等被控端确认支持；High 解码失败仍能用 Main", () => {
+  const { session: s, store, sandbox, calls } = sessionHarness();
+  Object.assign(sandbox, { bestCodec, codecUsable, CODEC_LABEL: { av1High: "AV1 4:4:4", av1: "AV1" } });
+  Object.assign(store, decoderSupport(["av1", "av1High", "h264"], []));
+  Object.assign(s, { sid: 7, settings: { codec: "av1High" }, hostCodecs: ["h264"] });
+  s.requestedCodec = s.effectiveSettings().codec;
+  assert.equal(s.requestedCodec, "h264");
+  s.hostCodecs = ["h264", "av1", "av1High"];
+  s.fitCodec();
+  assert.equal(calls.at(-1)[2].codec, "av1High");
+  s.onUndecodable("av1High");
+  assert.equal(calls.at(-1)[2].codec, "av1");
+  assert.deepEqual(store.webDecoders, ["av1", "h264"]);
+  assert.equal(s.notice.kind, "codecFallback");
+});
 test("Metal：仅原生支持 AV1 时，准备和回退用 HEVC，恢复后重新请求 AV1，不覆盖用户偏好", () => {
   const { s, calls, fire, store, layouts } = metalHarness();
   s.settings.codec = "av1";
@@ -817,7 +880,7 @@ test("解码能力：仅桌面版读取注入的 VideoToolbox 列表，WebCodecs
   assert.deepEqual(desktop.get().webDecoders, ["h265", "h264"]);
   const web = loadStore(new Map(), { ...injected, api: { kind: "web" } });
   web.setWebDecoders(["h265"]);
-  assert.deepEqual(web.get().decoders, ["h265", "h264"]);
+  assert.deepEqual(web.get().decoders, ["h265"]);
   assert.deepEqual(web.get().nativeDecoders, []);
 });
 test("选路偏好保存在控制端，未知值回退到自动", () => {
