@@ -132,15 +132,19 @@ class PageFullscreen {
     const activate = (e: PointerEvent) => {
       if (e.type !== (e.pointerType === "mouse" ? "pointerdown" : "pointerup")) return;
       sync();
-      if (!this.focused || this.immersive || this.request) return;
+      if (!this.focused || this.request) return;
+      if (this.immersive) {
+        // 自动全屏时可能没有用户激活，网页全屏被拒绝，键盘也就锁不上。点画面时补上。
+        if (!doc.fullscreenElement) void this.enter();
+        return;
+      }
+      if (mode !== "focus") return;
       if (!this.keyboard || !doc.documentElement.requestFullscreen) return this.report("failed");
       this.windowed = true;
       void this.enter();
     };
-    if (mode === "focus") {
-      screen.addEventListener("pointerdown", activate, { signal });
-      screen.addEventListener("pointerup", activate, { signal });
-    }
+    screen.addEventListener("pointerdown", activate, { signal });
+    screen.addEventListener("pointerup", activate, { signal });
     screen.addEventListener("focusin", sync, { signal });
     screen.addEventListener("focusout", blur, { signal });
     win.addEventListener("focus", sync, { signal });

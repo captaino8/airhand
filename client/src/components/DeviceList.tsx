@@ -10,7 +10,8 @@ import type { DesktopMode, RemoteSession } from "../lib/session";
 import { isDesktop, resolveInitialQuality, selectedRelay, useSession, useStore } from "../lib/store";
 import { markFilesOnlyLaunch } from "../custom/phase3-api";
 import devicesIllustration from "./devices.svg";
-import { IconAppWindow, IconExtension, IconEye, IconHistory, IconMonitor, IconPencil, IconSearch, IconTerminal, IconTrash } from "./Icons";
+import { IconAppWindow, IconExtension, IconEye, IconHistory, IconMonitor, IconPencil, IconSearch, IconSettings, IconTerminal, IconTrash } from "./Icons";
+import { SessionOverrideDialog } from "./SessionDefaults";
 
 /** 网页版的列表只在本次访问中有效；不为显示历史额外存储设备数据。 */
 export function DeviceList() {
@@ -130,6 +131,7 @@ function DeviceItem({ device, online, session, disabled, mode, onOpen, onFiles, 
   const t = useT();
   useSession(session);
   const [editing, setEditing] = useState(false);
+  const [overriding, setOverriding] = useState(false);
   const title = deviceTitle(device);
   const action = mode === "application" ? t("apps.choose") : mode === "desktop" ? "" : t(`connect.${mode}`);
   const Icon = mode === "application" ? IconAppWindow : mode === "viewOnly" ? IconEye : mode === "extension" ? IconExtension : IconMonitor;
@@ -197,6 +199,8 @@ function DeviceItem({ device, online, session, disabled, mode, onOpen, onFiles, 
             )}
             {mode !== "viewOnly" && <button className="icon-btn" title={t("devices.terminal")} aria-label={`${t("devices.terminal")} ${title}`}
               disabled={disabled} onClick={() => void openTerminal(device.code)}><IconTerminal size={16} /></button>}
+            {api.kind === "desktop" && <button className="icon-btn" title={t("sessionDefaults.title")} aria-label={`${t("sessionDefaults.title")} ${title}`}
+              onClick={() => setOverriding(true)}><IconSettings size={16} /></button>}
             <button className="icon-btn" title={t("devices.rename")} aria-label={`${t("devices.rename")} ${title}`}
               onClick={() => setEditing(true)}><IconPencil size={15} /></button>
             <button className="icon-btn" title={t("devices.forget")} aria-label={`${t("devices.forget")} ${title}`}
@@ -204,6 +208,7 @@ function DeviceItem({ device, online, session, disabled, mode, onOpen, onFiles, 
           </div>
         </>
       )}
+      {overriding && <SessionOverrideDialog title={title} hostKey={device.hostKey} code={device.code} onClose={() => setOverriding(false)} />}
     </li>
   );
 }

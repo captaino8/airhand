@@ -28,9 +28,23 @@ pub struct SavedVirtualDisplayPref {
     pub follow: bool,
 }
 
+/// 会话默认值，或者一台设备对它们的覆盖（没有写的项跟随全局）。总是整组替换。
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedSessionPref {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clipboard: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_fullscreen: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shortcuts: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SavedDeviceSessionPref {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SavedSessionPref>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quality: Option<SavedQualityPref>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -46,6 +60,8 @@ pub struct SavedDeviceSessionPref {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QualityPrefs {
+    #[serde(default)]
+    pub session_defaults: Option<SavedSessionPref>,
     #[serde(default)]
     pub enhance: Option<String>,
     #[serde(default)]
@@ -67,6 +83,8 @@ pub struct QualityPrefs {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QualityPrefsPatch {
+    #[serde(default)]
+    pub session_defaults: Option<SavedSessionPref>,
     #[serde(default)]
     pub enhance: Option<String>,
     #[serde(default)]
@@ -107,6 +125,9 @@ pub fn load_quality_prefs() -> QualityPrefs {
 }
 
 fn merge_device_pref(dst: &mut SavedDeviceSessionPref, src: SavedDeviceSessionPref) {
+    if src.session.is_some() {
+        dst.session = src.session;
+    }
     if src.quality.is_some() {
         dst.quality = src.quality;
     }
@@ -151,6 +172,9 @@ pub fn save_quality_prefs_patch(patch: QualityPrefsPatch) -> QualityPrefs {
         if matches!(rt.as_str(), "auto" | "preferDirect" | "relayOnly") {
             prefs.route = Some(rt);
         }
+    }
+    if let Some(s) = patch.session_defaults {
+        prefs.session_defaults = Some(s);
     }
     if let Some(ad) = patch.audio_default {
         prefs.audio_default = Some(ad);
@@ -341,5 +365,21 @@ mod tests {
     fn fourcc_matches_x420() {
         assert_eq!(&PIXEL_FORMAT_P010_VIDEO_RANGE.to_be_bytes(), b"x420");
         assert_eq!(&PIXEL_FORMAT_32BGRA.to_be_bytes(), b"BGRA");
+    }
+
+    #[test]
+    fn session_overrides_replace_the_group_and_leave_the_rest() {
+        let parse = |s: &str| serde_json::from_str::<SavedDeviceSessionPref>(s).unwrap();
+        let mut saved = parse(r#"{"audio":false,"session":{"clipboard":false,"autoFullscreen":true}}"#);
+        merge_device_pref(&mut saved, parse(r#"{"privacy":true}"#));
+        assert_eq!(saved.session.as_ref().unwrap().clipboard, Some(false));
+        merge_device_pref(
+            &mut saved,
+            parse(r#"{"session":{"clipboard":null,"shortcuts":"focus"}}"#),
+        );
+        assert_eq!(
+            serde_json::to_string(&saved).unwrap(),
+            r#"{"session":{"shortcuts":"focus"},"audio":false,"privacy":true}"#
+        );
     }
 }

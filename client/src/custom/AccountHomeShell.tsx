@@ -8,6 +8,7 @@ import { requestsPairing } from "../lib/connection-form";
 import { problemText } from "../lib/messages";
 import { presetSettings } from "../lib/presets";
 import { resolveInitialQuality, store, useStore } from "../lib/store";
+import { SessionOverrideFields } from "../components/SessionDefaults";
 import { markFilesOnlyLaunch } from "./phase3-api";
 import {
   isDesktopCustomAvailable,
@@ -1758,6 +1759,7 @@ export function AccountHomeShell({
                 placeholder="默认：我的云设备"
               />
             </label>
+            {!isSelfDevice(editTarget) && <SessionOverrideFields hostKey={editTarget.hostKey} code={editTarget.controlCode} />}
             <div className="custom-form-row" style={{ justifyContent: "space-between", marginTop: 4 }}>
               {!isSelfDevice(editTarget) ? (
                 <button

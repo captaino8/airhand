@@ -5,7 +5,8 @@ import vm from "node:vm";
 import { stripTypeScriptTypes } from "node:module";
 import { ConnectionAttempt } from "../src/lib/connection-attempt.ts";
 import { ApplicationWindow } from "../src/lib/application-window.ts";
-import { bestCodec, codecUsable, decoderSupport } from "../src/lib/codec.ts";
+import { CODEC_CHOICES, bestCodec, codecUsable, decoderSupport } from "../src/lib/codec.ts";
+import { SESSION_DEFAULTS, resolveSession } from "../src/lib/session-defaults.ts";
 import { rivVideoMask } from "../src/lib/riv.ts";
 import { extensionResolution, oriented, validVirtualLayout } from "../src/lib/connection-form.ts";
 import { renderPlan } from "../src/lib/enhance.ts";
@@ -1045,7 +1046,7 @@ function loadStore(prefs: Map<string, string>, extra: object = {}) {
   const source = fs.readFileSync(new URL("../src/lib/store.ts", import.meta.url), "utf8")
     .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, "");
   return vm.runInNewContext(stripTypeScriptTypes(source).replace(/\bexport\s+/g, "") + "\nstore", {
-    decoderSupport,
+    decoderSupport, CODEC_CHOICES, SESSION_DEFAULTS, resolveSession,
     DEFAULT_PRESET: "balanced", TOOLBAR_EDGES, ENHANCE_LEVELS: [], SCROLL_STYLES: [],
     localStorage: { getItem: (k: string) => prefs.get(k), setItem: (k: string, v: string) => prefs.set(k, v) },
     api: {}, OS: "linux", ...extra,
@@ -1514,7 +1515,7 @@ function storeHarness(api: object = {}) {
   const source = fs.readFileSync(new URL("../src/lib/store.ts", import.meta.url), "utf8")
     .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, "");
   return vm.runInNewContext(stripTypeScriptTypes(source).replace(/\bexport\s+/g, "") + "\n({store, observeServer, selectedRelay, visibleRelay})", {
-    api, sameDevice, decoderSupport,
+    api, sameDevice, decoderSupport, CODEC_CHOICES, SESSION_DEFAULTS, resolveSession,
     DEFAULT_PRESET: "balanced", TOOLBAR_EDGES: [], ENHANCE_LEVELS: [], SCROLL_STYLES: [],
   });
 }
@@ -2517,4 +2518,65 @@ test("复制到此会话：只在两边都能操作、开着剪贴板同步、�
   fail = true;
   assert.equal(await to.forwardFilesFrom(from), false);
   assert.equal(from.remoteFiles, null, "失效的清单要撤下");
+});
+
+test("会话默认值：保存后重新读取，设备的覆盖整组替换，桌面版读注入的值", () => {
+  const prefs = new Map<string, string>();
+  const store = loadStore(prefs);
+  assert.deepEqual(plain(store.get().sessionDefaults), SESSION_DEFAULTS);
+  store.setSessionDefaults({ clipboard: false });
+  assert.deepEqual(plain(loadStore(prefs).get().sessionDefaults), { ...SESSION_DEFAULTS, clipboard: false });
+  store.patchDevicePrefLocal(null, "123456", { audio: false, session: { clipboard: true, autoFullscreen: true } });
+  store.patchDevicePrefLocal(null, "123456", { session: { shortcuts: "focus" } });
+  assert.deepEqual(plain(store.get().devicePrefs["code:123456"]), { audio: false, session: { shortcuts: "focus" } });
+  const desktop = loadStore(new Map(), { api: { kind: "desktop" },
+    __AIRHAND_QUALITY_PREFS__: { sessionDefaults: { autoFullscreen: true, shortcuts: "bad" } } });
+  assert.deepEqual(plain(desktop.get().sessionDefaults), { ...SESSION_DEFAULTS, autoFullscreen: true });
+});
+
+test("默认画质记得住真彩和 RIV", () => {
+  const prefs = new Map<string, string>();
+  for (const codec of ["av1High", "riv"]) {
+    loadStore(prefs).setDefaultQuality({ fps: 60, bitrateKbps: 8000, maxShort: 0, adaptive: true, codec });
+    assert.equal(loadStore(prefs).get().defaultQuality.codec, codec);
+  }
+});
+
+test("会话默认值：仅观看不同步剪贴板，取得控制后才按选择同步；重连保留临时改动", async () => {
+  const seen: boolean[] = [];
+  const h = sessionHarness(async (_c, _r, _o, clipboard) => {
+    seen.push(clipboard);
+    return { sid: 7, resume: [], hostName: "host", hostOs: "Windows" };
+  });
+  for (const [mode, clipboard, before, after] of [
+    ["desktop", false, false, false], ["desktop", true, true, true],
+    ["viewOnly", true, false, true], ["viewOnly", false, false, false],
+  ] as const) {
+    const s = h.create(mode);
+    s.applySessionDefaults({ clipboard, autoFullscreen: false, shortcuts: "focus" });
+    assert.equal(s.clipboardSync, before);
+    assert.equal(s.shortcutMode, "focus");
+    if (mode === "viewOnly") s.applyViewOnly(false);
+    assert.equal(s.clipboardSync, after);
+  }
+  const { session: s } = h;
+  s.applySessionDefaults({ clipboard: true, autoFullscreen: false, shortcuts: "fullscreen" });
+  await s.connect();
+  s.setClipboardSync(false);
+  await s.connect();
+  assert.deepEqual(seen, [true, false]);
+});
+
+test("第一帧只通知一次，关掉的会话不通知", () => {
+  const { session: s } = sessionHarness();
+  let n = 0;
+  s.whenPictured(() => n++);
+  s.markPictured();
+  s.markPictured();
+  assert.equal(n, 1);
+  const { session: closed } = sessionHarness();
+  closed.whenPictured(() => n++);
+  closed.disposed = true;
+  closed.markPictured();
+  assert.equal(n, 1);
 });

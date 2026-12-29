@@ -6,8 +6,16 @@
 // * Never syncs host OS unlock passwords (those stay strictly in the local AES-256-GCM vault).
 
 import type { QualitySettings, RoutePolicy, VirtualDisplaySettings } from "../lib/api";
+import { CODEC_CHOICES } from "../lib/codec";
 import { ENHANCE_LEVELS, type EnhanceLevel } from "../lib/enhance";
 import { SCROLL_STYLES, type ScrollStyle } from "../lib/scroll-style";
+import {
+  SESSION_DEFAULTS,
+  overridesForCloud,
+  parseSessionOverrides,
+  resolveSession,
+  type SessionDefaults,
+} from "../lib/session-defaults";
 import { TOOLBAR_EDGES, type ToolbarEdge } from "../lib/toolbar";
 import {
   isDesktopCustomAvailable,
@@ -18,6 +26,7 @@ import {
 } from "./phase2-api";
 
 export interface HydratedAccountPrefs {
+  sessionDefaults?: SessionDefaults;
   enhance?: EnhanceLevel;
   defaultQuality?: QualitySettings;
   localCursor?: boolean;
@@ -74,7 +83,7 @@ function parseQuality(raw: unknown): QualitySettings | undefined {
   const maxShort =
     typeof o.maxShort === "number" && o.maxShort >= 0 && o.maxShort <= 8192 ? o.maxShort : null;
   const adaptive = typeof o.adaptive === "boolean" ? o.adaptive : null;
-  const codec = o.codec === "h264" || o.codec === "h265" || o.codec === "av1" ? o.codec : null;
+  const codec = CODEC_CHOICES.find((c) => c === o.codec) ?? null;
   if (fps === null || bitrateKbps === null || maxShort === null || adaptive === null || codec === null) {
     return undefined;
   }
@@ -105,6 +114,8 @@ function parseDeviceDesktopSlot(config: unknown): SavedDeviceSessionPref | null 
   if (typeof slot.audio === "boolean") pref.audio = slot.audio;
   if (typeof slot.hostMute === "boolean") pref.hostMute = slot.hostMute;
   if (typeof slot.privacy === "boolean") pref.privacy = slot.privacy;
+  const session = parseSessionOverrides(slot.session);
+  if (session) pref.session = session;
   return Object.keys(pref).length > 0 ? pref : null;
 }
 
@@ -193,6 +204,11 @@ export async function pullAccountPreferencesAndHydrate(): Promise<void> {
       hydrated.toolbarEdge = toolbarEdge;
       diskPatch.toolbarEdge = toolbarEdge;
     }
+    if (asObj(desktop?.sessionDefaults)) {
+      const sessionDefaults = resolveSession(SESSION_DEFAULTS, desktop?.sessionDefaults);
+      hydrated.sessionDefaults = sessionDefaults;
+      diskPatch.sessionDefaults = sessionDefaults;
+    }
     const routeRaw = desktop?.route ?? shared?.route;
     if (routeRaw === "auto" || routeRaw === "preferDirect" || routeRaw === "relayOnly") {
       hydrated.route = routeRaw;
@@ -262,6 +278,7 @@ export function persistDeviceSessionPref(
   if (typeof patch.audio === "boolean") clean.audio = patch.audio;
   if (typeof patch.hostMute === "boolean") clean.hostMute = patch.hostMute;
   if (typeof patch.privacy === "boolean") clean.privacy = patch.privacy;
+  if (patch.session) clean.session = overridesForCloud(patch.session);
   if (Object.keys(clean).length === 0) return;
 
   const prev = pendingDevicePatches.get(cloudDev.id) ?? {};

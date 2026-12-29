@@ -3,6 +3,7 @@ import { api, toProblem, type ExtensionResolution, type HostAction, type Quality
 import { extensionResolution, followsScreen, screenResolution, type ExtensionChoice } from "./connection-form";
 import * as devices from "./devices";
 import { pageFullscreen } from "./keyboard-lock";
+import { resolveSession, type SessionDefaults, type SessionOverrides } from "./session-defaults";
 import { OS } from "./platform";
 import { RemoteSession, type DesktopMode } from "./session";
 import { emptyDraft, isDesktop, lookupDevicePref, selectedRelay, store, type Session } from "./store";
@@ -117,12 +118,17 @@ export async function openSession(code: string, settings: QualitySettings, opts:
   const attempt: Pending = {};
   pending = attempt;
   let s: RemoteSession;
+  let sessionDefaults: SessionDefaults | undefined;
   try {
     s = new RemoteSession(target, code, settings, saved, opts.pairing, mode, extension);
     // 恢复按设备记住的桌面会话偏好（分辨率、声音、自动静音、自动防窥）
     const devPref = lookupDevicePref(saved?.hostKey ?? opts.hostKey, code);
     if (devPref && mode === "desktop") {
       s.applyInitialDevicePrefs(devPref);
+    }
+    if (mode === "desktop" || mode === "viewOnly") {
+      sessionDefaults = resolveSession(store.get().sessionDefaults, devPref?.session);
+      s.applySessionDefaults(sessionDefaults);
     }
     attempt.session = s;
     await s.open();
@@ -142,6 +148,16 @@ export async function openSession(code: string, settings: QualitySettings, opts:
     store.patchDevicePrefLocal(sess.hostKey, sess.code, patch);
     persistDeviceSessionPref(sess.hostKey, sess.code, patch);
   };
+  if (api.kind === "desktop" && sessionDefaults?.autoFullscreen) s.whenPictured(() => {
+    // 错过就算了：不在后台抢焦点，也不关掉已经打开的全屏。
+    if (document.hasFocus() && store.get().view === s.id && !store.get().immersive) void toggleFullscreen();
+  });
+}
+
+/** 改一台设备对会话默认值的覆盖，下次打开会话时生效。 */
+export function setSessionOverrides(hostKey: string | null | undefined, code: string, session: SessionOverrides) {
+  store.patchDevicePrefLocal(hostKey, code, { session });
+  persistDeviceSessionPref(hostKey, code, { session });
 }
 
 /**

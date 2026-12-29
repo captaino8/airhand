@@ -67,6 +67,7 @@ import { RemoteInput } from "./input";
 import { t } from "./i18n";
 import type { Cursor, CursorShape } from "./cursor";
 import type { ShortcutMode } from "./keyboard-lock";
+import type { SessionDefaults } from "./session-defaults";
 import { gamepads, MAX_PADS, type GamepadTarget } from "./gamepad";
 import type { AvSyncStats } from "./avsync";
 import { bestCodec, codecUsable } from "./codec";
@@ -327,6 +328,29 @@ export class RemoteSession implements GamepadTarget {
     if (typeof prefs.hostMute === "boolean") this.hostMuteWanted = prefs.hostMute;
     if (typeof prefs.privacy === "boolean") this.privacyWanted = prefs.privacy;
   }
+  /** 打开会话时套用一次。之后在工具栏里的临时改动和重连都不再受它影响。 */
+  applySessionDefaults(d: SessionDefaults) {
+    // 仅观看不读写剪贴板，拿到控制权后才按这个选择同步。
+    if (this.viewOnly) this.resumeClipboard = d.clipboard;
+    else this.clipboardSync = d.clipboard;
+    this.shortcutMode = d.shortcuts;
+  }
+
+  private pictured = false;
+  private pictureWaiter: (() => void) | null = null;
+  /** 第一帧画面到了就调用，只调用一次（已经到了就立即调用）。 */
+  whenPictured(fn: () => void) {
+    if (this.pictured) fn();
+    else this.pictureWaiter = fn;
+  }
+  private markPictured() {
+    if (this.pictured) return;
+    this.pictured = true;
+    const fn = this.pictureWaiter;
+    this.pictureWaiter = null;
+    if (!this.disposed) fn?.();
+  }
+
   /** 系统快捷键只对本次连接生效（包括它的独立窗口），不影响其它电脑。 */
   shortcutMode: ShortcutMode = "fullscreen";
   /** Fork Phase 2: remote host screen lock status and last unlock result. */
@@ -503,6 +527,7 @@ export class RemoteSession implements GamepadTarget {
         if (this.application && (firstSeq === undefined || firstSeq !== this.appFirstSeq)) return;
         this.frames[stream] = { w, h };
         this.layout();
+        this.markPictured();
         if (this.application && !this.appReady) {
           this.appReady = true;
           this.emit();
@@ -1454,6 +1479,7 @@ export class RemoteSession implements GamepadTarget {
     this.canvases[0].classList.add("metal-ready");
     this.videoRecovered();
     this.layout();
+    this.markPictured();
   }
 
   /** 摆好主窗口里的那几路画面。画面不在页面上（例如切到了别的标签）时什么也不做，返回 false */

@@ -1,5 +1,6 @@
 // Phase 2 custom Tauri IPC client wrappers (isolated from upstream api.ts).
 // Gracefully degrades when running outside Tauri desktop (e.g., web build or unit tests).
+import type { SessionOverrides } from "../lib/session-defaults";
 import { invoke } from "@tauri-apps/api/core";
 import { api } from "../lib/api";
 
@@ -122,9 +123,11 @@ export interface SavedDeviceSessionPref {
   audio?: boolean | null;
   hostMute?: boolean | null;
   privacy?: boolean | null;
+  session?: SessionOverrides | null;
 }
 
 export interface QualityPrefs {
+  sessionDefaults?: SessionOverrides | null;
   enhance?: string | null;
   defaultQuality?: {
     fps: number;
@@ -142,6 +145,7 @@ export interface QualityPrefs {
 }
 
 export interface QualityPrefsPatch {
+  sessionDefaults?: SessionOverrides | null;
   enhance?: string | null;
   defaultQuality?: QualityPrefs["defaultQuality"];
   localCursor?: boolean | null;

@@ -241,3 +241,16 @@ test("窗口模式沿用 RemoteInput：组合键按顺序发送，窗口失焦�
   assert.equal(page.windowedLocked, true);
   input.dispose();
 });
+
+test("自动全屏没有用户激活时网页全屏被拒，点画面后补上并锁定键盘", async () => {
+  const { doc, bind, click, page } = fixture();
+  const request = doc.documentElement.requestFullscreen;
+  doc.documentElement.requestFullscreen = () => Promise.reject(new Error("no activation"));
+  await page.setImmersive(true);
+  bind("fullscreen");
+  assert.equal(doc.fullscreenElement ?? null, null);
+  doc.documentElement.requestFullscreen = request;
+  click();
+  await settle();
+  assert.ok(doc.fullscreenElement);
+});

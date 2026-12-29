@@ -5,7 +5,7 @@ import { useCallback, useSyncExternalStore } from "react";
 import { api } from "./api";
 import { decoderSupport } from "./codec";
 import type { AppInfo, Codec, HostState, Problem, QualitySettings, Relay, RoutePolicy, SavedDevice, ServerConfig, ServerState, SessionLink, UpdateStatus } from "./api";
-import { bestCodec } from "./codec";
+import { CODEC_CHOICES, bestCodec } from "./codec";
 import type { ExtensionChoice, ResolutionDraft } from "./connection-form";
 import { fmtCode, sameDevice } from "./devices";
 import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
@@ -13,6 +13,7 @@ import { OS } from "./platform";
 import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
 import { DEFAULT_PRESET, presetSettings, type PresetId } from "./presets";
 import type { DesktopMode, RemoteSession } from "./session";
+import { SESSION_DEFAULTS, resolveSession, type SessionDefaults, type SessionOverrides } from "./session-defaults";
 import type { TerminalSession } from "./terminal";
 import { TOOLBAR_EDGES, type ToolbarEdge, type ToolbarPreferences } from "./toolbar";
 
@@ -35,9 +36,12 @@ export interface SavedDeviceSessionPref {
   audio?: boolean | null;
   hostMute?: boolean | null;
   privacy?: boolean | null;
+  /** 对会话默认值的覆盖，整组替换 */
+  session?: SessionOverrides | null;
 }
 
 export interface HydratedAccountPrefs {
+  sessionDefaults?: SessionDefaults;
   enhance?: EnhanceLevel;
   defaultQuality?: QualitySettings;
   localCursor?: boolean;
@@ -183,6 +187,8 @@ interface State {
   scrollStyle: ScrollStyle;
   /** 按设备记住的会话偏好（画质、被控端分辨率、声音、静音、防窥），来自本地磁盘与云账号同步 */
   devicePrefs: Record<string, SavedDeviceSessionPref>;
+  /** 新会话的默认值，设备可以逐项覆盖 */
+  sessionDefaults: SessionDefaults;
   /** 当前是否已登录云账号（用于在面板上展示“已同步至账号”标识） */
   accountSignedIn: boolean;
 }
@@ -196,6 +202,7 @@ const SCROLL_STYLE_KEY = "airhand.scrollStyle";
 const TOOLBAR_EDGE_KEY = "airhand.toolbarEdge";
 const TOOLBAR_PINNED_KEY = "airhand.toolbarPinned";
 const ROUTE_KEY = "airhand.route";
+const SESSION_DEFAULTS_KEY = "airhand.sessionDefaults";
 
 type InjectedQualityPrefs = {
   enhance?: string | null;
@@ -204,6 +211,7 @@ type InjectedQualityPrefs = {
   scrollStyle?: string | null;
   toolbarEdge?: string | null;
   route?: string | null;
+  sessionDefaults?: unknown;
   devicePrefs?: Record<string, SavedDeviceSessionPref> | null;
 };
 
@@ -219,6 +227,16 @@ function loadRoute(): RoutePolicy {
     return v === "preferDirect" || v === "relayOnly" ? v : "auto";
   } catch {
     return "auto";
+  }
+}
+
+function loadSessionDefaults(): SessionDefaults {
+  const injected = injectedQualityPrefs()?.sessionDefaults;
+  if (injected) return resolveSession(SESSION_DEFAULTS, injected);
+  try {
+    return resolveSession(SESSION_DEFAULTS, JSON.parse(globalThis.localStorage?.getItem(SESSION_DEFAULTS_KEY) ?? "null"));
+  } catch {
+    return SESSION_DEFAULTS;
   }
 }
 
@@ -242,7 +260,7 @@ function sanitizeQuality(
   const maxShort =
     typeof raw.maxShort === "number" && raw.maxShort >= 0 && raw.maxShort <= 8192 ? raw.maxShort : null;
   const adaptive = typeof raw.adaptive === "boolean" ? raw.adaptive : null;
-  const codec = raw.codec === "h264" || raw.codec === "h265" || raw.codec === "av1" ? raw.codec : null;
+  const codec = CODEC_CHOICES.find((c) => c === raw.codec) ?? null;
   if (fps === null || bitrateKbps === null || maxShort === null || adaptive === null || codec === null) {
     return null;
   }
@@ -421,6 +439,7 @@ let state: State = {
     : loadToggle(SOFTWARE_CURSOR_KEY, undefined, false),
   scrollStyle: loadScrollStyle(),
   devicePrefs: loadDevicePrefs(),
+  sessionDefaults: loadSessionDefaults(),
   accountSignedIn: false,
 };
 
@@ -620,6 +639,12 @@ export const store = {
     set({ scrollStyle });
     prefPersistHook?.({ scrollStyle }, { scrollStyle });
   },
+  setSessionDefaults: (patch: Partial<SessionDefaults>) => {
+    const sessionDefaults = { ...state.sessionDefaults, ...patch };
+    saveLocal(SESSION_DEFAULTS_KEY, JSON.stringify(sessionDefaults));
+    set({ sessionDefaults });
+    prefPersistHook?.({ sessionDefaults }, { sessionDefaults });
+  },
   patchDevicePrefLocal: (hostKey: string | null | undefined, code: string | null | undefined, patch: SavedDeviceSessionPref) => {
     const next = { ...state.devicePrefs };
     const k = normalizeDevicePrefKey(hostKey, code);
@@ -654,6 +679,10 @@ export const store = {
     if (data.toolbarEdge && data.toolbarEdge !== state.toolbar.edge) {
       saveLocal(TOOLBAR_EDGE_KEY, data.toolbarEdge);
       patch.toolbar = { ...state.toolbar, edge: data.toolbarEdge };
+    }
+    if (data.sessionDefaults) {
+      saveLocal(SESSION_DEFAULTS_KEY, JSON.stringify(data.sessionDefaults));
+      patch.sessionDefaults = data.sessionDefaults;
     }
     if (data.route && data.route !== state.route) {
       saveLocal(ROUTE_KEY, data.route);

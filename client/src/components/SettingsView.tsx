@@ -34,6 +34,7 @@ import {
 } from "./Icons";
 import { Logo } from "./Logo";
 import { PairingCode } from "./PairingCode";
+import { SessionDefaultRows } from "./SessionDefaults";
 import { ToolbarPositionPicker } from "./SessionToolbar";
 import { RoutePreference } from "./Route";
 import { HostReadinessCard } from "../custom/HostReadinessCard";
@@ -231,6 +232,9 @@ function GeneralPage() {
         <Row title={t("toolbar.position")} desc={toolbarSaveFailed ? <span role="alert">{t("toolbar.saveFailed")}</span> : t("toolbar.hint")}>
           <ToolbarPositionPicker />
         </Row>
+      </Group>
+      <Group title={t("sessionDefaults.title")} foot={t(web ? "sessionDefaults.footWeb" : "sessionDefaults.foot")}>
+        <SessionDefaultRows />
       </Group>
       <Group title={t("settings.language")}>
         <Row title="Language / 语言">
