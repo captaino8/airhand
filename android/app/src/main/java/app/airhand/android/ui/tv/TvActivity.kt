@@ -127,8 +127,10 @@ class TvActivity : AirhandActivity() {
 private fun TvHome(onSettings: () -> Unit) {
     val app = AirhandApp.instance
     val ctx = LocalContext.current
-    val server by app.controller.server.collectAsState()
-    val devices = app.devices.flow.collectAsState().value.filter { it.server.equals(app.controller.address, true) }
+    val client = app.controller
+    val server by androidx.compose.runtime.key(client) { client.server.collectAsState() }
+    val presence by androidx.compose.runtime.key(client) { client.devicePresence.collectAsState() }
+    val devices = app.devices.flow.collectAsState().value.filter { it.server.equals(client.address, true) }
     val session by app.session.collectAsState()
     val phase = session?.phase?.collectAsState()?.value
     var code by remember { mutableStateOf("") }
@@ -329,6 +331,7 @@ private fun TvHome(onSettings: () -> Unit) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         TvDeviceCard(
                             d,
+                            online = presence[d.code],
                             waiting = waitingCode == d.code,
                             connecting = busy && session?.code == d.code,
                             modifier = Modifier.weight(1f).focusRequester(focus),
@@ -379,6 +382,7 @@ private fun TvHome(onSettings: () -> Unit) {
 @Composable
 private fun TvDeviceCard(
     d: SavedDevice,
+    online: Boolean?,
     waiting: Boolean,
     connecting: Boolean,
     modifier: Modifier = Modifier,
@@ -421,7 +425,7 @@ private fun TvDeviceCard(
             .padding(16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        OsAvatar(d.hostOs, 52.dp)
+        OsAvatar(d.hostOs, 52.dp, online = if (waiting || connecting) null else online)
         Spacer(Modifier.width(16.dp))
         Column(Modifier.weight(1f)) {
             Text(d.title().ifBlank { Code.format(d.code) }, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)

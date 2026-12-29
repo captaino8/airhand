@@ -159,6 +159,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
     val address = client.address
     val server by key(client) { client.server.collectAsState() }
     val pendingActions by key(client) { client.pendingActions.collectAsState() }
+    val presence by key(client) { client.devicePresence.collectAsState() }
     val devices = app.devices.flow.collectAsState().value.filter { it.server.equals(address, true) }
     val session by app.session.collectAsState()
     val phase = key(session) { session?.phase?.collectAsState()?.value }
@@ -540,6 +541,7 @@ fun ConnectTab(modifier: Modifier, snackbar: SnackbarHostState, onOpenSettings: 
                 d,
                 os = os,
                 primary = selected,
+                online = presence[d.code],
                 connecting = busyCode == d.code || termBusyCode == d.code || d.code in pendingActions,
                 waiting = waitingCode == d.code || d.code in waitingTerminals,
                 error = if (errorCode == d.code && code != d.code) error else null,
@@ -870,6 +872,7 @@ private fun DeviceRow(
     d: SavedDevice,
     os: OsKind,
     primary: Mode?,
+    online: Boolean?,
     connecting: Boolean,
     waiting: Boolean,
     error: String?,
@@ -894,7 +897,7 @@ private fun DeviceRow(
             .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        OsAvatar(d.hostOs)
+        OsAvatar(d.hostOs, online = if (waiting || connecting) null else online)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Text(
