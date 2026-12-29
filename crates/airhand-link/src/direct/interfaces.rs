@@ -1,7 +1,7 @@
 //! 用活动网卡补全直连候选。系统访问中转或公网时选择的出口可能全在 VPN 上。
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 
 use airhand_proto::session::MAX_DIRECT_ADDRS;
 use if_addrs::Interface;
@@ -47,7 +47,28 @@ pub(super) fn is_low_priority_ipv4(ip: std::net::IpAddr) -> bool {
     (o[0] == 169 && o[1] == 254) || (o[0] == 198 && (o[1] == 18 || o[1] == 19))
 }
 
+fn container_bridge(iface: &Interface) -> bool {
+    let name = iface.name.as_str();
+    // OrbStack 的 IPv4 地址本身无法识别；由同名网桥的 IPv6 前缀识别两者。
+    if name.starts_with("bridge") {
+        return matches!(iface.ip(), IpAddr::V6(ip) if ip.segments()[..3] == [0xfd07, 0xb51a, 0xcc66]);
+    }
+    let hex = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_hexdigit());
+    matches!(
+        name,
+        "docker0" | "docker_gwbridge" | "vEthernet (DockerNAT)"
+    ) || name
+        .strip_prefix("br-")
+        .is_some_and(|id| id.len() == 12 && hex(id))
+        || name.strip_prefix("veth").is_some_and(hex)
+}
+
 fn append(out: &mut Vec<SocketAddr>, local: SocketAddr, round: u32, interfaces: &[Interface]) {
+    let containers: BTreeSet<_> = interfaces
+        .iter()
+        .filter(|iface| iface.is_oper_up() && container_bridge(iface))
+        .map(|iface| &iface.name)
+        .collect();
     let mut seen: BTreeSet<_> = out.iter().copied().collect();
     let mut by_interface: BTreeMap<_, BTreeSet<SocketAddr>> = BTreeMap::new();
     for iface in interfaces.iter().filter(|i| i.is_oper_up()) {
@@ -71,26 +92,32 @@ fn append(out: &mut Vec<SocketAddr>, local: SocketAddr, round: u32, interfaces: 
             2
         };
         by_interface
-            .entry((tier, iface.is_p2p(), &iface.name))
+            .entry((
+                containers.contains(&iface.name),
+                tier,
+                iface.is_p2p(),
+                &iface.name,
+            ))
             .or_default()
             .insert(addr);
     }
 
     let mut pinned_v6 = Vec::new();
     let mut extra = Vec::new();
-    for ((tier, point_to_point, _), addrs) in by_interface {
+    // Docker、OrbStack 的网桥排在其它候选之后，也不置顶
+    for ((container, tier, point_to_point, _), addrs) in by_interface {
         for (ordinal, addr) in addrs.into_iter().enumerate() {
-            if tier == 0 {
+            if tier == 0 && !container {
                 pinned_v6.push((ordinal, point_to_point, addr));
             } else {
-                extra.push((ordinal, tier, point_to_point, addr));
+                extra.push((container, ordinal, tier, point_to_point, addr));
             }
         }
     }
     pinned_v6.sort_unstable();
     pinned_v6.retain(|(_, _, addr)| seen.insert(*addr));
     extra.sort_unstable();
-    extra.retain(|(_, _, _, addr)| seen.insert(*addr));
+    extra.retain(|&(.., addr)| seen.insert(addr));
 
     let room = MAX_DIRECT_ADDRS.saturating_sub(out.len());
     // 公网单播 IPv6 在所有重连轮次都置顶保留，仅对其余候选做轮转，避免第 2 轮把公网 IPv6 顶出 8 槽上限。
@@ -102,8 +129,11 @@ fn append(out: &mut Vec<SocketAddr>, local: SocketAddr, round: u32, interfaces: 
         if extra.len() > rem {
             let skip = u64::from(round.saturating_sub(1)) * rem as u64 % extra.len() as u64;
             extra.rotate_left(skip as usize);
+            extra.truncate(rem);
         }
-        out.extend(extra.into_iter().take(rem).map(|(_, _, _, addr)| addr));
+        // 轮转跨过末尾时，本轮的容器地址仍排最后（稳定排序，其余顺序不变）
+        extra.sort_by_key(|&(container, ..)| container);
+        out.extend(extra.into_iter().map(|(.., addr)| addr));
     }
 }
 
@@ -159,6 +189,70 @@ mod tests {
         for a in ["192.168.50.4:5000", "[fd00::4]:5000", "203.0.113.10:5000"] {
             assert!(out.contains(&a.parse().unwrap()));
         }
+    }
+
+    #[test]
+    fn container_bridges_come_after_lan_and_tunnels_but_still_rotate_in() {
+        let mut vpn = iface("utun4", "fd00::2");
+        vpn.is_p2p = true;
+        let mut interfaces = [
+            iface("bridge100", "fd07:b51a:cc66::1"),
+            iface("bridge100", "192.168.1.1"),
+            iface("docker0", "172.17.0.1"),
+            iface("br-012345abcdef", "172.18.0.1"),
+            iface("vethabc1234", "10.0.0.1"),
+            iface("vEthernet (DockerNAT)", "10.0.0.2"),
+            iface("br-lan", "192.168.50.4"),
+            iface("bridge0", "192.168.50.5"),
+            vpn,
+        ];
+        let observed = "203.0.113.7:45000".parse().unwrap();
+        let local = "[::]:5000".parse().unwrap();
+        let mut first = vec![observed];
+        append(&mut first, local, 1, &interfaces);
+        assert_eq!(first.len(), MAX_DIRECT_ADDRS);
+        assert_eq!(first[0], observed);
+        assert_eq!(first[1].ip(), interfaces[6].ip());
+        assert_eq!(first[2].ip(), interfaces[7].ip());
+        assert_eq!(first[3].ip(), interfaces[8].ip());
+        interfaces.reverse();
+        let mut next = vec![observed];
+        append(&mut next, local, 2, &interfaces);
+        assert_eq!(next[..4], first[..4]);
+        let offered: BTreeSet<_> = first.iter().chain(&next).map(SocketAddr::ip).collect();
+        assert!(interfaces.iter().all(|i| offered.contains(&i.ip())));
+    }
+
+    #[test]
+    fn ordinary_aliases_cannot_crowd_out_the_first_tunnel_address() {
+        let mut vpn = iface("utun4", "fd00::2");
+        vpn.is_p2p = true;
+        let mut interfaces: Vec<_> = (1..=10)
+            .map(|i| iface("eth0", &format!("192.168.50.{i}")))
+            .collect();
+        interfaces.push(vpn);
+        interfaces.push(iface("docker0", "172.17.0.1"));
+        let mut out = Vec::new();
+        append(&mut out, "[::]:5000".parse().unwrap(), 1, &interfaces);
+        assert!(out.contains(&"[fd00::2]:5000".parse().unwrap()));
+        assert!(!out.contains(&"172.17.0.1:5000".parse().unwrap()));
+    }
+
+    #[test]
+    fn a_container_alias_does_not_demote_a_real_interface() {
+        let interfaces = [
+            iface("docker0", "192.168.5.1"),
+            iface("wan", "192.168.5.1"),
+            iface("docker_gwbridge", "172.18.0.1"),
+            iface("veth-office", "192.168.5.2"),
+        ];
+        let mut out = Vec::new();
+        append(&mut out, "0.0.0.0:5000".parse().unwrap(), 1, &interfaces);
+        let ips: Vec<_> = out.iter().map(SocketAddr::ip).collect();
+        assert_eq!(
+            ips,
+            [interfaces[1].ip(), interfaces[3].ip(), interfaces[2].ip()]
+        );
     }
 
     #[test]
