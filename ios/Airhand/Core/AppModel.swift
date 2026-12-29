@@ -9,29 +9,40 @@ final class AppModel {
 
     var settings: AppSettings {
         didSet {
-            if settings != oldValue {
-                settings.save()
-                // 同步检查 suppressPrefPush，防止前台下拉云端偏好时触发多余回声 PUT，同时始终携带 shortcuts 避免丢失。
-                guard !account.suppressPrefPush else { return }
-                let snap = settings
-                let shortcuts = ShortcutStore.shared.profiles
-                Task { @MainActor [weak self] in
-                    self?.account.schedulePushMobilePreferences(settings: snap, shortcuts: shortcuts)
-                }
+            guard settings != oldValue else { return }
+            if oldValue.server != settings.server { SavedHostCode.clear() }
+            if oldValue.primaryRelay.needsRestart(settings.primaryRelay) { SharedStore.remove(SharedStore.hostTrustFile) }
+            settings.save()
+            if oldValue.deviceName != settings.deviceName || oldValue.primaryRelay != settings.primaryRelay ||
+                oldValue.relays != settings.relays || oldValue.selectedServer != settings.selectedServer {
+                updateControllers(from: oldValue)
+            }
+            // 同步检查 suppressPrefPush，防止前台下拉云端偏好时触发多余回声 PUT，同时始终携带 shortcuts 避免丢失。
+            guard !account.suppressPrefPush else { return }
+            let snap = settings
+            let shortcuts = ShortcutStore.shared.profiles
+            Task { @MainActor [weak self] in
+                self?.account.schedulePushMobilePreferences(settings: snap, shortcuts: shortcuts)
             }
         }
     }
 
-    let devices = DeviceStore()
-    let games = GameStore()
+    let devices: DeviceStore
+    let games: GameStore
     let account = AccountStore()
     /// 检查更新（见 Updater.swift）
     let updater = Updater()
-    @ObservationIgnored private(set) var controller: ControllerClient!
+    @ObservationIgnored private var controllers: [String: ControllerClient] = [:]
+    @ObservationIgnored private var foreground = false
+    /// 远程页选中的连接。已打开的会话各自持有原来的 ControllerClient。
+    private(set) var controller: ControllerClient
+    /// 同账号免协助码的自动重试：次数按“服务器/控制码”记；等着重试的控制码总是属于选中的服务器，切换服务器就取消。
     @ObservationIgnored private var sameAccountRetries: [String: Int] = [:]
     @ObservationIgnored private var sameAccountRetryWork: DispatchWorkItem?
     @ObservationIgnored private var sameAccountTerminalRetries: [String: Int] = [:]
     @ObservationIgnored private var sameAccountTerminalRetryWork: DispatchWorkItem?
+    private var retryingCode: String?
+    private var retryingTerminalCode: String?
 
     /// 当前的远程会话（同一时间一个，和 Android 一样）
     var session: RemoteSession?
@@ -52,10 +63,17 @@ final class AppModel {
     var showingTerminal = false {
         didSet { DispatchQueue.main.async { [self] in TerminalPresenter.sync(self) } }
     }
-    /// 首页正在开终端的控制码（按钮上转圈）
-    var connectingTerminalCode: String?
-    /// 首页正在连接的控制码（按钮上转圈），以及连接失败的原因
-    var connectingCode: String?
+    /// 只有当前服务器的连接进度才显示在输入框和设备行里。
+    var connectingCode: String? {
+        guard let session, session.server == controller.address, session.phase == .connecting else { return retryingCode }
+        return session.code
+    }
+    func connectingTerminal(_ code: String) -> Bool {
+        retryingTerminalCode == code || terminal(onSelectedServer: code)?.phase == .connecting
+    }
+    func terminal(onSelectedServer code: String) -> TerminalSession? {
+        terminals.first { $0.server == controller.address && $0.code == code }
+    }
     var connectError: String?
     /// 对方要求配对码：弹出对话框
     var pairingFor: PairingRequest?
@@ -67,6 +85,7 @@ final class AppModel {
     enum Tab: Hashable { case connect, share, settings }
 
     struct PairingRequest: Identifiable {
+        var server: String
         var code: String
         var problem: Problem
         /// 是在开终端（输入协助码之后接着开终端）
@@ -74,7 +93,7 @@ final class AppModel {
         var viewOnly = false
         var extensionSize: ExtensionResolution? = nil
         var hostKey: String? = nil
-        var id: String { code + problem.kind + (terminal ? "/terminal" : viewOnly ? "/viewOnly" : extensionSize != nil ? "/extension" : "") }
+        var id: String { deviceKey(server, code) + problem.kind + (terminal ? "/terminal" : viewOnly ? "/viewOnly" : extensionSize != nil ? "/extension" : "") }
     }
 
     struct Toast: Equatable, Identifiable {
@@ -88,19 +107,74 @@ final class AppModel {
     @ObservationIgnored private var phaseWatch: Timer?
 
     private init() {
-        settings = AppSettings.load()
-        controller = ControllerClient(settings: { AppModel.shared.settings }, learnTrust: { server, fp in
-            AppModel.shared.settings.trustServer = server
-            AppModel.shared.settings.trustFp = fp
-        })
+        let initial = AppSettings.load()
+        settings = initial
+        devices = DeviceStore(primary: initial.server)
+        games = GameStore(primary: initial.server)
+        controller = Self.makeController(initial.selectedRelay.server)
+        controllers[controller.address] = controller
         hostLive = HostLive.load()
-        IPC.observe(IPC.hostLive) { [weak self] in self?.hostLive = HostLive.load() }
+        IPC.observe(IPC.hostLive) { [weak self] in
+            self?.hostLive = HostLive.load()
+            self?.settings.readHostTrust()
+        }
         // 扩展被系统停掉时来不及说：隔一会儿看一下状态是不是太旧了
         Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             guard let self else { return }
             let live = HostLive.load()
             if live != self.hostLive { self.hostLive = live }
         }
+    }
+
+    private static func makeController(_ address: String) -> ControllerClient {
+        ControllerClient(address: address, settings: { AppModel.shared.settings }, learnTrust: { server, fp in
+            AppModel.shared.settings.learnTrust(server, fp: fp)
+        })
+    }
+
+    func setForeground(_ active: Bool) {
+        foreground = active
+        if active { settings.readHostTrust() }
+        controller.setForeground(active)
+    }
+
+    func serverInUse(_ address: String) -> Bool {
+        (address == settings.server && sharing) || session?.server == address || terminals.contains { $0.server == address }
+    }
+
+    /// 云端设备都登记在主服务器上：别的服务器上相同的控制码不是同一台，只能按对方公钥认。
+    func cloudDevice(on server: String, hostKey: String? = nil, code: String) -> CloudAccountDevice? {
+        guard account.isSignedIn else { return nil }
+        if server == settings.server { return account.matchesCloudDevice(hostKey: hostKey, code: code) }
+        guard let hk = hostKey?.lowercased(), !hk.isEmpty else { return nil }
+        return account.devices.first { $0.hostKey.lowercased() == hk }
+    }
+
+    /// 切到这台服务器（连接云端设备、从会话里重新连接之前）
+    func selectServer(_ address: String) {
+        let next = address == settings.server ? "" : address
+        if settings.selectedServer != next { settings.selectedServer = next }
+    }
+
+    private func updateControllers(from old: AppSettings) {
+        for (address, client) in controllers {
+            if old.deviceName == settings.deviceName, old.relay(address)?.needsRestart(settings.relay(address)) == false { continue }
+            if session?.server == address { closeSession() }
+            for t in terminals where t.server == address { closeTerminal(t) }
+            controllers[address] = nil
+            client.dispose()
+        }
+        let address = settings.selectedRelay.server
+        let next = controllers[address] ?? Self.makeController(address)
+        guard controller !== next else { return }
+        controllers[address] = next
+        cancelRetry()
+        cancelTerminalRetry()
+        controller.setForeground(false)
+        controller = next
+        connectError = nil
+        pairingFor = nil
+        if foreground { controller.setForeground(true) }
     }
 
     static func deviceName(_ s: AppSettings) -> String {
@@ -133,27 +207,27 @@ final class AppModel {
     /// 连接一台设备（首页输入的控制码、我的设备、协助码对话框）。连接过程留在首页，连上了才进入远程画面
     func connect(code: String, pairing: String? = nil, forgetKey: Bool = false, viewOnly: Bool? = nil,
                  extensionSize: ExtensionResolution? = nil, hostKey: String? = nil, sameAccount: Bool = false) {
-        sameAccountRetryWork?.cancel()
-        sameAccountRetryWork = nil
+        cancelRetry()
         let only = extensionSize == nil && (viewOnly ?? settings.preferViewOnly)
         if let s = session {
-            if s.code == code, s.requestedViewOnly == only, s.extensionSize == extensionSize, pairing == nil, s.phase.isActive {
+            if s.server == controller.address, s.code == code, s.requestedViewOnly == only, s.extensionSize == extensionSize,
+               pairing == nil, s.phase.isActive {
                 if s.phase == .live { showingSession = true }
                 return
             }
             s.close()
             session = nil
         }
-        let cloudMatch = account.matchesCloudDevice(code: code)
+        let id = deviceKey(controller.address, code)
+        let cloudMatch = cloudDevice(on: controller.address, code: code)
         let isSameAccount = sameAccount || cloudMatch != nil
-        if pairing != nil { sameAccountRetries[code] = 0 }
-        let saved = devices.get(code)
+        if pairing != nil { sameAccountRetries[id] = 0 }
+        let saved = devices.get(id)
         let resolvedHostKey = forgetKey ? nil : (hostKey ?? cloudMatch?.hostKey ?? saved?.hostKey)
         let s = RemoteSession(app: self, code: code, resume: saved?.resume.isEmpty == false ? saved?.resume : nil,
                               hostKey: resolvedHostKey, pairing: pairing, viewOnly: only, extensionSize: extensionSize,
                               sameAccount: isSameAccount)
         session = s
-        connectingCode = code
         connectError = nil
         s.onPhase = { [weak self, weak s] phase in
             guard let self, let s, self.session === s else { return }
@@ -166,41 +240,47 @@ final class AppModel {
         let cleanServer = server.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanFp = fingerprint.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanServer.isEmpty else { return }
-        if settings.server != cleanServer || (!cleanFp.isEmpty && settings.fingerprint != cleanFp) {
-            settings.server = cleanServer
-            if !cleanFp.isEmpty { settings.fingerprint = cleanFp }
-            controller.restart()
+        guard settings.server != cleanServer || (!cleanFp.isEmpty && settings.fingerprint != cleanFp) else { return }
+        // 一次改完：didSet 会断开受影响的会话并换上新的连接
+        var s = settings
+        // 云端的主服务器可能已经手动加成了额外服务器：并过来，不留两份
+        if let i = s.relays.firstIndex(where: { $0.server.lowercased() == cleanServer.lowercased() }) {
+            let extra = s.relays[i]
+            s.removeRelay(extra.server)
+            s.fingerprint = extra.fingerprint
+            s.trustServer = extra.remembered == nil ? nil : cleanServer
+            s.trustFp = extra.remembered
         }
+        s.server = cleanServer
+        if !cleanFp.isEmpty { s.fingerprint = cleanFp }
+        settings = s
     }
 
     private func onPhase(_ s: RemoteSession, _ phase: RemoteSession.Phase) {
         switch phase {
         case .live:
-            sameAccountRetries[s.code] = 0
-            connectingCode = nil
-            showingSession = true
-        case .waitingHost:
-            // 我的设备里的设备不在线：等它上线（卡片上显示“对方不在线 · 上线后自动连接”）
-            connectingCode = nil
+            sameAccountRetries[s.deviceId] = 0
+            if s.server == controller.address { showingSession = true }
         case .failed(let p):
             session = nil
             showingSession = false
+            guard s.server == controller.address else { return }
             // 同账号免协助码：若对方主机尚在 15s 心跳间隔内未刷新信任表，自动补上报本机公钥并静默重试最多 2 次
             if p.kind == "pairingRequired", s.sameAccount, account.isSignedIn {
-                let tried = sameAccountRetries[s.code] ?? 0
+                let tried = sameAccountRetries[s.deviceId] ?? 0
                 if tried < 2 {
-                    sameAccountRetries[s.code] = tried + 1
-                    connectingCode = s.code
+                    sameAccountRetries[s.deviceId] = tried + 1
                     show("正在同步同账号设备信任，自动重连中…")
                     let code = s.code
                     let viewOnly = s.requestedViewOnly
                     let extSize = s.extensionSize
                     let hk = s.activeHostKey
+                    retryingCode = code
                     Task { @MainActor in
                         await self.account.ensureControllerKeyRegistered()
                     }
                     let work = DispatchWorkItem { [weak self] in
-                        guard let self, self.connectingCode == code else { return }
+                        guard let self, self.retryingCode == code else { return }
                         self.connect(code: code, viewOnly: viewOnly, extensionSize: extSize, hostKey: hk, sameAccount: true)
                     }
                     sameAccountRetryWork = work
@@ -208,10 +288,9 @@ final class AppModel {
                     return
                 }
             }
-            sameAccountRetries[s.code] = 0
-            connectingCode = nil
+            sameAccountRetries[s.deviceId] = 0
             if p.needsPairing {
-                pairingFor = PairingRequest(code: s.code, problem: p, viewOnly: s.requestedViewOnly,
+                pairingFor = PairingRequest(server: s.server, code: s.code, problem: p, viewOnly: s.requestedViewOnly,
                                             extensionSize: s.extensionSize, hostKey: s.activeHostKey)
             } else {
                 connectError = Messages.problem(p)
@@ -219,23 +298,32 @@ final class AppModel {
         case .ended(let p):
             if !showingSession {
                 session = nil
-                connectError = Messages.problem(p)
+                if s.server == controller.address { connectError = Messages.problem(p) }
             }
         case .closed:
             if session === s { session = nil }
-            connectingCode = nil
         default: break
         }
     }
 
-    /// 关掉当前会话（断开、取消等待）
-    func closeSession() {
+    private func cancelRetry() {
         sameAccountRetryWork?.cancel()
         sameAccountRetryWork = nil
+        retryingCode = nil
+    }
+
+    func cancelTerminalRetry() {
+        sameAccountTerminalRetryWork?.cancel()
+        sameAccountTerminalRetryWork = nil
+        retryingTerminalCode = nil
+    }
+
+    /// 关掉当前会话（断开、取消等待）
+    func closeSession() {
+        cancelRetry()
         session?.close()
         session = nil
         showingSession = false
-        connectingCode = nil
     }
 
     // ───────────────────────────── 远程终端 ─────────────────────────────
@@ -248,18 +336,18 @@ final class AppModel {
     }
 
     func openTerminal(code: String, pairing: String? = nil, hostKey: String? = nil) {
-        if let t = terminals.first(where: { $0.code == code }) {
+        cancelTerminalRetry()
+        if let t = terminal(onSelectedServer: code) {
             if pairing == nil, t.phase.isActive {
                 if t.phase == .live || t.presented { showTerminal(t) }
                 return
             }
             closeTerminal(t)
         }
-        let resolvedHostKey = hostKey ?? account.matchesCloudDevice(code: code)?.hostKey
+        let resolvedHostKey = hostKey ?? cloudDevice(on: controller.address, code: code)?.hostKey
         let s = TerminalSession(app: self, code: code, pairing: pairing, hostKey: resolvedHostKey)
         terminals.append(s)
         terminal = s
-        connectingTerminalCode = code
         connectError = nil
         s.onPhase = { [weak self, weak s] phase in
             guard let self, let s, self.terminals.contains(where: { $0 === s }) else { return }
@@ -271,27 +359,25 @@ final class AppModel {
     private func onTerminalPhase(_ s: TerminalSession, _ phase: RemoteSession.Phase) {
         switch phase {
         case .live:
-            sameAccountTerminalRetries[s.code] = 0
-            if connectingTerminalCode == s.code { connectingTerminalCode = nil }
-            if terminal === s, !s.presented { showTerminal(s) }
-        case .waitingHost:
-            if connectingTerminalCode == s.code { connectingTerminalCode = nil }
+            sameAccountTerminalRetries[s.deviceId] = 0
+            if terminal === s, !s.presented, s.server == controller.address { showTerminal(s) }
         case .failed(let p):
             let code = s.code
             let hk = s.activeHostKey
-            let isCloud = account.isSignedIn && account.matchesCloudDevice(hostKey: hk, code: code) != nil
+            let isCloud = cloudDevice(on: s.server, hostKey: hk, code: code) != nil
             closeTerminal(s)
+            guard s.server == controller.address else { return }
             if p.kind == "pairingRequired", isCloud {
-                let tried = sameAccountTerminalRetries[code] ?? 0
+                let tried = sameAccountTerminalRetries[s.deviceId] ?? 0
                 if tried < 2 {
-                    sameAccountTerminalRetries[code] = tried + 1
-                    connectingTerminalCode = code
+                    sameAccountTerminalRetries[s.deviceId] = tried + 1
+                    retryingTerminalCode = code
                     show("正在同步同账号设备信任，自动重连终端…")
                     Task { @MainActor in
                         await self.account.ensureControllerKeyRegistered()
                     }
                     let work = DispatchWorkItem { [weak self] in
-                        guard let self, self.connectingTerminalCode == code else { return }
+                        guard let self, self.retryingTerminalCode == code else { return }
                         self.openTerminal(code: code, hostKey: hk)
                     }
                     sameAccountTerminalRetryWork = work
@@ -299,16 +385,16 @@ final class AppModel {
                     return
                 }
             }
-            sameAccountTerminalRetries[code] = 0
+            sameAccountTerminalRetries[s.deviceId] = 0
             if p.needsPairing {
-                pairingFor = PairingRequest(code: code, problem: p, terminal: true)
+                pairingFor = PairingRequest(server: s.server, code: code, problem: p, terminal: true)
             } else {
                 connectError = Messages.problem(p)
             }
         case .ended(let p):
             if !showingTerminal || terminal !== s {
                 closeTerminal(s)
-                connectError = Messages.problem(p)
+                if s.server == controller.address { connectError = Messages.problem(p) }
             }
         case .closed:
             closeTerminal(s)
@@ -324,7 +410,6 @@ final class AppModel {
             terminal = nil
             showingTerminal = false
         }
-        if connectingTerminalCode == t.code { connectingTerminalCode = nil }
     }
 
     func closeTerminals() {

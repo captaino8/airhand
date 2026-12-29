@@ -326,7 +326,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
         virtualMouse.moved = { [weak self] m in
             guard let self else { return }
-            self.app.games.setMouse(self.session.code, m)
+            self.app.games.setMouse(self.session.deviceId, m)
         }
         virtualMouse.holding = { [weak self] held in
             guard let self else { return }
@@ -551,10 +551,10 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         if UserDefaults.standard.bool(forKey: "AirhandNoTips") { app.settings.tipsShown = true }
         if UserDefaults.standard.bool(forKey: "AirhandSelfTest") { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.selfTest() } }
         if UserDefaults.standard.bool(forKey: "AirhandOpenMenu") { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.openMenu() } }
-        if UserDefaults.standard.bool(forKey: "AirhandGame") { app.games.setEnabled(session.code, true) }
+        if UserDefaults.standard.bool(forKey: "AirhandGame") { app.games.setEnabled(session.deviceId, true) }
         if UserDefaults.standard.bool(forKey: "AirhandKeyboard") { DispatchQueue.main.asyncAfter(deadline: .now() + 3) { self.setKeyboard(true) } }
         if UserDefaults.standard.bool(forKey: "AirhandEditGame") {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { if let l = self.app.games.active(self.session.code) { self.editGame(l) } }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { if let l = self.app.games.active(self.session.deviceId) { self.editGame(l) } }
         }
         #endif
         if !session.viewOnly && !app.settings.tipsShown {
@@ -702,11 +702,11 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     }
 
     private func gameChanged() {
-        let l = session.viewOnly || session.os.isPhone ? nil : app.games.active(session.code)
+        let l = session.viewOnly || session.os.isPhone ? nil : app.games.active(session.deviceId)
         game.apply(l)
         gestures.lookGain = l.map { CGFloat($0.lookSpeed) }
         if l?.usesPad != true { gamepads?.screen(nil) }
-        let m = session.viewOnly || session.os.isPhone ? nil : app.games.pref(session.code).mouse
+        let m = session.viewOnly || session.os.isPhone ? nil : app.games.pref(session.deviceId).mouse
         virtualMouse.apply(m)
         ui.virtualMouseOn = m?.enabled == true
         updatePortraitDock()
@@ -715,9 +715,9 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     private func toggleVirtualMouse() {
         guard !session.viewOnly, !session.os.isPhone else { return }
-        var m = app.games.pref(session.code).mouse ?? VirtualMouse()
+        var m = app.games.pref(session.deviceId).mouse ?? VirtualMouse()
         m.enabled.toggle()
-        app.games.setMouse(session.code, m)
+        app.games.setMouse(session.deviceId, m)
         app.show(m.enabled ? "已开启悬浮虚拟鼠标（顶部横条可拖动）" : "已关闭悬浮虚拟鼠标")
     }
 
@@ -1860,10 +1860,11 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         let hostKey = session.activeHostKey
         let viewOnly = session.viewOnly
         let ext = session.extensionSize
-        let sameAccount = app.account.isSignedIn && app.account.matchesCloudDevice(hostKey: hostKey, code: code) != nil
+        let sameAccount = app.cloudDevice(on: session.server, hostKey: hostKey, code: code) != nil
         releaseWingLeftHold()
         game.releaseAll()
         releaseKeys()
+        app.selectServer(session.server)
         app.connect(code: code, viewOnly: viewOnly, extensionSize: ext, hostKey: hostKey, sameAccount: sameAccount)
     }
 }

@@ -386,7 +386,7 @@ struct SessionMenu: View {
             if computer && !session.viewOnly {
                 Divider().overlay(Theme.stroke).padding(.leading, 50)
                 NavigationLink { GamePage(app: app, session: session, edit: actions.editGame) } label: {
-                    row("gamecontroller", L.t("menu_game"), value: app.games.pref(session.code).enabled ? L.t("on") : L.t("off"))
+                    row("gamecontroller", L.t("menu_game"), value: app.games.pref(session.deviceId).enabled ? L.t("on") : L.t("off"))
                 }
             }
         }
@@ -1280,7 +1280,7 @@ struct GamePage: View {
     var body: some View {
         List {
             Section {
-                Toggle(isOn: Binding(get: { store.pref(session.code).enabled }, set: { store.setEnabled(session.code, $0) })) {
+                Toggle(isOn: Binding(get: { store.pref(session.deviceId).enabled }, set: { store.setEnabled(session.deviceId, $0) })) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(L.t("game_show"))
                         Text(L.t("game_show_desc")).font(.caption).foregroundStyle(Theme.sub)
@@ -1294,8 +1294,8 @@ struct GamePage: View {
                     Text(L.t("game_no_layouts")).foregroundStyle(Theme.sub)
                 }
                 ForEach(store.layouts) { l in
-                    let selected = (store.active(session.code)?.id ?? store.pref(session.code).layout) == l.id
-                    Button { store.select(session.code, l.id) } label: {
+                    let selected = (store.active(session.deviceId)?.id ?? store.pref(session.deviceId).layout) == l.id
+                    Button { store.select(session.deviceId, l.id) } label: {
                         HStack {
                             Image(systemName: selected ? "largecircle.fill.circle" : "circle").foregroundStyle(selected ? Theme.c3 : Theme.faint)
                             VStack(alignment: .leading, spacing: 2) {
@@ -1316,7 +1316,7 @@ struct GamePage: View {
                 }
                 Button { newSheet = true } label: { Label(L.t("game_new"), systemImage: "plus") }
             }
-            if let active = store.active(session.code) {
+            if let active = store.active(session.deviceId) {
                 Section {
                     Button { edit(active) } label: { Label(L.t("game_edit"), systemImage: "slider.horizontal.3") }
                 }
@@ -1356,8 +1356,8 @@ struct GamePage: View {
 
     private func create(_ l: GameLayout) {
         let added = store.add(l)
-        store.select(session.code, added.id)
-        if !store.pref(session.code).enabled { store.setEnabled(session.code, true) }
+        store.select(session.deviceId, added.id)
+        if !store.pref(session.deviceId).enabled { store.setEnabled(session.deviceId, true) }
         if l.items.isEmpty { edit(added) }
     }
 }

@@ -68,6 +68,10 @@ final class RemoteSession {
     let sameAccount: Bool
     private(set) var activeHostKey: String?
     private(set) var lockState: LockState?
+    var server: String { client.address }
+    var deviceId: String { deviceKey(server, code) }
+    /// 按控制码记的偏好用这个键：主服务器沿用控制码（和云端一致），额外服务器带上地址，免得相同的控制码串到别的设备。
+    @ObservationIgnored private let prefCode: String
     private(set) var phase: Phase = .connecting
     var hostName: String
     private(set) var hostOs: String
@@ -186,15 +190,19 @@ final class RemoteSession {
         requestedViewOnly = viewOnly
         self.extensionSize = extensionSize
         self.app = app
-        self.client = app.controller
+        let client = app.controller
+        self.client = client
         self.code = code
+        self.pairing = pairing
         self.resume = resume
         self.hostKey = hostKey
-        self.pairing = pairing
-        saved = app.devices.get(code)
-        hostName = saved?.title ?? app.account.matchesCloudDevice(code: code)?.displayName ?? Code.format(code)
-        hostOs = saved?.hostOs ?? app.account.matchesCloudDevice(code: code)?.os ?? ""
-        let savedSlot = DeviceSessionPrefStore.load(code: code, hostKey: hostKey)
+        let cloud = app.cloudDevice(on: client.address, code: code)
+        let prefCode = client.address == app.settings.server ? code : deviceKey(client.address, code)
+        self.prefCode = prefCode
+        saved = app.devices.get(deviceKey(client.address, code))
+        hostName = saved?.title ?? cloud?.displayName ?? Code.format(code)
+        hostOs = saved?.hostOs ?? cloud?.os ?? ""
+        let savedSlot = DeviceSessionPrefStore.load(code: prefCode, hostKey: hostKey)
         audioOn = savedSlot?.audio ?? app.settings.audio
         if let hm = savedSlot?.hostMute { hostMuteWanted = hm }
         if let pr = savedSlot?.privacy { privacyWanted = pr }
@@ -202,7 +210,7 @@ final class RemoteSession {
         avSyncOn = app.settings.avSync
         // 握手和 Hello 后使用同一套偏好，优先恢复该设备上次记住的画质（本地或云端同步）。
         let codec = Self.preferredCodec(local: VideoDecoder.decodable, preferred: Codec.fromWire(app.settings.codec))
-        if var remembered = DeviceQualityStore.load(code: code, hostKey: hostKey) {
+        if var remembered = DeviceQualityStore.load(code: prefCode, hostKey: hostKey) {
             if !VideoDecoder.decodable.contains(remembered.codec) { remembered.codec = codec }
             quality = remembered
         } else if let cq = savedSlot?.quality, let cc = Codec.fromWire(cq.codec) {
@@ -406,7 +414,7 @@ final class RemoteSession {
     }
 
     private func onHello() {
-        app?.devices.connected(code: code, name: grantName, os: grantOs, resume: resume ?? "", hostKey: hostKey)
+        app?.devices.connected(server: server, code: code, name: grantName, os: grantOs, resume: resume ?? "", hostKey: hostKey)
         connectedOnce = true
         setPhase(.live)
     }
@@ -749,11 +757,11 @@ final class RemoteSession {
 
     func setQuality(_ q: Quality) {
         quality = q
-        DeviceQualityStore.save(q, code: code, hostKey: activeHostKey)
+        DeviceQualityStore.save(q, code: prefCode, hostKey: activeHostKey)
         let cq = CloudQualityPref(fps: q.fps, bitrateKbps: q.kbps, maxShort: q.maxShort, adaptive: q.adaptive,
                                   codec: q.codec.wire, autoResolution: q.autoResolution)
         let hk = activeHostKey
-        let c = code
+        let c = prefCode
         Task { @MainActor [weak app] in
             app?.account.schedulePushDeviceMobilePref(hostKey: hk, code: c, patch: CloudDeviceSlotPref(quality: cq))
         }
@@ -822,7 +830,7 @@ final class RemoteSession {
         let pref = CloudVirtualDisplayPref(width: size.width, height: size.height, scale: scale, follow: size.follow)
         initialVirtualDisplayPref = pref
         let hk = activeHostKey
-        let c = code
+        let c = prefCode
         Task { @MainActor [weak app] in
             app?.account.schedulePushDeviceMobilePref(hostKey: hk, code: c, patch: CloudDeviceSlotPref(virtualDisplay: pref))
         }
@@ -939,7 +947,7 @@ final class RemoteSession {
         guard !viewOnly, hostMute != nil else { return }
         hostMuteWanted = on
         let hk = activeHostKey
-        let c = code
+        let c = prefCode
         Task { @MainActor [weak app] in
             app?.account.schedulePushDeviceMobilePref(hostKey: hk, code: c, patch: CloudDeviceSlotPref(hostMute: on))
         }
@@ -949,7 +957,7 @@ final class RemoteSession {
     func setAudio(_ on: Bool) {
         audioOn = on
         let hk = activeHostKey
-        let c = code
+        let c = prefCode
         Task { @MainActor [weak app] in
             app?.account.schedulePushDeviceMobilePref(hostKey: hk, code: c, patch: CloudDeviceSlotPref(audio: on))
         }
@@ -1071,7 +1079,7 @@ final class RemoteSession {
         if let s = privacyState, !s.usable { return }
         privacyWanted = on
         let hk = activeHostKey
-        let c = code
+        let c = prefCode
         Task { @MainActor [weak app] in
             app?.account.schedulePushDeviceMobilePref(hostKey: hk, code: c, patch: CloudDeviceSlotPref(privacy: on))
         }

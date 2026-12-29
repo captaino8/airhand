@@ -76,10 +76,11 @@ struct ConnectView: View {
                     if let s = app.session, s.phase == .live, !app.showingSession {
                         liveCard(s)
                     }
-                    ForEach(app.terminals, id: \.code) { t in
+                    ForEach(app.terminals, id: \.deviceId) { t in
                         if Self.showsCard(t), !app.showingTerminal { terminalCard(t) }
                     }
                     sectionPicker
+                    if !app.settings.relays.isEmpty { serverPicker }
                     if section == .devices {
                         devicesHomeContent
                     } else {
@@ -110,10 +111,11 @@ struct ConnectView: View {
             AccountProfileSheet(app: app)
                 .presentationDetents([.medium, .large])
         }
+        .onChange(of: app.controller.address) { digits = ""; focused = false; sizeError = false }
         .alert(L.t("rename"), isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField(L.t("device_name_placeholder"), text: $newName)
             Button(L.t("save")) {
-                if let d = renaming { app.devices.rename(d.code, to: newName) }
+                if let d = renaming { app.devices.rename(d.id, to: newName) }
                 renaming = nil
             }
             Button(L.t("cancel"), role: .cancel) { renaming = nil }
@@ -230,6 +232,27 @@ struct ConnectView: View {
         .padding(4)
         .background(Theme.card, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).stroke(Theme.stroke))
+    }
+
+    private var serverPicker: some View {
+        Menu {
+            Picker(L.t("settings_server"), selection: $app.settings.selectedServer) {
+                ForEach(app.settings.servers) { relay in
+                    let primary = relay.server == app.settings.server
+                    let label = primary ? L.t("server_primary") : relay.name
+                    Text(label.isEmpty ? relay.server : "\(label) · \(relay.server)").tag(primary ? "" : relay.server)
+                }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            HStack {
+                Label(app.settings.selectedRelay.label, systemImage: "server.rack").lineLimit(1)
+                Spacer()
+                Image(systemName: "chevron.up.chevron.down").font(.caption)
+            }
+            .frame(minHeight: 44).contentShape(Rectangle())
+        }
+        .accessibilityLabel("\(L.t("settings_server")) · \(app.settings.selectedRelay.label)")
     }
 
     // ── 我的设备（默认首页） ──
@@ -364,10 +387,12 @@ struct ConnectView: View {
                             app: app,
                             device: device,
                             onConnect: { viewOnly in
+                                app.selectServer(app.settings.server)
                                 app.connect(code: device.controlCode, viewOnly: viewOnly,
                                             hostKey: device.hostKey, sameAccount: true)
                             },
                             onTerminal: {
+                                app.selectServer(app.settings.server)
                                 app.openTerminal(code: device.controlCode, hostKey: device.hostKey)
                             },
                             onWake: {
@@ -390,10 +415,12 @@ struct ConnectView: View {
     }
 
     private var deduplicatedLocalDevices: [SavedDevice] {
-        guard app.account.isSignedIn else { return app.devices.list }
+        let list = app.devices.devices(on: app.controller.address)
+        // 云端设备走主服务器；选了别的服务器时，保存在那里的设备照常列出来
+        guard app.account.isSignedIn, app.controller.address == app.settings.server else { return list }
         let cloudCodes = Set(app.account.devices.map(\.controlCode))
         let cloudKeys = Set(app.account.devices.map { $0.hostKey.lowercased() })
-        return app.devices.list.filter { local in
+        return list.filter { local in
             if cloudCodes.contains(local.code) { return false }
             if let hk = local.hostKey?.lowercased(), !hk.isEmpty, cloudKeys.contains(hk) { return false }
             return true
@@ -433,12 +460,16 @@ struct ConnectView: View {
         }
     }
 
+    private func cardName(_ name: String, server: String) -> String {
+        app.settings.relays.isEmpty ? name : "\(name) · \(app.settings.relay(server)?.label ?? server)"
+    }
+
     private func liveCard(_ s: RemoteSession) -> some View {
         Button { app.showingSession = true } label: {
             HStack(spacing: 12) {
                 DeviceIcon(os: s.os, size: 40)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(s.hostName).font(.headline).foregroundStyle(.white)
+                    Text(cardName(s.hostName, server: s.server)).font(.headline).foregroundStyle(.white)
                     Text(L.t(s.viewOnly ? "view_only" : s.extensionSize != nil ? "extension_mode" : "session_live_card"))
                         .font(.caption).foregroundStyle(.white.opacity(0.85))
                 }
@@ -458,7 +489,7 @@ struct ConnectView: View {
             HStack(spacing: 12) {
                 Image(systemName: "terminal").font(.title2).foregroundStyle(.white).frame(width: 40, height: 40)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(t.hostName).font(.headline).foregroundStyle(.white)
+                    Text(cardName(t.hostName, server: t.server)).font(.headline).foregroundStyle(.white)
                     Text(terminalStatus(t)).font(.caption).foregroundStyle(.white.opacity(0.8))
                 }
                 Spacer()
@@ -486,7 +517,7 @@ struct ConnectView: View {
     // ── 控制码卡片 ──
 
     private var connecting: Bool { app.connectingCode != nil && app.connectingCode == Code.parse(digits) }
-    private var connectingTerminal: Bool { app.connectingTerminalCode != nil && app.connectingTerminalCode == Code.parse(digits) }
+    private var connectingTerminal: Bool { Code.parse(digits).map { app.connectingTerminal($0) } ?? false }
 
     private var screenResolution: ExtensionResolution { .localScreen() }
 
@@ -616,10 +647,10 @@ struct ConnectView: View {
                     if let code = Code.parse(digits) {
                         Button {
                             if connectingTerminal {
-                                if let t = app.terminals.first(where: { $0.code == code }) {
+                                if let t = app.terminal(onSelectedServer: code) {
                                     app.closeTerminal(t)
                                 } else {
-                                    app.connectingTerminalCode = nil
+                                    app.cancelTerminalRetry()
                                 }
                             } else if connecting {
                                 app.closeSession()
@@ -700,9 +731,9 @@ struct ConnectView: View {
     }
 
     private func delete(_ d: SavedDevice) {
-        if app.session?.code == d.code { app.closeSession() }
-        if let t = app.terminals.first(where: { $0.code == d.code }) { app.closeTerminal(t) }
-        app.devices.remove(d.code)
+        if app.session?.deviceId == d.id { app.closeSession() }
+        if let t = app.terminals.first(where: { $0.deviceId == d.id }) { app.closeTerminal(t) }
+        app.devices.remove(d.id)
         app.show(L.t("device_deleted", d.title), action: L.t("undo")) { app.devices.restore(d) }
     }
 }
@@ -718,16 +749,18 @@ private struct CloudDeviceCardRow: View {
 
     private var osKind: OsKind { OsKind.of(device.os.isEmpty ? device.platform : device.os) }
     private var canConnect: Bool { device.online && device.controlCode.count == 6 }
-    private var connectingDesktop: Bool { app.connectingCode == device.controlCode }
-    private var connectingTerminal: Bool { app.connectingTerminalCode == device.controlCode }
+    /// 云端设备都在主服务器上
+    private var primary: Bool { app.controller.address == app.settings.server }
+    private var connectingDesktop: Bool { primary && app.connectingCode == device.controlCode }
+    private var connectingTerminal: Bool { primary && app.connectingTerminal(device.controlCode) }
     private var connecting: Bool { connectingDesktop || connectingTerminal }
     private var waitingDesktop: Bool {
-        if let s = app.session, s.code == device.controlCode, case .waitingHost = s.phase { return true }
+        if let s = app.session, s.server == app.settings.server, s.code == device.controlCode, case .waitingHost = s.phase { return true }
         return false
     }
     private var waitingTerminal: TerminalSession? {
         app.terminals.first { t in
-            guard t.code == device.controlCode, !t.presented else { return false }
+            guard t.server == app.settings.server, t.code == device.controlCode, !t.presented else { return false }
             if case .waitingHost = t.phase { return true }
             return false
         }
@@ -735,8 +768,10 @@ private struct CloudDeviceCardRow: View {
     private var waiting: Bool { waitingDesktop || waitingTerminal != nil }
 
     private func cancelPending() {
-        if let t = waitingTerminal ?? (connectingTerminal ? app.terminals.first(where: { $0.code == device.controlCode }) : nil) {
+        if let t = waitingTerminal ?? (connectingTerminal ? app.terminal(onSelectedServer: device.controlCode) : nil) {
             app.closeTerminal(t)
+        } else if connectingTerminal {
+            app.cancelTerminalRetry()
         } else {
             app.closeSession()
         }
@@ -975,8 +1010,8 @@ struct DeviceRow: View {
     var openDevice: (String) -> Void
     var openTerminal: (String) -> Void = { _ in }
 
-    private var session: RemoteSession? { app.session?.code == device.code ? app.session : nil }
-    private var terminal: TerminalSession? { app.terminals.first(where: { $0.code == device.code }) }
+    private var session: RemoteSession? { app.session?.deviceId == device.id ? app.session : nil }
+    private var terminal: TerminalSession? { app.terminals.first(where: { $0.deviceId == device.id }) }
 
     private var terminalWaiting: Bool {
         if let terminal, !terminal.presented, case .waitingHost = terminal.phase { return true }
@@ -988,7 +1023,7 @@ struct DeviceRow: View {
         return terminalWaiting
     }
 
-    private var connecting: Bool { app.connectingCode == device.code || app.connectingTerminalCode == device.code }
+    private var connecting: Bool { app.connectingCode == device.code || app.connectingTerminal(device.code) }
 
     var body: some View {
         Button {
@@ -1074,7 +1109,7 @@ struct PairingSheet: View {
     }
 
     private func submit() {
-        guard code.count == 6 else { return }
+        guard code.count == 6, request.server == app.controller.address else { return }
         dismiss()
         if request.terminal {
             app.openTerminal(code: request.code, pairing: code, hostKey: request.hostKey)
