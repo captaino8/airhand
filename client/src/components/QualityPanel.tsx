@@ -4,7 +4,7 @@ import type { Codec, QualitySettings, VirtualDisplaySettings } from "../lib/api"
 import { useT } from "../lib/i18n";
 import { CODEC_PRIORITY, codecUsable } from "../lib/codec";
 import { localScreenScale, screenResolution } from "../lib/connection-form";
-import { effectiveScale } from "../lib/host-resolution";
+import { effectiveScale, isReduced } from "../lib/host-resolution";
 import { ENHANCE_LEVELS } from "../lib/enhance";
 import { CODEC_LABEL, PRESETS, codecHint, matchPreset, presetDesc, presetName, presetSettings, type PresetId } from "../lib/presets";
 import type { RemoteSession } from "../lib/session";
@@ -250,7 +250,7 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
                         : vd.state === "shared"
                           ? "多人共用不可切换"
                           : vd.width > 0
-                            ? `${vd.width}×${vd.height}${vd.scale >= 150 ? (isMacHost ? " · Retina" : ` · ${vd.scale}%`) : vd.scale > 0 && !isMacHost ? ` · ${vd.scale}%` : ""}`
+                            ? `${isReduced(vd) ? "主机最高 " : ""}${vd.width}×${vd.height}${vd.scale >= 150 ? (isMacHost ? " · Retina" : ` · ${vd.scale}%`) : vd.scale > 0 && !isMacHost ? ` · ${vd.scale}%` : ""}`
                             : "点击即生效"}
               </span>
             </div>

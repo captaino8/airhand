@@ -1102,6 +1102,7 @@ fn run() {
             unmirror_physical(&mut mirrored_physical);
             filling = None;
             mode_watch = None;
+            override_since = None;
             // 旧屏和新屏使用同一个身份，等 WindowServer 处理完撤屏再建。
             retry_at = Some(now + WATCH);
             bump();
@@ -1282,7 +1283,9 @@ fn run() {
                 } else if let Some(f) = &filling {
                     let (pw, ph) = pixels(f.display.id).unwrap_or_else(|| f.display.shape.pixels());
                     let scale = if f.display.shape.hidpi { 200 } else { 100 };
-                    let shape_ok = f.display.shape.mode() == shape.mode();
+                    // 建它时的样子对，子进程读回的像素大小（见 `follow_mode`）也对
+                    let shape_ok = f.display.shape.mode() == shape.mode()
+                        && (!virtual_override || (pw, ph) == shape.pixels());
                     let state = if virtual_override {
                         // 控制端看的是主显示器：它就是虚拟屏、或者镜像着虚拟屏才算。副屏没跟上不算失败
                         let shown = CGMainDisplayID();

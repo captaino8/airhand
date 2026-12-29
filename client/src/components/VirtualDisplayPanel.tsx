@@ -1,20 +1,25 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { watchLocalScreen } from "../lib/actions";
 import type { ExtensionPosition, VirtualDisplaySettings, VirtualLayoutStatus, VirtualMonitor } from "../lib/api";
-import { extensionResolution, resolutionPresets, screenResolution, validVirtualLayout } from "../lib/connection-form";
+import { extensionResolution, localScreenScale, resolutionPresets, screenResolution, validVirtualLayout } from "../lib/connection-form";
+import { followScale } from "../lib/host-resolution";
 import { t } from "../lib/i18n";
 import type { RemoteSession } from "../lib/session";
 import { ExtensionPositionPicker } from "./ExtensionPositionPicker";
 
 export function useVirtualDisplayFollow(s: RemoteSession) {
   const status = s.virtualDisplay;
+  const localScale = useRef(localScreenScale());
   useEffect(() => {
     if (!status?.settings.follow || s.extension || status.state === "shared" || status.state === "applying") return;
     return watchLocalScreen((screen) => {
       const size = extensionResolution({ local: true, width: "", height: "" }, screen);
       const old = status.settings;
       if (s.virtualDisplay === status && size && (size.width !== old.width || size.height !== old.height)) {
-        s.configureVirtualDisplay({ ...old, ...size });
+        const now = localScreenScale();
+        const scale = s.hostPlatform === "mac" ? followScale(old.scale, localScale.current, now) : old.scale;
+        localScale.current = now;
+        s.configureVirtualDisplay({ ...old, ...size, scale });
       }
     });
   }, [s, status]);
