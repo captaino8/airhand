@@ -216,9 +216,10 @@ final class GameButton: GameControl {
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        guard item.look, let t = touches.first else { return }
+        // reset 之后（打开了菜单）还没抬起的手指不再转视角
+        guard item.look, let last = lastPoint, let t = touches.first else { return }
         let p = t.location(in: self)
-        if let last = lastPoint { output.look(p.x - last.x, p.y - last.y) }
+        output.look(p.x - last.x, p.y - last.y)
         lastPoint = p
     }
 
@@ -235,6 +236,7 @@ final class GameButton: GameControl {
     }
 
     override func reset() {
+        lastPoint = nil
         down = false
         toggled = false
         ring.isHidden = true
@@ -321,7 +323,7 @@ final class GameStick: GameControl {
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
-        if let t = touches.first { update(t.location(in: self)) }
+        if active, let t = touches.first { update(t.location(in: self)) }
     }
 
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) { reset() }

@@ -506,6 +506,7 @@ final class Gestures {
     }
 
     func cancel() {
+        stopFling()
         looking = false
         doubleTapDragArmed = false
         threeSwiped = false

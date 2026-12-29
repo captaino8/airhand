@@ -242,7 +242,11 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private var hoverPoint: CGPoint?
     private var lockSuspended = false
     private var mice: [GCMouse] = []
-    private var menuMouseButtons: Set<String> = []
+    /// 在远程画面上按下、已经发给对方的键。只有它们的松手才转发。
+    private var remoteMouseButtons: Set<String> = []
+    private weak var sheet: UIViewController?
+    /// 菜单、画质、解锁、文件页正盖在画面上。以实际展示的页面为准，不管它是怎么关掉的。
+    private var menuOpen: Bool { sheet != nil && sheet === presentedViewController }
     private var mouseButtonDown: String?
     private var orientationPortrait: Bool?
     private var manualOrientation = false
@@ -506,7 +510,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         // 开关、对方的说法变了：画面上的手柄再发不出去时重新说
         screenPadTold = false
         gamepads.refuse = state?.usable != true
-        gamepads.active = !session.viewOnly && onScreen && session.phase == .live && state != nil && session.gamepadEnabled
+        gamepads.active = !session.viewOnly && onScreen && session.phase == .live && state != nil && session.gamepadEnabled && !menuOpen
     }
 
     /// 在手柄上按了按钮，对方却接不了：说一声为什么（对方每说一次状态只说一次）
@@ -600,6 +604,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        cancelInput()
         releaseWingLeftHold()
         game.releaseAll()
         releaseKeys()
@@ -639,9 +644,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         wasExtending = extending
         if session.viewOnly != wasViewOnly {
             wasViewOnly = session.viewOnly
-            gestures.cancel()
-            activeTouches.removeAll()
-            mouseButtonDown = nil
+            cancelInput()
             if wasViewOnly && keyField.isFirstResponder { setKeyboard(false) }
         }
         _ = app.settings.navKeys
@@ -668,6 +671,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         updateLandscapeWings()
         updateOverlay()
         view.setNeedsLayout()
+        if session.phase != .live { cancelInput() }
         if session.phase != .live || session.viewOnly {
             releaseWingLeftHold()
             game.releaseAll()
@@ -1212,14 +1216,26 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     // ───────────────────────────── 触摸 ─────────────────────────────
 
+    /// 取消拖动、长按、惯性滚动和仍按着的鼠标键。这之后才到的移动和松手不再属于画面。
+    private func cancelInput() {
+        gestures.cancel()
+        activeTouches.removeAll()
+        touchIds.removeAll()
+        if let b = mouseButtonDown { session.input([Input.button(b, false)]) }
+        mouseButtonDown = nil
+        if !remoteMouseButtons.isEmpty { session.input(remoteMouseButtons.map { Input.button($0, false) }) }
+        remoteMouseButtons.removeAll()
+        deltaRemainder = .zero
+    }
+
     func touches(_ set: Set<UITouch>, _ event: UIEvent?, _ phase: UITouch.Phase) {
         // 仅观看也照样处理手势：双指缩放本机的画面，发出去的输入在会话那里丢掉
-        guard session.phase == .live else { return }
+        guard session.phase == .live, !menuOpen else { return }
         var fingers: [UITouch] = []
         for t in set {
             if t.type == .indirectPointer {
                 mouseTouch(t, event, phase)
-            } else {
+            } else if phase == .began || activeTouches[ObjectIdentifier(t)] != nil {
                 fingers.append(t)
             }
         }
@@ -1541,7 +1557,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     /// 外接键盘：按物理键发（游戏要按下 / 松开）；长按 Esc 放开锁定的鼠标
     private func hardwareKeys(_ presses: Set<UIPress>, _ down: Bool) -> Bool {
-        guard session.phase == .live, !session.viewOnly else { return false }
+        guard session.phase == .live, !session.viewOnly, !menuOpen else { return false }
         var handled = false
         for p in presses {
             guard let key = p.key, let code = KeyMap.code(hid: key.keyCode.rawValue) else { continue }
@@ -1580,6 +1596,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     }
 
     @objc private func resignActive() {
+        cancelInput()
         releaseWingLeftHold()
         game.releaseAll()
         releaseKeys()
@@ -1601,7 +1618,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         guard !mice.contains(where: { $0 === m }), let input = m.mouseInput else { return }
         mice.append(m)
         input.mouseMovedHandler = { [weak self] _, dx, dy in
-            guard let self, self.session.phase == .live, self.relative else { return }
+            guard let self, self.session.phase == .live, self.relative, !self.menuOpen else { return }
             self.sendDelta(CGFloat(dx), CGFloat(-dy))
         }
         let buttons: [(GCControllerButtonInput?, String)] = [
@@ -1611,16 +1628,13 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         for (b, name) in buttons {
             b?.pressedChangedHandler = { [weak self] _, _, down in
                 guard let self, self.session.phase == .live, !self.session.viewOnly else { return }
-                // GCMouse 也会上报点在本机菜单上的按键。按下时决定归属，拖出热区松开也不发给对方。
+                // GCMouse 也会上报点在本机菜单上的按键。按下时决定归属，拖出热区或收起菜单后才松开的也不发给对方。
                 if down {
-                    if self.menuButton.capturesMouse {
-                        self.menuMouseButtons.insert(name)
-                        return
-                    }
-                    self.menuMouseButtons.remove(name)
+                    guard !self.menuOpen, !self.menuButton.capturesMouse else { return }
+                    self.remoteMouseButtons.insert(name)
                     self.lockSuspended = false
                     self.setNeedsUpdateOfPrefersPointerLocked()
-                } else if self.menuMouseButtons.remove(name) != nil { return }
+                } else if self.remoteMouseButtons.remove(name) == nil { return }
                 if !self.relative, let p = self.hoverPoint, let r = self.toRemote(p) { self.session.input([Input.move(r.x, r.y)]) }
                 self.session.input([Input.button(name, down)])
             }
@@ -1755,15 +1769,26 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     }
 
     private func presentSheet<V: View>(_ rootView: V, detents: [UISheetPresentationController.Detent]) {
-        let host = UIHostingController(rootView: rootView)
+        let host = SheetHost(rootView: rootView)
+        host.onDisappear = { [weak self] in self?.sheetClosed() }
+        defer {
+            // 页面已经盖上：画面上进行到一半的操作全部放开，手柄也先停下
+            cancelInput()
+            virtualMouse.reset()
+            edgeScrollStrip.stopFling()
+            hoverPoint = nil
+            gamepadsChanged()
+            updateCursorLayer()
+        }
         host.view.backgroundColor = UIColor(Theme.bg)
         host.overrideUserInterfaceStyle = .dark
         // 横屏模式下以右侧半屏侧边抽屉呈现，不遮挡左侧远端桌面，调节画质/分辨率时可实时观察画面变化
         if view.bounds.width > view.bounds.height {
             let drawer = SideDrawerHostController(content: host) { [weak self] in
-                self?.menuButton.menuOpen = false
+                self?.sheetClosed()
                 if self?.keyField.isFirstResponder == false { self?.becomeFirstResponder() }
             }
+            sheet = drawer
             present(drawer, animated: false)
             return
         }
@@ -1774,25 +1799,36 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             sheet.preferredCornerRadius = 24
         }
         host.presentationController?.delegate = self
+        sheet = host
         present(host, animated: true)
+    }
+
+    /// 页面从画面上消失了，不管是按钮、下拉、点空白还是页面自己关的。上面又盖了别的页面时还没关。
+    private func sheetClosed() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.menuOpen else { return }
+            self.menuButton.menuOpen = false
+            self.gamepadsChanged()
+            self.updateCursorLayer()
+        }
     }
 
     /// 菜单被拖下去关掉了：键盘焦点回到画面（外接键盘接着能用）
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
-        menuButton.menuOpen = false
+        sheetClosed()
         if !keyField.isFirstResponder { becomeFirstResponder() }
     }
 
     private func dismissThen(_ f: @escaping () -> Void = {}) {
         if let drawer = presentedViewController as? SideDrawerHostController {
             drawer.dismissDrawer { [weak self] in
-                self?.menuButton.menuOpen = false
+                self?.sheetClosed()
                 if self?.keyField.isFirstResponder == false { self?.becomeFirstResponder() }
                 f()
             }
         } else if let p = presentedViewController {
             p.dismiss(animated: true) { [weak self] in
-                self?.menuButton.menuOpen = false
+                self?.sheetClosed()
                 if self?.keyField.isFirstResponder == false { self?.becomeFirstResponder() }
                 f()
             }
@@ -1892,6 +1928,14 @@ final class SessionUIState {
     var zoomScale: CGFloat = 1
     var zoomPulse: Int = 0
     var zoomBadgeVisible = false
+}
+
+private final class SheetHost<V: View>: UIHostingController<V> {
+    var onDisappear: () -> Void = {}
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        onDisappear()
+    }
 }
 
 /// 横屏专用右侧半屏滑出抽屉容器：保留左侧实时桌面预览，支持点空白处或从左边缘向右轻扫关闭（不拦截内部滑块和横向滚动）
