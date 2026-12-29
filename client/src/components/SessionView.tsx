@@ -19,7 +19,7 @@ import { errorText, gamepadHint, noticeText, sessionStateText } from "../lib/mes
 import { CODEC_LABEL } from "../lib/presets";
 import { SCROLL_STYLES } from "../lib/scroll-style";
 import { SCALE_MODES, ZOOM_LEVELS, type RemoteSession, type ScaleMode } from "../lib/session";
-import { store, useSession, useSessionTitle, useStore, type Session } from "../lib/store";
+import { isDesktop, store, useSession, useSessionTitle, useStore, type Session } from "../lib/store";
 import {
   IconAppWindow,
   IconArrowLeft,
@@ -612,6 +612,24 @@ export function SessionView({ s }: { s: RemoteSession }) {
                     onChange={(e) => s.setClipboardSync(e.target.checked)}
                   />
                 </label>
+                {store.get().sessions.filter(isDesktop).filter((from) => s.canForwardFrom(from)).map((from) => (
+                  <button
+                    key={from.id}
+                    className="dd-item"
+                    onClick={() => {
+                      closeMenu();
+                      void s.forwardFilesFrom(from).then((ok) =>
+                        setToast(t(ok ? "session.filesForwarded" : "session.filesForwardExpired")));
+                    }}
+                  >
+                    <span>
+                      {t("session.filesForward")}
+                      <span className="muted small block">
+                        {`${from.hostName} · ${from.remoteFiles!.items.slice(0, 3).map((i) => i.path[0]).join("、")}${from.remoteFiles!.items.length > 3 ? "…" : ""}`}
+                      </span>
+                    </span>
+                  </button>
+                ))}
                 <button
                   className="dd-item"
                   onClick={() => {
@@ -1018,7 +1036,7 @@ export function SessionView({ s }: { s: RemoteSession }) {
           </button>
         )}
         {live && s.gamePaused && <div className="lock-hint">{t("session.clickToLock")}</div>}
-        {s.remoteFiles && (
+        {api.kind === "web" && s.remoteFiles && (
           <div className="files-bar">
             <span className="files-bar-text">
               {s.download

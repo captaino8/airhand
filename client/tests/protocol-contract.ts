@@ -146,6 +146,11 @@ export const contract = {
       "sid": 3
     },
     {
+      "cmd": "forwardFiles",
+      "from": 4,
+      "sid": 3
+    },
+    {
       "cmd": "ack",
       "seq": 99,
       "sid": 3

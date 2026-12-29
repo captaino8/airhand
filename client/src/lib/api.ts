@@ -762,6 +762,8 @@ export type Command =
   | { cmd: "clipboardSync"; sid: number; enabled: boolean }
   /** 这里的剪贴板换成了文件以外的东西：之前公告的文件不再是最新的（网页版） */
   | { cmd: "clipboardCleared"; sid: number }
+  /** 把会话 from 的被控端复制的文件公告给会话 sid 的被控端，粘贴时才经本机转发 */
+  | { cmd: "forwardFiles"; sid: number; from: number }
   /** 收到了第 seq 帧画面（累积确认；控制台的 Worker 收到画面时自己发，走二进制，见 ack.ts） */
   | { cmd: "ack"; sid: number; seq: number; stream?: number }
   | { cmd: "disconnect"; sid: number }

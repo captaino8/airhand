@@ -953,6 +953,13 @@ pub(super) async fn run(
                         match &clip_in {
                             Some((clip, enabled)) => {
                                 if enabled.load(Ordering::Relaxed) {
+                                    // 界面据此提供“复制到此会话”；图片不跨会话转发
+                                    if offer.image().is_none() {
+                                        let _ = out.event(SessionEvent::ClipboardFiles {
+                                            clip: offer.clip(),
+                                            items: offer.items().to_vec(),
+                                        });
+                                    }
                                     clip.lock().unwrap().apply_files(offer);
                                 } else {
                                     // 不同步剪贴板：不放进本机剪贴板，但别让被控端一直等

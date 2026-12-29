@@ -2634,6 +2634,27 @@ export class RemoteSession implements GamepadTarget {
     return true;
   }
 
+  /** 能把 `from` 的被控端复制的文件转给这个会话：两边都能操作、开着剪贴板同步，走同一条服务器连接 */
+  canForwardFrom(from: RemoteSession): boolean {
+    const open = (s: RemoteSession) => s.state === "live" && s.mode === "desktop" && s.sid !== null && s.clipboardSync;
+    return from !== this && from.link === this.link && !!from.remoteFiles?.items.length && open(from) && open(this);
+  }
+
+  /** 只公告清单，对方粘贴时才传。失败（已经复制了别的）时撤下来源的清单 */
+  async forwardFilesFrom(from: RemoteSession): Promise<boolean> {
+    if (!this.canForwardFrom(from)) return false;
+    const files = from.remoteFiles;
+    try {
+      await this.link.command({ cmd: "forwardFiles", sid: this.sid!, from: from.sid! });
+      return true;
+    } catch (e) {
+      console.warn("can't forward the copied files", e);
+      if (from.remoteFiles === files) from.remoteFiles = null;
+      from.emit();
+      return false;
+    }
+  }
+
   /** 把对方复制的文件（remoteFiles）取下来 */
   async downloadRemoteFiles() {
     const offer = this.remoteFiles;

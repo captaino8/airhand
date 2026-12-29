@@ -334,6 +334,11 @@ pub enum Command {
     ClipboardCleared {
         sid: u32,
     },
+    /// 用户点了“复制到此会话”：把会话 `from` 的被控端复制的文件公告给会话 `sid` 的被控端，它粘贴时才经本机转发
+    ForwardFiles {
+        sid: u32,
+        from: u32,
+    },
     /// 界面收到了第 `stream` 路画面的第 `seq` 帧（累积确认），见 [`SessionUi::packet`]
     Ack {
         sid: u32,
@@ -419,6 +424,7 @@ impl Command {
             | Command::Clipboard { sid, .. }
             | Command::ClipboardSync { sid, .. }
             | Command::ClipboardCleared { sid }
+            | Command::ForwardFiles { sid, .. }
             | Command::Ack { sid, .. }
             | Command::Disconnect { sid }
             | Command::TerminalOpen { sid, .. }
@@ -1002,6 +1008,23 @@ impl ControllerService {
                 let s = sessions.get(&sid).ok_or(Problem::NoSession)?;
                 s.files.withdraw();
                 return Ok(());
+            }
+            Command::ForwardFiles { sid, from } => {
+                let sessions = self.inner.sessions.lock().unwrap();
+                let source = sessions.get(&from).ok_or(Problem::NoSession)?;
+                let target = sessions.get(&sid).ok_or(Problem::NoSession)?;
+                // 两边都要能操作、开着剪贴板同步（网页版没有这个开关，由界面检查）
+                let open = |s: &SessionHandle| {
+                    !s.tx.view_only()
+                        && !s.terminal
+                        && s.clipboard.as_ref().is_none_or(|c| c.load(Ordering::Relaxed))
+                };
+                let copy = source.remote.lock().unwrap().clone();
+                return copy
+                    .filter(|_| open(source) && open(target))
+                    .and_then(|copy| target.files.forward_copy(copy))
+                    .map(|_| ())
+                    .ok_or_else(|| Problem::failed("these clipboard files are no longer available"));
             }
             Command::Ack { sid, seq, stream } => return self.ack(sid, stream, seq),
             Command::Disconnect { sid } => {

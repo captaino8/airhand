@@ -273,6 +273,10 @@ fn commands() -> Vec<(Value, Command)> {
             Command::ClipboardCleared { sid: 3 },
         ),
         (
+            json!({ "cmd": "forwardFiles", "sid": 3, "from": 4 }),
+            Command::ForwardFiles { sid: 3, from: 4 },
+        ),
+        (
             json!({ "cmd": "ack", "sid": 3, "seq": 99 }),
             Command::Ack {
                 sid: 3,

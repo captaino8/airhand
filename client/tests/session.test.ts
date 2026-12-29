@@ -2490,3 +2490,31 @@ test("对方电脑被标记成 Windows To Go 的提示：不盖住别的提示�
   other.onEvent({ type: "notice", notice: { kind: "windowsToGo" } });
   assert.equal(other.notice?.kind, "noDisplays");
 });
+
+test("复制到此会话：只在两边都能操作、开着剪贴板同步、走同一条连接时转发文件清单", async () => {
+  const sent: any[] = [];
+  let fail = false;
+  const link = { command: async (c: any) => { if (fail) throw new Error("expired"); sent.push(plain(c)); } };
+  const make = (sid: number) => {
+    const s = sessionHarness().session;
+    Object.assign(s, { link, sid, state: "live", mode: "desktop", clipboardSync: true });
+    return s;
+  };
+  const from = make(1), to = make(2);
+  assert.equal(to.canForwardFrom(from), false, "没有复制文件");
+  from.remoteFiles = { clip: 1, items: [{ path: ["a.txt"], kind: "file", size: 1 }] };
+  assert.equal(to.canForwardFrom(from), true);
+  assert.equal(from.canForwardFrom(from), false, "不转给自己");
+  for (const [s, key, value] of [[from, "clipboardSync", false], [to, "clipboardSync", false], [to, "mode", "viewOnly"],
+    [from, "state", "waiting"], [to, "sid", null], [to, "link", {}]] as [any, string, any][]) {
+    const old = s[key];
+    s[key] = value;
+    assert.equal(to.canForwardFrom(from), false, key);
+    s[key] = old;
+  }
+  assert.equal(await to.forwardFilesFrom(from), true);
+  assert.deepEqual(sent, [{ cmd: "forwardFiles", sid: 2, from: 1 }]);
+  fail = true;
+  assert.equal(await to.forwardFilesFrom(from), false);
+  assert.equal(from.remoteFiles, null, "失效的清单要撤下");
+});
