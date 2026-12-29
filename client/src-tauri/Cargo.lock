@@ -66,6 +66,7 @@ dependencies = [
  "block2",
  "bytes",
  "cc",
+ "clipboard-win",
  "dirs",
  "dispatch2",
  "fast_image_resize",

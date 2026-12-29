@@ -69,6 +69,7 @@ winreg = "0.56"
 ureq = { version = "3", default-features = false, features = ["win-system-proxy"] }
 # #[implement] 展开的代码直接引用 windows_core（剪贴板里的文件：自己实现的 IDataObject、IStream）
 windows-core = "0.62"
+clipboard-win = "5"
 windows = { version = "0.62", features = [
   # Windows Graphics Capture：只采集选定的程序窗口，不截取桌面矩形
   "Graphics_Capture",
