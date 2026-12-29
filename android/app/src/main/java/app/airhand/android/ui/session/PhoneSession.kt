@@ -241,10 +241,10 @@ fun PhoneSession(
 
     // 游戏按键：只在控制电脑时有（手机那边是触摸，没有键盘可按）
     val games by app.games.flow.collectAsState()
-    val gameLayout = games.layoutFor(session.code)
+    val gameLayout = games.layoutFor(session.deviceId)
     val controlComputer = !access.viewOnly && os != OsKind.ANDROID && os != OsKind.IOS
-    val gameOn = controlComputer && games.isOn(session.code) && gameLayout != null
-    val mouse = games.mouseFor(session.code)
+    val gameOn = controlComputer && games.isOn(session.deviceId) && gameLayout != null
+    val mouse = games.mouseFor(session.deviceId)
     var editor by remember { mutableStateOf<LayoutEditor?>(null) }
     LaunchedEffect(editor) { view.editor = editor }
     DisposableEffect(Unit) { onDispose { view.editor = null } }
@@ -505,10 +505,10 @@ fun PhoneSession(
                     onSendAction = { session.system(it); close() },
                 )
                 SessionPage.GAME -> GamePage(
-                    session.code,
+                    session.deviceId,
                     onEdit = { layout ->
                         close()
-                        app.games.setDevice(session.code, on = true, layout = layout.id)
+                        app.games.setDevice(session.deviceId, on = true, layout = layout.id)
                         editor = view.newEditor(layout)
                     },
                     onClose = close,
@@ -1157,7 +1157,7 @@ private fun MouseTouchCategoryPage(
     val lockable = os != OsKind.ANDROID && os != OsKind.IOS
 
     if (lockable) {
-        VirtualMouseOptions(session.code, mouse)
+        VirtualMouseOptions(session.deviceId, mouse)
         ToggleRow(
             title = stringResource(if (mouseLock) R.string.menu_mouse_lock_on else R.string.menu_mouse_lock_off),
             desc = stringResource(R.string.menu_mouse_lock_desc),
