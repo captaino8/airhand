@@ -170,9 +170,12 @@ pub fn acquire(_activate: bool) -> Option<Guard> {
     use objc2_core_foundation::{CFMessagePort, CFString};
 
     // 每个用户一个实例（不同用户的 bootstrap 命名空间本来就是分开的，带上 uid 更保险）
-    let name = CFString::from_str(&format!("app.airhand.single-instance.{}", unsafe {
-        libc::getuid()
-    }));
+    let mut name = format!("app.airhand.single-instance.{}", unsafe { libc::getuid() });
+    if cfg!(test) {
+        // 测试用自己的名字，不受这台电脑上正在运行的 Airhand 影响
+        name = format!("{name}.test.{}", std::process::id());
+    }
+    let name = CFString::from_str(&name);
     let running = || CFMessagePort::new_remote(None, Some(&name)).is_some();
     if running() {
         return None;
@@ -226,7 +229,7 @@ mod tests {
     #[test]
     fn only_one_instance() {
         let first = super::acquire(false)
-            .expect("第一个实例应该能运行（是不是已经有 Airhand 在运行？）");
+            .expect("第一个实例应该能运行");
         assert!(super::acquire(false).is_none(), "第二个实例不应该运行");
         drop(first);
         assert!(super::acquire(false).is_some(), "第一个实例退出后应该可以再运行");
