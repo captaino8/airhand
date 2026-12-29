@@ -918,7 +918,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         if let scale = view.window?.screen.scale {
             var size = view.bounds.size
             if !session.viewOnly && session.os.isPhone && app.settings.navKeys &&
-                !NavKeysBar.supported(session.hello?.actions ?? []).isEmpty {
+                (session.hello?.actions.contains(.back) ?? false) {
                 size.height -= 52 + view.safeAreaInsets.bottom
             }
             session.setViewport(.init(size: CGSize(width: size.width * scale, height: size.height * scale),
