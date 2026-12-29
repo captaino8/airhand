@@ -1101,6 +1101,7 @@ mod tests {
         let (_tx, mut rx) = mpsc::unbounded_channel();
         let (reads, mut requests) = mpsc::channel(1);
         let mut seen = false;
+        let mut trust = None;
         let link = talk(
             pipe,
             &tray,
@@ -1108,6 +1109,7 @@ mod tests {
             &mut requests,
             &mut seen,
             Default::default(),
+            &mut trust,
         );
         let check = async {
             let (reply, answer) = oneshot::channel();
