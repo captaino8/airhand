@@ -6,7 +6,7 @@ import { pageFullscreen } from "./keyboard-lock";
 import { resolveSession, type SessionDefaults, type SessionOverrides } from "./session-defaults";
 import { OS } from "./platform";
 import { RemoteSession, type DesktopMode } from "./session";
-import { emptyDraft, isDesktop, lookupDevicePref, selectedRelay, store, type Session } from "./store";
+import { emptyDraft, isDesktop, lookupDevicePref, prefCode, selectedRelay, store, type Session } from "./store";
 import type { TerminalSession } from "./terminal";
 import { persistDeviceSessionPref } from "../custom/account-prefs-sync";
 
@@ -123,7 +123,7 @@ export async function openSession(code: string, settings: QualitySettings, opts:
   try {
     s = new RemoteSession(target, code, settings, saved, opts.pairing, mode, extension);
     // 恢复按设备记住的桌面会话偏好（分辨率、声音、自动静音、自动防窥）
-    const devPref = lookupDevicePref(saved?.hostKey ?? opts.hostKey, code);
+    const devPref = lookupDevicePref(saved?.hostKey ?? opts.hostKey, prefCode(target.server, code));
     if (devPref && mode === "desktop") {
       s.applyInitialDevicePrefs(devPref);
     }
@@ -146,8 +146,9 @@ export async function openSession(code: string, settings: QualitySettings, opts:
   s.onSettingsChange = rememberQuality;
   s.onInputSettingsChange = rememberInputSettings;
   s.onSessionPrefsChange = (sess, patch) => {
-    store.patchDevicePrefLocal(sess.hostKey, sess.code, patch);
-    persistDeviceSessionPref(sess.hostKey, sess.code, patch);
+    const own = prefCode(sess.server, sess.code);
+    store.patchDevicePrefLocal(sess.hostKey, own, patch);
+    persistDeviceSessionPref(sess.hostKey, own, patch);
   };
   if (api.kind === "desktop" && sessionDefaults?.autoFullscreen) s.whenPictured(() => {
     // 错过就算了：不在后台抢焦点，也不关掉已经打开的全屏。
@@ -156,7 +157,7 @@ export async function openSession(code: string, settings: QualitySettings, opts:
 }
 
 /** 改一台设备对会话默认值的覆盖，下次打开会话时生效。 */
-export function setSessionOverrides(hostKey: string | null | undefined, code: string, session: SessionOverrides) {
+export function setSessionOverrides(hostKey: string | null | undefined, code: string | null, session: SessionOverrides) {
   store.patchDevicePrefLocal(hostKey, code, { session });
   persistDeviceSessionPref(hostKey, code, { session });
 }
@@ -313,8 +314,9 @@ function rememberTerminal(s: TerminalSession) {
 function rememberQuality(s: RemoteSession) {
   setDevices(devices.patchDevice(store.get().devices, s, { quality: s.settings }));
   store.setDefaultQuality(s.settings);
-  store.patchDevicePrefLocal(s.hostKey, s.code, { quality: s.settings });
-  persistDeviceSessionPref(s.hostKey, s.code, { quality: s.settings });
+  const own = prefCode(s.server, s.code);
+  store.patchDevicePrefLocal(s.hostKey, own, { quality: s.settings });
+  persistDeviceSessionPref(s.hostKey, own, { quality: s.settings });
 }
 
 /** 输入偏好按设备记住（只更新已经记下的） */

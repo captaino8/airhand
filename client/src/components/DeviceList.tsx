@@ -7,7 +7,7 @@ import { getLang, useT } from "../lib/i18n";
 import { sessionStateText } from "../lib/messages";
 import { matchPreset, presetName } from "../lib/presets";
 import type { DesktopMode, RemoteSession } from "../lib/session";
-import { isDesktop, resolveInitialQuality, selectedRelay, useSession, useStore } from "../lib/store";
+import { isDesktop, prefCode, resolveInitialQuality, selectedRelay, useSession, useStore } from "../lib/store";
 import { markFilesOnlyLaunch } from "../custom/phase3-api";
 import devicesIllustration from "./devices.svg";
 import { IconAppWindow, IconExtension, IconEye, IconHistory, IconMonitor, IconPencil, IconSearch, IconSettings, IconTerminal, IconTrash } from "./Icons";
@@ -208,7 +208,7 @@ function DeviceItem({ device, online, session, disabled, mode, onOpen, onFiles, 
           </div>
         </>
       )}
-      {overriding && <SessionOverrideDialog title={title} hostKey={device.hostKey} code={device.code} onClose={() => setOverriding(false)} />}
+      {overriding && <SessionOverrideDialog title={title} hostKey={device.hostKey} code={prefCode(device.server, device.code)} onClose={() => setOverriding(false)} />}
     </li>
   );
 }

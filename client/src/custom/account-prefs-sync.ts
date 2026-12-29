@@ -138,7 +138,8 @@ export function ingestCloudDevices(list: CloudDevice[]): Record<string, SavedDev
     const slot = parseDeviceDesktopSlot(d.config);
     if (slot) {
       if (hk) extracted[`hk:${hk}`] = slot;
-      if (d.controlCode) extracted[`code:${d.controlCode}`] = slot;
+      // 控制码在别的服务器上可能是另一台设备，有公钥就不按码记
+      else if (d.controlCode) extracted[`code:${d.controlCode}`] = slot;
     }
   }
   if (Object.keys(extracted).length > 0) {
@@ -269,7 +270,7 @@ export function persistDeviceSessionPref(
     void phase2Api.qualityPrefsSave({ devicePrefs: map }).catch(() => {});
   }
   if (!signedInCache) return;
-  const cloudDev = (hk && cloudDevicesByHostKey.get(hk)) || (c && cloudDevicesByCode.get(c)) || null;
+  const cloudDev = (hk ? cloudDevicesByHostKey.get(hk) : c && cloudDevicesByCode.get(c)) || null;
   if (!cloudDev) return;
 
   const clean: Record<string, unknown> = {};

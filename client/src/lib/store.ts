@@ -294,6 +294,9 @@ export function loadDefaultQuality(): QualitySettings | null {
   }
 }
 
+/** 控制码只在一台服务器里唯一。按码记的偏好只属于主服务器，别的服务器只认设备公钥。 */
+export const prefCode = (server: string, code: string) => (server === state.servers[0]?.server ? code : null);
+
 /** 查找某台设备记住的桌面会话偏好（优先按 hostKey，再按控制码） */
 export function lookupDevicePref(
   hostKey?: string | null,

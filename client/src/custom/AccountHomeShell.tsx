@@ -2,13 +2,14 @@
 // Keeps upstream ConnectCard / DeviceList / ThisDevice intact to minimize rebase conflicts.
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, type HostState } from "../lib/api";
-import { cancelConnect, fmtCode, hostAction, openSession, openTerminal } from "../lib/actions";
+import { cancelConnect, fmtCode, hostAction, openSession, openTerminal, setSessionOverrides } from "../lib/actions";
+import { overridesForCloud, type SessionOverrides } from "../lib/session-defaults";
 import { bestCodec } from "../lib/codec";
 import { requestsPairing } from "../lib/connection-form";
 import { problemText } from "../lib/messages";
 import { presetSettings } from "../lib/presets";
-import { resolveInitialQuality, store, useStore } from "../lib/store";
-import { SessionOverrideFields } from "../components/SessionDefaults";
+import { prefCode, resolveInitialQuality, store, useStore } from "../lib/store";
+import { SessionOverrideFields, savedOverrides } from "../components/SessionDefaults";
 import { markFilesOnlyLaunch } from "./phase3-api";
 import {
   isDesktopCustomAvailable,
@@ -112,6 +113,7 @@ export function AccountHomeShell({
   const [editTarget, setEditTarget] = useState<CloudDevice | null>(null);
   const [editAlias, setEditAlias] = useState("");
   const [editGroup, setEditGroup] = useState("");
+  const [editSession, setEditSession] = useState<SessionOverrides | null>(null);
 
   // In-app account password change modal
   const [pwdModalOpen, setPwdModalOpen] = useState(false);
@@ -413,7 +415,7 @@ export function AccountHomeShell({
     if (hostKey && hostKey.length === 64 && existing && !existing.hostKey) {
       existing.hostKey = hostKey;
     }
-    const q = resolveInitialQuality(existing?.quality, preset, decoders, hostKey, code);
+    const q = resolveInitialQuality(existing?.quality, preset, decoders, hostKey, prefCode(relay, code));
     if (filesOnly) {
       markFilesOnlyLaunch(code);
       void openSession(
@@ -603,6 +605,7 @@ export function AccountHomeShell({
     setEditTarget(d);
     setEditAlias(d.alias ?? "");
     setEditGroup(d.groupName ?? "");
+    setEditSession(null);
   };
 
   const handleSaveDeviceMeta = async (e: React.FormEvent) => {
@@ -615,9 +618,11 @@ export function AccountHomeShell({
         editTarget.id,
         editAlias.trim(),
         editGroup.trim(),
+        editSession && { desktop: { session: overridesForCloud(editSession) } },
       );
+      if (editSession) setSessionOverrides(editTarget.hostKey, null, editSession);
       setEditTarget(null);
-      setMsg({ tone: "good", text: "设备备注与分组已更新" });
+      setMsg({ tone: "good", text: "设备设置已更新" });
       await refreshAll();
     } catch (err) {
       setMsg({ tone: "bad", text: `更新设备信息失败：${String(err)}` });
@@ -1759,7 +1764,8 @@ export function AccountHomeShell({
                 placeholder="默认：我的云设备"
               />
             </label>
-            {!isSelfDevice(editTarget) && <SessionOverrideFields hostKey={editTarget.hostKey} code={editTarget.controlCode} />}
+            {!isSelfDevice(editTarget) && <SessionOverrideFields
+              value={editSession ?? savedOverrides(editTarget.hostKey, null)} onChange={setEditSession} />}
             <div className="custom-form-row" style={{ justifyContent: "space-between", marginTop: 4 }}>
               {!isSelfDevice(editTarget) ? (
                 <button

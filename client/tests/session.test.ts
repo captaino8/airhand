@@ -1514,7 +1514,7 @@ test("后台限速：按当前画质计算整数 kbps，不低于协议下限，
 function storeHarness(api: object = {}) {
   const source = fs.readFileSync(new URL("../src/lib/store.ts", import.meta.url), "utf8")
     .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, "");
-  return vm.runInNewContext(stripTypeScriptTypes(source).replace(/\bexport\s+/g, "") + "\n({store, observeServer, selectedRelay, visibleRelay})", {
+  return vm.runInNewContext(stripTypeScriptTypes(source).replace(/\bexport\s+/g, "") + "\n({store, observeServer, selectedRelay, visibleRelay, prefCode, lookupDevicePref})", {
     api, sameDevice, decoderSupport, CODEC_CHOICES, SESSION_DEFAULTS, resolveSession,
     DEFAULT_PRESET: "balanced", TOOLBAR_EDGES: [], ENHANCE_LEVELS: [], SCROLL_STYLES: [],
   });
@@ -2579,4 +2579,22 @@ test("第一帧只通知一次，关掉的会话不通知", () => {
   closed.disposed = true;
   closed.markPictured();
   assert.equal(n, 1);
+});
+
+test("两台服务器上控制码相同：按码记的偏好只属于主服务器，别的服务器只认公钥", () => {
+  const link = { ...{ serverSettings: { open: () => ({}) } } };
+  const { store, prefCode, lookupDevicePref } = storeHarness(link);
+  const app = { server: "a:4433" };
+  store.configureServers(app, { ...app, fingerprint: "", relays: [{ name: "B", server: "b:4433", fingerprint: "" }] });
+  const key = "ab".repeat(32);
+  const save = (server: string, hostKey: string | null, clipboard: boolean) =>
+    store.patchDevicePrefLocal(hostKey, prefCode(server, "123456"), { session: { clipboard } });
+  const load = (server: string, hostKey: string | null) =>
+    plain(lookupDevicePref(hostKey, prefCode(server, "123456")))?.session.clipboard ?? null;
+  save("a:4433", null, false);
+  assert.equal(load("a:4433", null), false);
+  assert.equal(load("b:4433", null), null);
+  save("b:4433", key, true);
+  assert.equal(load("b:4433", key), true);
+  assert.equal(load("a:4433", null), false, "另一台服务器的设备不能改掉主服务器的");
 });

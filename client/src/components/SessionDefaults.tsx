@@ -1,4 +1,4 @@
-import { useEffect, useId } from "react";
+import { useEffect, useId, useState } from "react";
 import { setSessionOverrides } from "../lib/actions";
 import { api } from "../lib/api";
 import { useT } from "../lib/i18n";
@@ -43,14 +43,16 @@ export function SessionDefaultRows() {
   ));
 }
 
-/** 一台设备的覆盖。改了立即保存，下次打开会话时生效。 */
-export function SessionOverrideFields({ hostKey, code }: { hostKey?: string | null; code: string }) {
+export const savedOverrides = (hostKey: string | null | undefined, code: string | null): SessionOverrides =>
+  parseSessionOverrides(lookupDevicePref(hostKey, code)?.session) ?? {};
+
+/** 一台设备的覆盖。只编辑，由所在的弹窗保存。 */
+export function SessionOverrideFields({ value: own, onChange: save }: {
+  value: SessionOverrides; onChange: (next: SessionOverrides) => void;
+}) {
   const t = useT();
   const text = useValueText();
   const defaults = useStore((s) => s.sessionDefaults);
-  useStore((s) => s.devicePrefs);
-  const own = parseSessionOverrides(lookupDevicePref(hostKey, code)?.session) ?? {};
-  const save = (next: SessionOverrides) => setSessionOverrides(hostKey, code, next);
   return (
     <>
       {ITEMS.map(({ key, values }) => (
@@ -78,9 +80,10 @@ export function SessionOverrideFields({ hostKey, code }: { hostKey?: string | nu
 }
 
 export function SessionOverrideDialog({ title, hostKey, code, onClose }: {
-  title: string; hostKey?: string | null; code: string; onClose: () => void;
+  title: string; hostKey?: string | null; code: string | null; onClose: () => void;
 }) {
   const t = useT();
+  const [draft, setDraft] = useState(() => savedOverrides(hostKey, code));
   const id = useId();
   useEffect(() => {
     const key = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
@@ -91,9 +94,13 @@ export function SessionOverrideDialog({ title, hostKey, code, onClose }: {
     <div className="custom-modal-backdrop" onClick={onClose}>
       <div className="custom-modal" role="dialog" aria-modal="true" aria-labelledby={id} onClick={(e) => e.stopPropagation()}>
         <h3 id={id}>{t("sessionDefaults.title")} · {title}</h3>
-        <SessionOverrideFields hostKey={hostKey} code={code} />
+        <SessionOverrideFields value={draft} onChange={setDraft} />
         <div className="custom-form-row" style={{ justifyContent: "flex-end" }}>
-          <button type="button" className="primary-btn small" autoFocus onClick={onClose}>{t("sessionDefaults.done")}</button>
+          <button type="button" className="ghost-btn small" onClick={onClose}>{t("confirm.cancel")}</button>
+          <button type="button" className="primary-btn small" autoFocus onClick={() => {
+            setSessionOverrides(hostKey, code, draft);
+            onClose();
+          }}>{t("sessionDefaults.save")}</button>
         </div>
       </div>
     </div>
