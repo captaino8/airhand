@@ -19,6 +19,8 @@
 
 #[cfg(any(windows, target_os = "linux"))]
 mod av1;
+#[cfg(any(windows, target_os = "linux"))]
+mod av1_high;
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(windows)]
@@ -257,7 +259,7 @@ pub fn available_codecs() -> Vec<Codec> {
                 }
             }
             #[cfg(any(windows, target_os = "linux"))]
-            list.push(Codec::Riv);
+            list.extend([Codec::AV1High, Codec::Riv]);
             info!(?list, "available codecs");
             list
         })
@@ -402,7 +404,19 @@ impl Encoder {
                 }
                 break;
             }
-            if !allow_hw || codec == Codec::AV1High {
+            // 现有硬件入口都只接收 4:2:0，不能用它们来满足真彩请求。
+            if codec == Codec::AV1High {
+                #[cfg(any(windows, target_os = "linux"))]
+                match av1_high::Av1HighEncoder::new(size(codec), s.fps, kbps) {
+                    Ok(e) => {
+                        inner = Some(Box::new(e));
+                        break;
+                    }
+                    Err(e) => warn!("AV1 4:4:4 encoder unavailable: {e:#}"),
+                }
+                continue;
+            }
+            if !allow_hw {
                 continue;
             }
             if codec != Codec::H264 && !available_codecs().contains(&codec) {
@@ -729,6 +743,32 @@ mod tests {
         assert_eq!(next.video(), None);
         assert_ne!(next.id(), session.id());
     }
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn true_color_does_not_require_hardware_or_reuse_a_420_encoder() {
+        let frame = synthetic(640, 360);
+        let mut s = QualitySettings {
+            codec: Codec::AV1High,
+            max_short: 270,
+            ..Default::default()
+        };
+        for allow_hw in [false, true] {
+            let mut enc = Encoder::new(&frame, &s, 4000, allow_hw, true).unwrap();
+            let info = enc.info();
+            assert_eq!(info.codec, Codec::AV1High);
+            assert!(!info.hardware && !enc.uses_gpu());
+            assert_eq!((info.width, info.height), (480, 270));
+            assert!(enc.encode(&frame, true).unwrap().unwrap().key);
+            assert!(enc.compatible(&frame, &s));
+            for codec in [Codec::H264, Codec::AV1] {
+                assert!(!enc.compatible(&frame, &QualitySettings { codec, ..s }));
+            }
+        }
+        s.codec = Codec::AV1;
+        let main = Encoder::new(&frame, &s, 4000, false, false).unwrap();
+        assert_eq!(main.info().codec, Codec::H264, "never auto-select 4:4:4");
+    }
+
     #[test]
     fn scaled_av1_uses_the_size_of_the_selected_encoder() {
         let frame = synthetic(1280, 720);

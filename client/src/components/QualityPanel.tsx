@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { watchLocalScreen } from "../lib/actions";
 import type { Codec, QualitySettings, VirtualDisplaySettings } from "../lib/api";
 import { useT } from "../lib/i18n";
-import { CODEC_PRIORITY, codecUsable } from "../lib/codec";
+import { CODEC_CHOICES, CODEC_PRIORITY, codecUsable } from "../lib/codec";
 import { localScreenScale, screenResolution } from "../lib/connection-form";
 import { effectiveScale, isReduced } from "../lib/host-resolution";
 import { ENHANCE_LEVELS } from "../lib/enhance";
@@ -450,7 +450,7 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
 
             <Label text={t("quality.codec")} />
             <div className="segmented">
-              {[...CODEC_PRIORITY, ...(codecOk("riv") ? (["riv"] as Codec[]) : [])].map((c) => {
+              {CODEC_CHOICES.filter((c) => CODEC_PRIORITY.includes(c) || codecOk(c)).map((c) => {
                 const ok = codecOk(c);
                 const why = !decoders.includes(c) ? t("quality.noDecoder") : t("quality.noEncoder");
                 return (
