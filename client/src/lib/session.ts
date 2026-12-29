@@ -73,6 +73,7 @@ import { RECOVERS, type SessionNotice } from "./messages";
 import { CODEC_LABEL } from "./presets";
 import { store } from "./store";
 import { fitSize, viewMaxShort } from "./fit";
+import { hasDrifted } from "./host-resolution";
 import { renderPlan, type Area } from "./enhance";
 import { hitTest, layoutTiles, placeDisplays, type Rect } from "./screens";
 import { Popout } from "./popout";
@@ -984,7 +985,9 @@ export class RemoteSession implements GamepadTarget {
             cur.follow !== pref.follow ||
             cur.width !== pref.width ||
             cur.height !== pref.height ||
-            cur.scale !== pref.scale;
+            cur.scale !== pref.scale ||
+            // 本机记着的选择已由 syncVirtualDisplay 恢复，不重复发
+            (!this.virtualDisplayChoice && this.hostPlatform === "mac" && hasDrifted(ev.status));
           if (differs && (pref.follow || pref.width > 0 || (pref.width === 0 && cur.width > 0))) {
             this.command({ cmd: "virtualDisplay", sid: this.sid!, settings: pref });
           }
@@ -1870,7 +1873,8 @@ export class RemoteSession implements GamepadTarget {
     const apply = (settings: VirtualDisplaySettings) => {
       this.restoreDisplayPending = false;
       if (last.width === settings.width && last.height === settings.height
-        && last.scale === settings.scale && last.follow === settings.follow) return;
+        && last.scale === settings.scale && last.follow === settings.follow
+        && !(this.hostPlatform === "mac" && hasDrifted(status))) return;
       last = settings;
       this.command({ cmd: "virtualDisplay", sid, settings });
     };

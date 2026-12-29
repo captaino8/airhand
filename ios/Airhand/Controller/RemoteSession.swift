@@ -9,6 +9,13 @@ struct VirtualDisplayStatus {
     let state: String
     let width, height, actualScale: Int
     var editable: Bool { state != "shared" && state != "applying" }
+    /// 被控端记着的请求和实际的桌面对不上（和 client/src/lib/host-resolution.ts 的 hasDrifted 一致）
+    var drifted: Bool {
+        guard state == "ready", size.width > 0, width > 0 else { return false }
+        func off(_ want: Int, _ got: Int) -> Bool { abs(want - got) > want / 20 + 8 }
+        if off(size.width, width) || off(size.height, height) { return true }
+        return actualScale > 0 && scale >= 100 && (scale >= 150) != (actualScale >= 150)
+    }
 
     init?(_ v: JSON) {
         guard let settings = v.obj("settings"), let state = v.str("state") else { return nil }
@@ -296,6 +303,8 @@ final class RemoteSession {
                     self.lockState = nil
                     self.extensionState = nil
                     self.virtualDisplay = nil
+                    // 重连后被控端可能已经换回默认的分辨率：再恢复一次
+                    self.appliedSavedVirtualDisplay = false
                     self.extensionRotatable = false
                     self.extensionPositionSupported = false
                     self.extensionShared = false
@@ -580,7 +589,7 @@ final class RemoteSession {
                    let pref = self.initialVirtualDisplayPref {
                     self.appliedSavedVirtualDisplay = true
                     let target = ExtensionResolution(width: pref.width, height: pref.height, follow: pref.follow)
-                    if st.size != target || (self.os == .windows && st.scale != pref.scale) {
+                    if st.size != target || (self.os == .windows && st.scale != pref.scale) || (self.os == .mac && st.drifted) {
                         if target.follow || target.valid || (target.width == 0 && st.size.valid) {
                             self.command { Commands.virtualDisplay($0, target, pref.scale) }
                         }

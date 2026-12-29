@@ -9,6 +9,7 @@ import { rivVideoMask } from "../src/lib/riv.ts";
 import { extensionResolution, oriented, validVirtualLayout } from "../src/lib/connection-form.ts";
 import { renderPlan } from "../src/lib/enhance.ts";
 import { fitSize, stricter, viewMaxShort } from "../src/lib/fit.ts";
+import { hasDrifted } from "../src/lib/host-resolution.ts";
 import * as media from "../src/lib/media.ts";
 import { hitTest, layoutTiles, placeDisplays } from "../src/lib/screens.ts";
 import { RemoteInput } from "../src/lib/input.ts";
@@ -60,7 +61,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
   const timers: (() => void)[] = [];
   const storeState: any = { enhance: "off", ...decoderSupport(["h264", "h265"], []), softwareCursor: false };
   const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt, oriented, extensionResolution, validVirtualLayout, OS: "win",
-    fitSize, stricter, viewMaxShort, renderPlan, media, hitTest, layoutTiles, placeDisplays, RemoteInput, devicePixelRatio: 1,
+    fitSize, stricter, viewMaxShort, hasDrifted, renderPlan, media, hitTest, layoutTiles, placeDisplays, RemoteInput, devicePixelRatio: 1,
     codecUsable: () => true, bestCodec: () => "h264", rivVideoMask,
     RECOVERS: { captureRecovered: "captureFailed", audioRecovered: "audioFailed" },
     store: { get: () => storeState, setWebDecoders: (web: any) =>
@@ -1988,6 +1989,26 @@ test("虚拟屏布局需要独占普通桌面，早到的能力只恢复一次�
   h.event(layoutReport("prepared"));
   h.event(displayReport("prepared"));
   assert.deepEqual(sent().slice(1), [["virtualLayout", 7, []], ["virtualDisplay", 7, custom]]);
+});
+
+test("重连时 Mac 的实际分辨率和记着的请求对不上就重新应用一次，Windows 不追着读数重发", async () => {
+  const settings = { width: 3840, height: 2160, scale: 100, follow: false };
+  for (const [platform, account, drifted, count] of [
+    ["mac", false, true, 1], ["mac", true, true, 1], ["mac", false, false, 0], ["windows", false, true, 0],
+  ] as const) {
+    const h = sessionHarness(async () => granted);
+    const s = h.create("desktop", undefined, account ? {} : { virtualDisplay: settings });
+    if (account) s.applyInitialDevicePrefs({ virtualDisplay: settings });
+    const sent = () => h.calls.filter(c => c[0] === "virtualDisplay");
+    const report = () => h.event({ type: "virtualDisplay", status: { settings, state: "ready",
+      ...(drifted ? { width: 5120, height: 2880, scale: 200 } : { width: 3840, height: 2160, scale: 100 }) } });
+    await s.start();
+    h.event({ ...windowsHello, platform });
+    report();
+    report();
+    assert.equal(sent().length, count, `${platform} ${account} ${drifted}`);
+    if (count) assert.deepEqual(plain(sent()[0][2]), settings);
+  }
 });
 
 test("旧端、仅观看、错误的布局和已撤回的能力都不能主动建屏，单屏跟随不打断多屏", async () => {

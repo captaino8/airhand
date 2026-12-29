@@ -17,3 +17,15 @@ export function isReduced(status: Pick<VirtualDisplayStatus, "settings" | "state
   const { settings, state, width, height } = status;
   return state === "ready" && width > 0 && settings.width > 0 && (width < settings.width || height < settings.height);
 }
+
+/**
+ * 被控端记着的请求和实际的桌面对不上（例如请求还是 4K 100%，物理屏却被换回了 5K 200%）。
+ * 允许的误差和 Mac 被控端挑模式时一样；跟随主机、还没读到实际值、正在切换时都不算
+ */
+export function hasDrifted(status: Pick<VirtualDisplayStatus, "settings" | "state" | "width" | "height" | "scale">): boolean {
+  const { settings, state, width, height, scale } = status;
+  if (state !== "ready" || settings.width === 0 || width === 0) return false;
+  const off = (want: number, got: number) => Math.abs(want - got) > Math.floor(want / 20) + 8;
+  if (off(settings.width, width) || off(settings.height, height)) return true;
+  return scale > 0 && settings.scale >= 100 && (settings.scale >= 150) !== (scale >= 150);
+}
