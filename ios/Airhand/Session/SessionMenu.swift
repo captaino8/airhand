@@ -744,14 +744,6 @@ struct QualityPage: View {
         }
     }
 
-    private var nativeDisplaySubtitle: String {
-        if let d = session.displays.first(where: { $0.index == session.currentDisplay }) ?? session.displays.first,
-           d.width > 0, d.height > 0 {
-            return "原生 \(d.width)×\(d.height)"
-        }
-        return "不修改电脑屏幕"
-    }
-
     private func resolutionSection(_ vd: VirtualDisplayStatus) -> some View {
         let followActive = vd.size.follow
         let defaultActive = !vd.size.follow && !vd.size.valid
@@ -782,7 +774,7 @@ struct QualityPage: View {
                 }
                 resolutionModeButton(
                     title: "主机原始分辨率",
-                    subtitle: nativeDisplaySubtitle,
+                    subtitle: "恢复主机默认",
                     active: defaultActive,
                     disabled: !vd.editable
                 ) {

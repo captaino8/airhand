@@ -3,7 +3,8 @@ import { watchLocalScreen } from "../lib/actions";
 import type { Codec, QualitySettings, VirtualDisplaySettings } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { CODEC_PRIORITY, codecUsable } from "../lib/codec";
-import { screenResolution } from "../lib/connection-form";
+import { localScreenScale, screenResolution } from "../lib/connection-form";
+import { effectiveScale } from "../lib/host-resolution";
 import { ENHANCE_LEVELS } from "../lib/enhance";
 import { CODEC_LABEL, PRESETS, codecHint, matchPreset, presetDesc, presetName, presetSettings, type PresetId } from "../lib/presets";
 import type { RemoteSession } from "../lib/session";
@@ -86,7 +87,7 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
   const accountSignedIn = useStore((st) => st.accountSignedIn);
   const [draftKbps, setDraftKbps] = useState(s.settings.bitrateKbps);
   const [localScreenSize, setLocalScreenSize] = useState(screenResolution);
-  const [retina2x, setRetina2x] = useState(() => (s.virtualDisplay?.settings.scale ?? 200) >= 150);
+  const [retina2x, setRetina2x] = useState(() => (effectiveScale(s.virtualDisplay) || 200) >= 150);
   const [winScale, setWinScale] = useState<number>(() => s.virtualDisplay?.settings.scale || 1);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const timer = useRef<number | undefined>(undefined);
@@ -103,11 +104,13 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
 
   useEffect(() => watchLocalScreen(setLocalScreenSize), []);
   useEffect(() => setDraftKbps(cur.bitrateKbps), [cur.bitrateKbps]);
+  // 跟随主机、自动缩放时请求里没有百分比：开关照实际生效的缩放显示
+  const vdScale = effectiveScale(vd);
   useEffect(() => {
-    if (vd && vd.settings.scale > 0) {
-      setRetina2x(vd.settings.scale >= 150);
-      setWinScale(vd.settings.scale);
-    }
+    if (vdScale > 0) setRetina2x(vdScale >= 150);
+  }, [vdScale]);
+  useEffect(() => {
+    if (vd && vd.settings.scale > 0) setWinScale(vd.settings.scale);
   }, [vd?.settings.scale]);
 
   const flushBitrate = () => {
@@ -261,7 +264,8 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
                   applyHostResolution({
                     width: localScreenSize.width,
                     height: localScreenSize.height,
-                    scale: 1,
+                    // Mac 被控端把 1（自动）当成优先 HiDPI，1x 的 4K 屏会只剩 1920×1080 的工作区
+                    scale: isMacHost ? localScreenScale() : 1,
                     follow: true,
                   })
                 }
@@ -278,12 +282,7 @@ export function QualityPanel({ s, onClose }: { s: RemoteSession; onClose: () => 
                 }
               >
                 <span className="qp-res-main">主机原始分辨率</span>
-                <span className="qp-res-sub">
-                  {(() => {
-                    const d = s.displays.find((x) => x.index === s.currentDisplay) ?? s.displays[0];
-                    return d && d.width > 0 ? `${d.width}×${d.height}` : "不改变被控端";
-                  })()}
-                </span>
+                <span className="qp-res-sub">恢复主机默认</span>
               </button>
             </div>
 

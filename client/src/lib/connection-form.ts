@@ -80,6 +80,11 @@ export function screenResolution() {
   return type ? oriented(size, type.startsWith("landscape")) : size;
 }
 
+/** 本机屏幕的缩放，取 Mac 被控端支持的两档：1x 为 100，HiDPI 为 200 */
+export function localScreenScale(): 100 | 200 {
+  return (globalThis.devicePixelRatio || 1) >= 1.5 ? 200 : 100;
+}
+
 export function extensionResolution(draft: ResolutionDraft, screen = screenResolution()) {
   if (!draft.local && (!/^\d+$/.test(draft.width) || !/^\d+$/.test(draft.height))) return null;
   const size = draft.local ? screen : { width: Number(draft.width), height: Number(draft.height) };
