@@ -58,6 +58,8 @@ In the GitHub repository under **Settings → Secrets and variables → Actions*
 
 Before uploading, the workflow generates `Airhand-update.json` and signs the UTF-8 bytes of `payload` (repository, version, pre-release flag, installer names, sizes and SHA-256 hashes) using ECDSA P-256 / SHA-256. Clients use the API for discovery only and verify the manifest before offering an update. Even a direct connection never falls back to GitHub digests if the manifest is missing or invalid.
 
+A macOS DMG built locally and uploaded later is missing from the manifest, so Mac clients with a public key refuse the update. After uploading the DMG, run **Actions → Re-sign update manifest → Run workflow** with the tag (such as `v1.2.3`). It signs the manifest again and refreshes `SHA256SUMS.txt`. The workflow only appears once it is on the default branch. Replace any copy of the manifest in the account server's `/updates/` mirror too.
+
 Leaving both unset keeps direct-only updates with no proxy setting. A missing half or mismatched keys block publication. Bootstrap by installing a build with the public key directly or through a trusted channel. Keep the same pair for every release: replacing or losing the private key prevents installed clients from verifying future updates. Older builds still work directly; iOS is unchanged.
 
 ### Build

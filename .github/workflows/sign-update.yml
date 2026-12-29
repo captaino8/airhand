@@ -1,0 +1,57 @@
+# 本地构建的 macOS DMG 上传到 Release 之后运行一次：重新签名更新清单、重新生成校验和。
+# 只有默认分支上的 workflow 才能在 Actions 页面手动运行。
+name: Re-sign update manifest
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (vX.Y.Z)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  sign:
+    name: Sign
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    env:
+      TAG: ${{ inputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Download the release
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] || { echo "::error::Invalid tag"; exit 1; }
+          echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
+          gh release download "$TAG" --dir dist
+          rm -f dist/Airhand-update.json dist/SHA256SUMS.txt
+          [ -f "dist/Airhand_${TAG#v}_macos-arm64.dmg" ] || { echo "::error::Upload the macOS DMG first"; exit 1; }
+
+      - name: Sign the update manifest
+        env:
+          AIRHAND_UPDATE_REPO: ${{ github.repository }}
+          AIRHAND_UPDATE_PUBLIC_KEY: ${{ vars.AIRHAND_UPDATE_PUBLIC_KEY }}
+          AIRHAND_UPDATE_PRIVATE_KEY: ${{ secrets.AIRHAND_UPDATE_PRIVATE_KEY }}
+        run: node .github/scripts/sign-update.mjs sign dist
+
+      - name: Upload
+        run: |
+          (cd dist && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          files=(dist/SHA256SUMS.txt)
+          [ -f dist/Airhand-update.json ] && files+=(dist/Airhand-update.json)
+          gh release upload "$TAG" "${files[@]}" --clobber

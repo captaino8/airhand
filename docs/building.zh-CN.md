@@ -58,6 +58,8 @@ node .github/scripts/sign-update.mjs keygen ../airhand-update-private.pem
 
 发布流程在上传前生成 `Airhand-update.json`，用 ECDSA P-256 / SHA-256 签名 `payload` 的 UTF-8 原文（仓库、版本、预发布标记、各安装包名、大小和 SHA-256）。客户端只用 API 发现候选版本，验证清单后才提示可更新。无论是否走加速，清单缺失或验签失败都不回退到 GitHub 的摘要。
 
+macOS DMG 在本地构建、之后才上传时，清单里没有它，内置公钥的 Mac 客户端会拒绝更新。上传 DMG 后，在 **Actions → Re-sign update manifest → Run workflow** 填入 tag（例如 `v1.2.3`）运行一次，它会重新签名清单并更新 `SHA256SUMS.txt`。这个 workflow 要先合并到默认分支才会出现。账号服务器的 `/updates/` 镜像里有清单副本的，也要一起换成新的。
+
 两项都不配仍可发布，但只支持直连，不显示加速选项；只配了一项或密钥不匹配会阻止发布。首次启用要先通过直连或可信渠道安装内置公钥的版本。以后每次发版都要沿用同一对密钥；更换或丢失私钥后，已发布客户端将无法验证后续更新。旧客户端仍可直连，iOS 不受影响。
 
 ### 构建
