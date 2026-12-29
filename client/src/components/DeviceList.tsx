@@ -139,7 +139,9 @@ function DeviceItem({ device, session, disabled, mode, onOpen, onFiles, onApp, o
   return (
     <li className={`device-item ${session ? "open" : ""}`}>
       {editing ? (
-        <div className="device-meta">
+        <div className="device-editing">
+          <span className="avatar"><Icon size={19} /></span>
+          <div className="device-meta">
           <input className="device-rename" autoFocus defaultValue={title} maxLength={60} aria-label={t("devices.rename")}
             onFocus={(e) => e.currentTarget.select()}
             onKeyDown={(e) => {
@@ -155,6 +157,7 @@ function DeviceItem({ device, session, disabled, mode, onOpen, onFiles, onApp, o
               setEditing(false);
             }} />
           {meta}
+          </div>
         </div>
       ) : (
         <>

@@ -369,6 +369,8 @@
 .device-open { min-width: 0; flex: 1; text-align: left; gap: 12px; padding: 0; min-height: 52px; border-radius: 8px; }
 .device-open:enabled:hover .device-name, .device-item .avatar { color: var(--primary); }
 .device-item .avatar { background: var(--accent-soft); box-shadow: none; }
+.device-editing { display: flex; align-items: center; min-width: 0; flex: 1; gap: 12px; min-height: 52px; }
+.device-editing .device-meta { flex: 1; min-width: 0; }
 .device-open:disabled { opacity: .7; }
 .device-meta { display: flex; flex-direction: column; flex: 1; min-width: 0; gap: 5px; }
 .device-name, .device-rename { font-weight: 600; }
