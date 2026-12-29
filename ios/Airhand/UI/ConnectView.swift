@@ -1025,6 +1025,14 @@ struct DeviceRow: View {
 
     private var connecting: Bool { app.connectingCode == device.code || app.connectingTerminal(device.code) }
 
+    private var online: Bool? {
+        guard !connecting, !waiting else { return nil }
+        if case .reconnecting = session?.phase { return nil }
+        if case .reconnecting = terminal?.phase { return nil }
+        if case .waitingHost = terminal?.phase { return nil }
+        return app.controller.deviceWatch.presence[device.id]
+    }
+
     var body: some View {
         Button {
             if waiting { return }
@@ -1032,6 +1040,16 @@ struct DeviceRow: View {
         } label: {
             HStack(spacing: 14) {
                 DeviceIcon(os: device.os)
+                    .overlay(alignment: .bottomTrailing) {
+                        if let online {
+                            Circle()
+                                .fill(online ? Theme.good : Color.gray)
+                                .frame(width: 13, height: 13)
+                                .overlay(Circle().strokeBorder(Theme.card, lineWidth: 2))
+                                .accessibilityHidden(true)
+                                .allowsHitTesting(false)
+                        }
+                    }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(device.title).font(.headline).foregroundStyle(Theme.text).lineLimit(1)
                     if waiting {
@@ -1065,6 +1083,7 @@ struct DeviceRow: View {
             .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(waiting ? Theme.warn.opacity(0.4) : Theme.stroke))
         }
         .buttonStyle(.plain)
+        .accessibilityValue(Text(verbatim: online.map { L.t($0 ? "device_online" : "device_offline") } ?? ""))
     }
 }
 
