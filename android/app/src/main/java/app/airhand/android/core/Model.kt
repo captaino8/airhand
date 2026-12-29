@@ -33,6 +33,8 @@ data class Quality(
     val maxShort: Int,
     val adaptive: Boolean = true,
     val codec: Codec = Codec.H264,
+    /** 本地偏好；发给被控端的始终是计算后的 maxShort。 */
+    val autoResolution: Boolean = false,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("fps", fps)
@@ -68,12 +70,16 @@ enum class Preset(val id: String, val fps: Int, val kbps: Int, val maxShort: Int
     NATIVE("native", 60, 30000, 0);
 
     fun quality(codec: Codec) =
-        Quality(fps, kbps, maxShort, true, codec)
+        Quality(fps, kbps, maxShort, true, codec, autoResolution = this != NATIVE)
 
     companion object {
         val DEFAULT = BALANCED
         fun of(id: String?) = entries.firstOrNull { it.id == id } ?: DEFAULT
-        fun match(q: Quality) = entries.firstOrNull { it.quality(q.codec) == q }
+        fun match(q: Quality) = entries.firstOrNull {
+            // 旧设置存的是固定上限，仍显示为原来的预设。
+            val p = it.quality(q.codec)
+            p == q || p.copy(autoResolution = false) == q
+        }
     }
 }
 

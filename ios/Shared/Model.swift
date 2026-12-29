@@ -25,9 +25,39 @@ struct Quality: Equatable, Codable {
     var maxShort: Int
     var adaptive = true
     var codec: Codec = .h264
+    /// 按显示区域缩小传输尺寸，不超过 maxShort。只在本机和账号偏好里保存，发给被控端的始终是算好的 maxShort。
+    var autoResolution = false
 
     var json: JSON {
         ["fps": fps, "bitrateKbps": kbps, "maxShort": maxShort, "adaptive": adaptive, "codec": codec.wire]
+    }
+}
+
+extension Quality {
+    /// 旧数据没有 autoResolution：当时保存的上限（包括表示原始的 0）继续按固定值处理。
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        fps = try c.decode(Int.self, forKey: .fps)
+        kbps = try c.decode(Int.self, forKey: .kbps)
+        maxShort = try c.decode(Int.self, forKey: .maxShort)
+        adaptive = try c.decode(Bool.self, forKey: .adaptive)
+        codec = try c.decode(Codec.self, forKey: .codec)
+        autoResolution = try c.decodeIfPresent(Bool.self, forKey: .autoResolution) ?? false
+    }
+
+    /// 切回自动时恢复预设的上限；改过帧率或码率的沿用现有上限。主机分辨率可调时不另设上限。
+    func automatic(hostResolution: Bool) -> Quality {
+        var q = self
+        q.maxShort = hostResolution ? 0 : (Preset.match(self, ignoreMaxShort: true)?.maxShort ?? maxShort)
+        q.autoResolution = true
+        return q
+    }
+
+    func fixed(_ short: Int) -> Quality {
+        var q = self
+        q.maxShort = short
+        q.autoResolution = false
+        return q
     }
 }
 
@@ -42,7 +72,8 @@ enum Preset: String, CaseIterable, Identifiable {
     private var index: Int { Preset.allCases.firstIndex(of: self)! }
 
     func quality(_ codec: Codec, preserveNativeResolution: Bool = false) -> Quality {
-        Quality(fps: fps, kbps: kbps, maxShort: preserveNativeResolution ? 0 : maxShort, adaptive: true, codec: codec)
+        Quality(fps: fps, kbps: kbps, maxShort: preserveNativeResolution ? 0 : maxShort, adaptive: true, codec: codec,
+                autoResolution: !preserveNativeResolution && self != .native)
     }
 
     static let `default` = Preset.native

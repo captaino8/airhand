@@ -100,6 +100,7 @@ data class Settings(
     val fps: Int = Preset.DEFAULT.fps,
     val kbps: Int = Preset.DEFAULT.kbps,
     val maxShort: Int = Preset.DEFAULT.maxShort,
+    val autoResolution: Boolean = true,
     val adaptive: Boolean = true,
     val touchMode: TouchMode = TouchMode.AUTO,
     /** 连接后播放对方的声音 */
@@ -165,10 +166,12 @@ data class Settings(
     val preferExtension: Boolean = false,
 ) {
     fun quality(effective: Codec = Codec.fromWire(codec) ?: Codec.H264) =
-        Quality(fps, kbps, maxShort, adaptive, effective)
+        Quality(fps, kbps, maxShort, adaptive, effective, autoResolution = autoResolution)
 
     /** 只存用户设置，不把协商结果、自动回退或屏幕缩放写成偏好。 */
-    fun withQuality(q: Quality) = copy(fps = q.fps, kbps = q.kbps, maxShort = q.maxShort, adaptive = q.adaptive)
+    fun withQuality(q: Quality) = copy(
+        fps = q.fps, kbps = q.kbps, maxShort = q.maxShort, adaptive = q.adaptive, autoResolution = q.autoResolution,
+    )
 
     /** 为现在的服务器记下的指纹（换了服务器就不算） */
     val learnedFp: String? get() = trustedFp.takeIf { it.isNotBlank() && trustedServer.trim() == server.trim() }
@@ -189,6 +192,7 @@ data class Settings(
         .put("fps", fps)
         .put("bitrateKbps", kbps)
         .put("maxShort", maxShort)
+        .put("autoResolution", autoResolution)
         .put("adaptive", adaptive)
         .put("touchMode", touchMode.id)
         .put("audio", audio)
@@ -237,6 +241,7 @@ data class Settings(
             val d = Settings()
             val preset = Preset.of(o.optString("preset"))
             val tips = o.optJSONArray("tipsSeen")
+            val savedShort = o.optInt("maxShort", -1).takeIf(Quality::validShort)
             return Settings(
                 server = o.optString("server", d.server).ifBlank { d.server },
                 route = RoutePolicy.of(o.optStringOrNull("route")),
@@ -247,7 +252,9 @@ data class Settings(
                 language = AppLanguage.of(o.optStringOrNull("language")),
                 fps = o.optInt("fps", preset.fps).takeIf { it in Quality.FPS } ?: preset.fps,
                 kbps = o.optInt("bitrateKbps", preset.kbps).takeIf { it in Quality.KBPS } ?: preset.kbps,
-                maxShort = o.optInt("maxShort", preset.maxShort).takeIf(Quality::validShort) ?: preset.maxShort,
+                maxShort = savedShort ?: preset.maxShort,
+                // 旧设置只有固定上限，不能把用户保存的原始分辨率 (0) 解释成自动。
+                autoResolution = o.optBoolean("autoResolution", savedShort == null && preset != Preset.NATIVE),
                 adaptive = o.optBoolean("adaptive", d.adaptive),
                 touchMode = TouchMode.of(o.optStringOrNull("touchMode")),
                 audio = o.optBoolean("audio", d.audio),

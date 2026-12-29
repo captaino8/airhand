@@ -167,9 +167,9 @@ final class RemoteSession {
     @ObservationIgnored private var privacyWanted = false
     @ObservationIgnored private var initialVirtualDisplayPref: CloudVirtualDisplayPref?
     @ObservationIgnored private var appliedSavedVirtualDisplay = false
-    @ObservationIgnored private var zoomShown: CGSize?
-    @ObservationIgnored private var zoomWanted: CGSize?
-    @ObservationIgnored private var zoomWork: DispatchWorkItem?
+    @ObservationIgnored private var viewport: VideoFit.Viewport?
+    @ObservationIgnored private var pendingViewport: VideoFit.Viewport?
+    @ObservationIgnored private var viewportWork: DispatchWorkItem?
     @ObservationIgnored private var frameLimit: (Codec, Int)?
     @ObservationIgnored private var handlerIds: [UUID] = []
     @ObservationIgnored private var grantName = ""
@@ -207,7 +207,8 @@ final class RemoteSession {
             quality = remembered
         } else if let cq = savedSlot?.quality, let cc = Codec.fromWire(cq.codec) {
             let resolvedCodec = VideoDecoder.decodable.contains(cc) ? cc : codec
-            quality = Quality(fps: cq.fps, kbps: cq.bitrateKbps, maxShort: cq.maxShort, adaptive: cq.adaptive, codec: resolvedCodec)
+            quality = Quality(fps: cq.fps, kbps: cq.bitrateKbps, maxShort: cq.maxShort, adaptive: cq.adaptive, codec: resolvedCodec,
+                              autoResolution: cq.autoResolution ?? false)
         } else {
             quality = Preset.of(app.settings.preset).quality(codec)
         }
@@ -276,9 +277,10 @@ final class RemoteSession {
             let h = client.handle
             // 画质、显示器、防窥这些状态都在主线程上改：在主线程上读
             let (settings, privacy, size, route, only) = DispatchQueue.main.sync {
-                (currentSettings(), privacyWanted, extensionSize, app?.settings.route ?? .auto, requestedViewOnly)
+                let settings = currentSettings()
+                sentSettings = settings
+                return (settings, privacyWanted, extensionSize, app?.settings.route ?? .auto, requestedViewOnly)
             }
-            sentSettings = settings
             let withAudio = audioOn && !background
             sentAudio = withAudio
             // 防窥模式也在握手里就说：断线重连时对方一直保持着，它的屏幕不会在重连的间隙露出来
@@ -671,14 +673,15 @@ final class RemoteSession {
     private func currentSettings() -> Quality {
         var q = quality
         q.maxShort = decodableMaxShort(q)
+        q.autoResolution = false
         if background { q.fps = 2 } else if hidden { q.fps = min(q.fps, 5) }
         return q
     }
 
     private func decodableMaxShort(_ q: Quality) -> Int {
         var s = q.maxShort
-        if let d = displays.first(where: { $0.index == currentDisplay }), let z = zoomShown {
-            s = VideoFit.looser(s, VideoFit.zoomMaxShort(d.width, d.height, z.width, z.height))
+        if let d = displays.first(where: { $0.index == currentDisplay }), let viewport {
+            s = viewport.limit(d.width, d.height, cap: s, auto: q.autoResolution && extensionSize == nil)
         }
         if let (c, limit) = frameLimit, c == q.codec { s = VideoFit.stricter(s, limit) }
         return s
@@ -700,20 +703,27 @@ final class RemoteSession {
 
     private func sendSettings() {
         let s = currentSettings()
-        sentSettings = s
-        command { Commands.settings($0, s) }
+        if sendCommand({ Commands.settings($0, s) }) { sentSettings = s }
     }
 
     // ───────────────────────────── 命令 ─────────────────────────────
 
     /// 给当前会话发命令。没连上时丢掉
     func command(_ make: @escaping (UInt32) -> JSON) {
+        _ = sendCommand(make)
+    }
+
+    private func sendCommand(_ make: (UInt32) -> JSON) -> Bool {
         let h = handle
         let s = sid
-        guard h != 0, s >= 0, !closed else { return }
+        guard h != 0, s >= 0, !closed else { return false }
         let cmd = make(UInt32(s))
         let r = Native.ctlCall(h, Json.string(cmd))
-        if r.contains("\"err\"") { Log.warn("\(cmd.str("cmd") ?? "?") failed: \(r)") }
+        if r.contains("\"err\"") {
+            Log.warn("\(cmd.str("cmd") ?? "?") failed: \(r)")
+            return false
+        }
+        return true
     }
 
     /// 输入事件（触控、键盘）。`now=false` 的会和后面的鼠标移动合并
@@ -740,7 +750,8 @@ final class RemoteSession {
     func setQuality(_ q: Quality) {
         quality = q
         DeviceQualityStore.save(q, code: code, hostKey: activeHostKey)
-        let cq = CloudQualityPref(fps: q.fps, bitrateKbps: q.kbps, maxShort: q.maxShort, adaptive: q.adaptive, codec: q.codec.wire)
+        let cq = CloudQualityPref(fps: q.fps, bitrateKbps: q.kbps, maxShort: q.maxShort, adaptive: q.adaptive,
+                                  codec: q.codec.wire, autoResolution: q.autoResolution)
         let hk = activeHostKey
         let c = code
         Task { @MainActor [weak app] in
@@ -749,17 +760,22 @@ final class RemoteSession {
         sendSettings()
     }
 
-    /// 画面放大了 / 缩回去了：放大时向对方要放大后看得清的分辨率，手指停下来一会儿才发
-    func setZoom(_ zoomed: Bool, shown: CGSize) {
-        let want = zoomed ? shown : nil
-        if want == zoomWanted { return }
-        zoomWanted = want
-        zoomWork?.cancel()
+    /// Use the first layout immediately. Rotation, split view and pinch zoom
+    /// share one settling timer so an intermediate layout cannot reset zoom.
+    func setViewport(_ next: VideoFit.Viewport) {
+        guard next.size.width > 0, next.size.height > 0, next != pendingViewport else { return }
+        pendingViewport = next
+        viewportWork?.cancel()
+        if viewport == nil {
+            viewport = next
+            refreshSettings()
+            return
+        }
         let w = DispatchWorkItem { [weak self] in
-            self?.zoomShown = want
+            self?.viewport = next
             self?.refreshSettings()
         }
-        zoomWork = w
+        viewportWork = w
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: w)
     }
 
@@ -1167,6 +1183,23 @@ final class RemoteSession {
 
 /// 向对方要多大的画面（被控端只认“短边上限”），和 Android 的 VideoFit 一样
 enum VideoFit {
+    struct Viewport: Equatable {
+        let size: CGSize
+        let zoom: CGFloat
+
+        func limit(_ srcW: Int, _ srcH: Int, cap: Int, auto: Bool) -> Int {
+            let short = min(srcW, srcH)
+            guard short > 0, size.width > 0, size.height > 0 else { return cap }
+            if zoom > 1 {
+                let need = VideoFit.zoomMaxShort(srcW, srcH, size.width * zoom, size.height * zoom)
+                return auto && cap == 0 ? need : VideoFit.looser(cap, need)
+            }
+            let scale = min(size.width / CGFloat(srcW), size.height / CGFloat(srcH))
+            guard auto, scale < 1 else { return cap }
+            return VideoFit.stricter(cap, max(360, Int(CGFloat(short) * scale + 1e-6)))
+        }
+    }
+
     static let zoomSteps = [720, 1080, 1440, 2160]
 
     /// 双指放大之后要的短边上限（按档位往上取，够到对方屏幕的短边就是原始分辨率 0）

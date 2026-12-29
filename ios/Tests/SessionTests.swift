@@ -4,6 +4,37 @@ import XCTest
 @testable import Airhand
 
 final class SessionTests: XCTestCase {
+    func testAutoResolutionSurvivesSavingAndOldLimitsStayFixed() throws {
+        for short in [0, 1080] {
+            let old = Data(#"{"fps":60,"kbps":8000,"maxShort":\#(short),"adaptive":true,"codec":1}"#.utf8)
+            let q = try JSONDecoder().decode(Quality.self, from: old)
+            XCTAssertEqual(q.maxShort, short)
+            XCTAssertFalse(q.autoResolution)
+        }
+        let auto = Preset.hd.quality(.h265)
+        XCTAssertTrue(auto.autoResolution)
+        XCTAssertEqual(try JSONDecoder().decode(Quality.self, from: JSONEncoder().encode(auto)), auto)
+        XCTAssertNil(auto.json["autoResolution"])
+        XCTAssertFalse(Preset.native.quality(.h265).autoResolution)
+        XCTAssertFalse(Preset.hd.quality(.h265, preserveNativeResolution: true).autoResolution)
+        XCTAssertEqual(auto.fixed(0).automatic(hostResolution: false), auto)
+        XCTAssertEqual(auto.automatic(hostResolution: true).maxShort, 0)
+    }
+
+    func testViewportUsesPhysicalPixelsWithoutChangingNativeOrFixedLimits() {
+        let phone = VideoFit.Viewport(size: CGSize(width: 2400, height: 1080), zoom: 1)
+        XCTAssertEqual(phone.limit(3840, 2160, cap: 0, auto: true), 1080)
+        XCTAssertEqual(phone.limit(3840, 2160, cap: 720, auto: true), 720)
+        XCTAssertEqual(phone.limit(2160, 3840, cap: 1440, auto: true), 607)
+        XCTAssertEqual(phone.limit(3840, 2160, cap: 0, auto: false), 0)
+        XCTAssertEqual(phone.limit(3840, 2160, cap: 1440, auto: false), 1440)
+        let zoom = VideoFit.Viewport(size: phone.size, zoom: 1.2)
+        XCTAssertEqual(zoom.limit(3840, 2160, cap: 0, auto: true), 1440)
+        XCTAssertEqual(zoom.limit(3840, 2160, cap: 0, auto: false), 0)
+        let tablet = VideoFit.Viewport(size: CGSize(width: 2266, height: 1488), zoom: 1)
+        XCTAssertEqual(tablet.limit(3840, 2160, cap: 0, auto: true), 1274)
+    }
+
     func testSafetyCodeHelpIsLocalized() {
         XCTAssertTrue(L.t("session_safety", "012-345").contains("012-345"))
         for key in ["safety_title", "safety_intro", "safety_peer", "safety_read_peer", "safety_encrypted",

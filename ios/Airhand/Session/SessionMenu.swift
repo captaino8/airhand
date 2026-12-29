@@ -622,6 +622,7 @@ struct QualityPage: View {
                 liveStatusPill
                 clarityStrip
                 fpsStrip
+                if session.extensionSize == nil { streamStrip }
                 if let vd = session.virtualDisplay, session.extensionSize == nil, !session.viewOnly {
                     resolutionSection(vd)
                 }
@@ -683,7 +684,10 @@ struct QualityPage: View {
                     let active = activePreset == p
                     Button {
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                        session.setQuality(p.quality(session.quality.codec, preserveNativeResolution: hasHostResolution))
+                        var q = p.quality(session.quality.codec, preserveNativeResolution: hasHostResolution)
+                        // 主机分辨率可调时，画质预设只改帧率和码率，不改传输尺寸的选择。
+                        if hasHostResolution { q.autoResolution = session.quality.autoResolution }
+                        session.setQuality(q)
                         app.settings.preset = p.rawValue
                     } label: {
                         Text(L.t("preset_\(p.rawValue)"))
@@ -704,6 +708,31 @@ struct QualityPage: View {
                     .buttonStyle(.plain)
                 }
             }
+        }
+    }
+
+    /// 传输尺寸，和远端显示器的分辨率无关。扩展屏总是按自己的尺寸传。
+    private var streamStrip: some View {
+        let shorts = [720, 1080, 1440, 2160]
+        let q = session.quality
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                SectionTitle(text: L.t("stream_resolution"))
+                Spacer()
+                Picker(L.t("stream_resolution"), selection: Binding(
+                    get: { q.autoResolution ? -1 : q.maxShort },
+                    set: { n in session.setQuality(n < 0 ? q.automatic(hostResolution: hasHostResolution) : q.fixed(n)) }
+                )) {
+                    Text(L.t("stream_auto")).tag(-1)
+                    ForEach(shorts, id: \.self) { n in Text(verbatim: "\(n)p").tag(n) }
+                    if !q.autoResolution, q.maxShort != 0, !shorts.contains(q.maxShort) {
+                        Text(verbatim: "\(q.maxShort)p").tag(q.maxShort)
+                    }
+                    Text(L.t("stream_native")).tag(0)
+                }
+                .pickerStyle(.menu)
+            }
+            Text(L.t("stream_auto_hint")).font(.caption2).foregroundStyle(Theme.sub)
         }
     }
 

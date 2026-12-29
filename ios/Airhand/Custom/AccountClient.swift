@@ -25,13 +25,16 @@ public struct CloudQualityPref: Codable, Equatable, Sendable {
     public let maxShort: Int
     public let adaptive: Bool
     public let codec: String
+    /// 旧版本没有这一项，等同于 false。
+    public let autoResolution: Bool?
 
-    public init(fps: Int, bitrateKbps: Int, maxShort: Int, adaptive: Bool, codec: String) {
+    public init(fps: Int, bitrateKbps: Int, maxShort: Int, adaptive: Bool, codec: String, autoResolution: Bool? = nil) {
         self.fps = fps
         self.bitrateKbps = bitrateKbps
         self.maxShort = maxShort
         self.adaptive = adaptive
         self.codec = codec
+        self.autoResolution = autoResolution
     }
 }
 

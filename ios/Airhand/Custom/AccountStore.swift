@@ -195,7 +195,8 @@ final class AccountStore {
             guard let slot = dev.config?.mobile else { continue }
             DeviceSessionPrefStore.merge(slot, code: dev.controlCode, hostKey: dev.hostKey)
             if let q = slot.quality, let codec = Codec.fromWire(q.codec) {
-                let quality = Quality(fps: q.fps, kbps: q.bitrateKbps, maxShort: q.maxShort, adaptive: q.adaptive, codec: codec)
+                let quality = Quality(fps: q.fps, kbps: q.bitrateKbps, maxShort: q.maxShort, adaptive: q.adaptive, codec: codec,
+                                      autoResolution: q.autoResolution ?? false)
                 DeviceQualityStore.save(quality, code: dev.controlCode, hostKey: dev.hostKey)
             }
         }
