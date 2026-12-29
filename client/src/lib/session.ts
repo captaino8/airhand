@@ -536,7 +536,7 @@ export class RemoteSession implements GamepadTarget {
    * 一个画面（主窗口的，或者弹出窗口的，见 popout.ts）上的鼠标键盘。`locate`：指针在第几路画面上的哪里。
    * 几个画面的鼠标模式是同一个：在哪个画面上换了（快捷键），别的也跟着换
    */
-  private newInput(screen: HTMLElement, locate: (x: number, y: number) => { x: number; y: number; stream: number }) {
+  private newInput(screen: HTMLElement, locate: (x: number, y: number) => { x: number; y: number; stream: number }, home: Popout | null = null) {
     const input = new RemoteInput(
       screen,
       // 入队和发送时都检查，包括失焦时的 releaseAll、菜单快捷键以及所有弹出窗口。
@@ -553,6 +553,7 @@ export class RemoteSession implements GamepadTarget {
       this.application ? t("apps.input") : undefined,
     );
     input.allowGame = !this.application;
+    input.locateDrag = (e) => this.locateDrag(home, e);
     // 鼠标切换了绝对 / 相对、锁定了 / 解除了：本机指针显示与否、工具栏的状态跟着变
     input.onModeChange = () => {
       this.applyCursor();
@@ -1675,6 +1676,45 @@ export class RemoteSession implements GamepadTarget {
     return hit ? { x: hit.x, y: hit.y, stream: i } : { x: 0, y: 0, stream: Math.max(0, i) };
   }
 
+  /** 只在按住鼠标拖出窗口时找同一会话的另一块画面。普通窗口的标题栏、边框高度未知，
+   * 只有真正全屏时才能把窗口的屏幕原点当作网页原点。屏幕和网页坐标都用 CSS 像素。 */
+  private locateDrag(from: Popout | null, e: PointerEvent) {
+    if (!this.popouts.size || this.shown.length < 2 || this.mode !== "desktop" || this.state !== "live" || this.annotating) return;
+    const source = from?.win ?? window;
+    if (e.clientX >= 0 && e.clientY >= 0 && e.clientX < source.innerWidth && e.clientY < source.innerHeight) return;
+    if (!Number.isFinite(e.screenX) || !Number.isFinite(e.screenY)
+      || !(from?.screen ?? this.screen).hasPointerCapture?.(e.pointerId)) return;
+
+    if (from) {
+      const at = this.dragIn(null, this.input, e);
+      if (at !== undefined) return at;
+    }
+    for (const { popout, input } of this.popouts.values()) {
+      if (popout === from || popout.closed || popout.hidden) continue;
+      const at = this.dragIn(popout, input, e);
+      if (at !== undefined) return at;
+    }
+    return null;
+  }
+
+  private dragIn(home: Popout | null, input: RemoteInput, e: PointerEvent) {
+    const doc = home?.doc ?? document;
+    if (!doc.fullscreenElement || doc.hidden || !doc.defaultView) return;
+    const win = doc.defaultView;
+    const x = e.screenX - win.screenX, y = e.screenY - win.screenY;
+    if (!(x >= 0 && y >= 0 && x < win.innerWidth && y < win.innerHeight)) return;
+    if (!input.interactive || input.relative || input.gamePaused) return null;
+    // 主窗口可能还有几块拼接的画面。只量指针下面那一块，工具栏和黑边不算。
+    const hit = doc.elementFromPoint(x, y);
+    const stream = this.canvases.findIndex((canvas) => canvas === hit);
+    if (stream < 0 || stream >= this.streamCount || this.canvasHome[stream] !== home) return null;
+    const r = this.canvases[stream].getBoundingClientRect();
+    if (!(r.width > 0 && r.height > 0)) return null;
+    const u = (x - r.left) / r.width, v = (y - r.top) / r.height;
+    if (!(u >= 0 && u <= 1 && v >= 0 && v <= 1)) return null;
+    return stream ? { x: u, y: v, stream } : { x: u, y: v };
+  }
+
   /**
    * 想看的显示器（第 i 项是第 i 路）：只看一个时是选的那个，再加上弹出去的；都看时它在第 0 路（切换时这一路不用重建），
    * 接着是别的。对方的路数不够时先保证选的那个和弹出去的
@@ -2368,7 +2408,7 @@ export class RemoteSession implements GamepadTarget {
   /** 弹出窗口准备好了：这个显示器的画面换过去，挂上鼠标键盘 */
   private attachPopout(name: string, popout: Popout) {
     this.appPopupBlocked = false;
-    const input = this.newInput(popout.screen, (x, y) => this.locatePopout(popout, x, y));
+    const input = this.newInput(popout.screen, (x, y) => this.locatePopout(popout, x, y), popout);
     if (store.get().softwareCursor) input.cursor.attach(popout.root);
     input.setMode(this.input.mode, false);
     input.setRemoteCursorHidden(!this.cursorVisible);
