@@ -1675,6 +1675,16 @@ export function AccountHomeShell({
                       {host.viewOnly ? "当前：仅允许观看（点此允许操作）" : "当前：允许键鼠控制（点此切换仅观看）"}
                     </button>
                   )}
+                  {host.exclusiveControl != null && (
+                    <button
+                      type="button"
+                      className="ghost-btn small"
+                      disabled={!!host.viewOnly}
+                      onClick={() => hostAction({ cmd: "setExclusiveControl", on: !host.exclusiveControl })}
+                    >
+                      单控独占：{host.exclusiveControl ? "开（接管提示）" : "关（允许协同）"}
+                    </button>
+                  )}
                   {host.lockOnEnd != null && (
                     <button
                       type="button"

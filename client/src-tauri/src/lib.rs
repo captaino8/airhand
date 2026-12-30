@@ -574,6 +574,9 @@ enum Action {
     SetViewOnly {
         on: bool,
     },
+    SetExclusiveControl {
+        on: bool,
+    },
     SetRemoteTerminal {
         on: bool,
     },
@@ -681,6 +684,20 @@ fn do_action(app: &AppHandle, action: Action) {
                     }
                     #[cfg(windows)]
                     Hosting::Service(link) => link.send(winsvc::ipc::ToAgent::SetViewOnly { on }),
+                }
+            }
+        }
+        Action::SetExclusiveControl { on } => {
+            if let Some(h) = &state.services.lock().unwrap().host {
+                match h {
+                    Hosting::InProcess(host) => {
+                        let gate = host.gate().clone();
+                        std::thread::spawn(move || gate.set_exclusive_control(on));
+                    }
+                    #[cfg(windows)]
+                    Hosting::Service(link) => {
+                        link.send(winsvc::ipc::ToAgent::SetExclusiveControl { on })
+                    }
                 }
             }
         }

@@ -7,6 +7,7 @@
 //! * 局域网直连另有一份（[`Realm::Lan`]）：身份、配对码、配对过的控制端、输错的次数都和经中转的分开，
 //!   **只认在局域网里配对过的**，不认同账号的公钥，也不去问账号服务器。
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 use tokio::sync::watch;
 
@@ -20,6 +21,12 @@ use crate::status::StatusHub;
 
 static VIEW_ONLY: LazyLock<watch::Sender<bool>> =
     LazyLock::new(|| watch::Sender::new(config::settings().host_view_only));
+static EXCLUSIVE_CONTROL: LazyLock<AtomicBool> =
+    LazyLock::new(|| AtomicBool::new(config::settings().host_exclusive_control));
+
+pub fn exclusive_control_enabled() -> bool {
+    EXCLUSIVE_CONTROL.load(Ordering::Acquire)
+}
 
 /// 前台被控端（`airhand --serve`）在终端里显示有人请求配对。图形界面不用它
 #[cfg(target_os = "linux")]
@@ -78,7 +85,10 @@ fn publish(hub: &StatusHub, realm: Realm, state: &PairingState) {
 impl DesktopGate {
     /// 读出 config.toml 里的身份、配对码、配对过的控制端；没有的生成并保存（写不进去的只在这次运行里有效）
     pub fn load(hub: StatusHub, realm: Realm) -> Arc<Self> {
-        hub.send_modify(|s| s.host.view_only = Some(*VIEW_ONLY.borrow()));
+        hub.send_modify(|s| {
+            s.host.view_only = Some(*VIEW_ONLY.borrow());
+            s.host.exclusive_control = Some(exclusive_control_enabled());
+        });
         let saved = config::host_security(realm);
         let identity = match saved.key {
             Some(k) => Identity::from_private(k),
@@ -138,6 +148,17 @@ impl DesktopGate {
         }
         self.hub
             .send_modify(|s| s.host.view_only = Some(*VIEW_ONLY.borrow()));
+    }
+
+    pub fn set_exclusive_control(&self, on: bool) {
+        match config::save_host_exclusive_control(on) {
+            Ok(()) => {
+                EXCLUSIVE_CONTROL.store(on, Ordering::Release);
+            }
+            Err(e) => warn!("can't change exclusive control setting: {e:#}"),
+        }
+        self.hub
+            .send_modify(|s| s.host.exclusive_control = Some(exclusive_control_enabled()));
     }
 
     pub fn mode_changed(&self, session_id: u64, view_only: bool) {

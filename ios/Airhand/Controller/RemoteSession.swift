@@ -133,10 +133,19 @@ final class RemoteSession {
         return OsKind.of(hostOs)
     }
 
+    struct ControlConflict: Equatable {
+        let holderName: String
+        let canTakeover: Bool
+    }
+
     /// 重连沿用当前模式；没有收到被控端的权限消息时不提供切换。
     private(set) var requestedViewOnly: Bool
     private(set) var viewOnlyLocked: Bool?
     private(set) var viewOnlyPending = false
+    /// 单控模式：当前已有其他设备控制时弹出接管提示；若本机被其他设备接管则记录对方名称。
+    private(set) var controlConflict: ControlConflict?
+    private(set) var takenOverBy: String?
+    private(set) var takeoverPending = false
     var viewOnly: Bool { requestedViewOnly || os == .ios }
     var viewOnlyLabel: String {
         L.t(os == .ios ? "view_only_host" : viewOnlyLocked == true ? "view_only_locked" : "view_only")
@@ -312,6 +321,8 @@ final class RemoteSession {
                     self.hostMute = nil
                     self.privacyState = nil
                     self.lockState = nil
+                    self.controlConflict = nil
+                    self.takeoverPending = false
                     self.extensionState = nil
                     self.virtualDisplay = nil
                     // 重连后被控端可能已经换回默认的分辨率：再恢复一次
@@ -622,6 +633,21 @@ final class RemoteSession {
             main {
                 self.lockState = LockState(locked: locked, canUnlock: canUnlock, result: result)
             }
+        case "controlConflict":
+            let holder = e.str("holderName") ?? ""
+            let canTakeover = e.bool("canTakeover")
+            let takenOver = e.str("takenOverBy")
+            main {
+                self.takeoverPending = false
+                if let by = takenOver, !by.isEmpty {
+                    self.takenOverBy = by
+                    self.controlConflict = nil
+                } else if canTakeover && !holder.isEmpty {
+                    self.controlConflict = ControlConflict(holderName: holder, canTakeover: true)
+                } else {
+                    self.controlConflict = nil
+                }
+            }
         case "fileManager":
             if let resp = e.obj("response"), let reqId = resp.int("reqId") {
                 resolveFsWaiter(UInt32(reqId), response: resp)
@@ -855,6 +881,22 @@ final class RemoteSession {
     func selectDisplay(_ index: Int) {
         guard extensionSize == nil else { return }
         command { Commands.display($0, index) }
+    }
+
+    /// 请求接管当前设备的独占控制权（会断开原控制端）
+    func takeoverControl() {
+        guard phase == .live, sid >= 0, !closed, !takeoverPending else { return }
+        takeoverPending = true
+        command { Commands.takeoverControl($0) }
+    }
+
+    /// 暂不接管，保持仅观看模式
+    func stayViewOnlyFromConflict() {
+        controlConflict = nil
+        takeoverPending = false
+        if phase == .live, sid >= 0, !closed {
+            command { Commands.viewOnly($0, true) }
+        }
     }
 
     /// 主动向被控端请求一个关键帧，花屏或偶发卡顿时快速自愈

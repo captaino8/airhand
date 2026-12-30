@@ -208,6 +208,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private var mouseModifierHold: [String: [String]] = [:]
     private let menuButton = FloatingMenuButton()
     private var overlayHost: UIHostingController<SessionOverlay>!
+    private var controlConflictHost: UIHostingController<ControlConflictOverlay>!
     private var unlockOverlayHost: UIHostingController<SessionUnlockOverlay>!
     private var unlockOverlayBlocking = false
     private var bannerHost: UIHostingController<SessionBanner>!
@@ -452,6 +453,18 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         unlockOverlayHost.didMove(toParent: self)
         updateUnlockOverlayHitTesting()
 
+        controlConflictHost = UIHostingController(rootView: ControlConflictOverlay(
+            session: session,
+            onTakeover: { [weak self] in self?.session.takeoverControl() },
+            onStayViewOnly: { [weak self] in self?.session.stayViewOnlyFromConflict() },
+            onDisconnect: { [weak self] in self?.close() }
+        ))
+        controlConflictHost.view.backgroundColor = .clear
+        controlConflictHost.view.isHidden = true
+        addChild(controlConflictHost)
+        view.insertSubview(controlConflictHost.view, belowSubview: overlayHost.view)
+        controlConflictHost.didMove(toParent: self)
+
         gestures.out = self
         gestures.doubleTapDragEnabled = app.settings.doubleTapDrag
         gestures.twoFingerDoubleTapZoom = app.settings.twoFingerDoubleTapZoom
@@ -643,6 +656,9 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         _ = session.mouseLock
         _ = session.hello
         _ = session.lockState
+        _ = session.controlConflict
+        _ = session.takenOverBy
+        _ = session.takeoverPending
         _ = session.notices
         _ = session.audioError
         _ = app.toast
@@ -768,6 +784,9 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         // 横屏双翼与竖屏底栏均已内置「更多」入口，移除多余的画面悬浮圆球；控电脑弹出键盘时也隐藏避免遮挡画面
         let hasDockMenu = showsPortraitDock || showsLandscapeWings || (keyboardHeight > 0 && !session.os.isPhone)
         menuButton.isHidden = !live || hasDockMenu
+        let showConflict = live && session.controlConflict?.canTakeover == true
+        controlConflictHost?.view.isHidden = !showConflict
+        controlConflictHost?.view.isUserInteractionEnabled = showConflict
         updateUnlockOverlayHitTesting()
     }
 
@@ -793,6 +812,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         updateLandscapeWings()
         let b = view.bounds
         overlayHost.view.frame = b
+        controlConflictHost?.view.frame = b
         if session.lockState?.locked == true && !unlockOverlayBlocking {
             // 锁屏提示收起为顶部胶囊时，仅占顶部 64pt，下方远端桌面保持 100% 可触控
             unlockOverlayHost.view.frame = CGRect(x: 0, y: view.safeAreaInsets.top, width: b.width, height: 64)

@@ -379,6 +379,16 @@ pub enum HostMsg {
         #[n(2)]
         detail: Option<String>,
     },
+    /// Fork exclusive control (private tag 244): another controller holds control or took over control.
+    #[n(244)]
+    ControlConflict {
+        #[n(0)]
+        holder_name: String,
+        #[n(1)]
+        can_takeover: bool,
+        #[n(2)]
+        taken_over_by: Option<String>,
+    },
     /// 屏幕标注：非零是当前桌面布局的代号。切屏、权限变化时清除旧笔迹；0 撤回能力。
     #[n(27)]
     Annotation {
@@ -930,6 +940,7 @@ impl HostMsg {
             | HostMsg::LockState { .. }
             | HostMsg::Battery { .. }
             | HostMsg::Hdr { .. }
+            | HostMsg::ControlConflict { .. }
             | HostMsg::VirtualDisplay(_)
             | HostMsg::VirtualLayout(_)
             | HostMsg::Extension { .. }
@@ -1411,6 +1422,9 @@ pub enum ControllerMsg {
         #[n(0)]
         enabled: bool,
     },
+    /// Fork exclusive control (private tag 244): request taking over desktop control from the current controller.
+    #[n(244)]
+    TakeoverControl,
     /// 只在收到 [`HostMsg::Annotation`] 的非零代号后发送。
     #[n(22)]
     Annotate {
@@ -1450,6 +1464,7 @@ impl ControllerMsg {
             | Self::ViewOnly { .. }
             | Self::Unlock { .. }
             | Self::Hdr { .. }
+            | Self::TakeoverControl
             | Self::Direct(_)
             | Self::Mic { .. }
             | Self::Annotate { .. }

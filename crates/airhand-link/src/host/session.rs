@@ -196,6 +196,8 @@ pub enum Request {
     FileManager(airhand_proto::session::FsRequest),
     /// Fork Phase 4: toggle 10-bit HDR10 capture/encode (allowed for viewer as a video preference).
     Hdr(bool),
+    /// Fork exclusive control: take over desktop control from the active controller.
+    TakeoverControl,
 }
 
 impl Request {
@@ -589,6 +591,21 @@ async fn drive<P: Platform>(
                 match req {
                     None => return Ok(()),
                     Some(Request::ViewOnly(on)) => requested = desktop.then_some(on),
+                    Some(Request::TakeoverControl) if desktop && !*policy.borrow() => {
+                        if view_only {
+                            view_only = false;
+                            if let Some(files) = files {
+                                files.set_paused(false);
+                            }
+                            incoming.set_mic(platform.mic());
+                        }
+                        out.send(&HostMsg::ViewOnly {
+                            on: false,
+                            locked: false,
+                        })?;
+                        platform.request(Request::TakeoverControl).await?;
+                    }
+                    Some(Request::TakeoverControl) => {}
                     Some(req) if (view_only || *policy.borrow()) && !req.allowed_for_viewer() => {}
                     // 终端不到平台（见 super::terminal）
                     Some(Request::Terminal(r)) => match terms {

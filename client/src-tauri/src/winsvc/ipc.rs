@@ -127,6 +127,9 @@ pub enum ToAgent {
     SetViewOnly {
         on: bool,
     },
+    SetExclusiveControl {
+        on: bool,
+    },
     ReadTerminal {
         number: u32,
         offset: u64,
@@ -449,6 +452,10 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) -> Option<FromAgen
         ToAgent::SetViewOnly { on } => {
             let gate = agent.gate.clone();
             let _ = tokio::task::spawn_blocking(move || gate.set_view_only(on)).await;
+        }
+        ToAgent::SetExclusiveControl { on } => {
+            let gate = agent.gate.clone();
+            let _ = tokio::task::spawn_blocking(move || gate.set_exclusive_control(on)).await;
         }
         ToAgent::SetRemoteTerminal { on } => {
             let hub = hub.clone();

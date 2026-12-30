@@ -101,6 +101,7 @@ enum Commands {
     static func audio(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("audio", sid); c["enabled"] = on; return c }
     static func hostMute(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("hostMute", sid); c["on"] = on; return c }
     static func viewOnly(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("viewOnly", sid); c["on"] = on; return c }
+    static func takeoverControl(_ sid: UInt32) -> JSON { cmd("takeoverControl", sid) }
     static func mic(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("mic", sid); c["enabled"] = on; return c }
     /// 打开 / 关闭对方的防窥模式（对方说过它的状态之后才有用，见 `RemoteSession.setPrivacy`）
     static func privacy(_ sid: UInt32, _ on: Bool) -> JSON { var c = cmd("privacy", sid); c["on"] = on; return c }

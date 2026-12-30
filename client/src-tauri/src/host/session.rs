@@ -247,6 +247,118 @@ async fn wait_for_displays(wait: Duration, screens: &Lease) -> Vec<DisplayInfo> 
 }
 
 /// 会话结束、任务被中止时从托盘的列表里去掉。经中转的由 `HostEvents::ended` / `offline` 去掉
+/// 同一台被控端同一时间只允许一台设备控制普通桌面（仅观看、终端、扩展屏不受限制）。
+/// 新设备连入时不会直接抢鼠标，而是进入待命仅观看并提示是否接管；确认接管后通知原控制端并断开。
+mod exclusive_control {
+    use std::sync::{LazyLock, Mutex};
+    use tokio::sync::mpsc;
+
+    struct Slot {
+        session_id: u64,
+        controller: [u8; 32],
+        name: String,
+        takeover_tx: mpsc::UnboundedSender<String>,
+    }
+
+    static OWNER: LazyLock<Mutex<Option<Slot>>> = LazyLock::new(Default::default);
+
+    pub(super) struct Lease {
+        session_id: u64,
+    }
+
+    impl Drop for Lease {
+        fn drop(&mut self) {
+            release(self.session_id);
+        }
+    }
+
+    fn display_name(name: &str) -> String {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            "另一台设备".to_owned()
+        } else {
+            trimmed.to_owned()
+        }
+    }
+
+    pub(super) fn try_acquire(
+        session_id: u64,
+        controller: [u8; 32],
+        name: &str,
+    ) -> Result<(Lease, mpsc::UnboundedReceiver<String>), String> {
+        let mut guard = OWNER.lock().unwrap();
+        if let Some(current) = guard.as_ref() {
+            if current.session_id == session_id {
+                let (tx, rx) = mpsc::unbounded_channel();
+                *guard = Some(Slot {
+                    session_id,
+                    controller,
+                    name: display_name(name),
+                    takeover_tx: tx,
+                });
+                return Ok((Lease { session_id }, rx));
+            }
+            if current.controller != controller {
+                return Err(current.name.clone());
+            }
+            // 同设备断线重连：静默接替自己的旧会话，不弹接管提示。
+            let _ = current.takeover_tx.send(String::new());
+        }
+        let (tx, rx) = mpsc::unbounded_channel();
+        *guard = Some(Slot {
+            session_id,
+            controller,
+            name: display_name(name),
+            takeover_tx: tx,
+        });
+        Ok((Lease { session_id }, rx))
+    }
+
+    pub(super) fn force_takeover(
+        session_id: u64,
+        controller: [u8; 32],
+        name: &str,
+    ) -> (Lease, mpsc::UnboundedReceiver<String>) {
+        let mut guard = OWNER.lock().unwrap();
+        let next_name = display_name(name);
+        if let Some(prev) = guard.take()
+            && prev.session_id != session_id
+        {
+            let _ = prev.takeover_tx.send(next_name.clone());
+        }
+        let (tx, rx) = mpsc::unbounded_channel();
+        *guard = Some(Slot {
+            session_id,
+            controller,
+            name: next_name,
+            takeover_tx: tx,
+        });
+        (Lease { session_id }, rx)
+    }
+
+    pub(super) fn release(session_id: u64) {
+        let mut guard = OWNER.lock().unwrap();
+        if guard.as_ref().is_some_and(|s| s.session_id == session_id) {
+            *guard = None;
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn clear_for_test() {
+        *OWNER.lock().unwrap() = None;
+    }
+}
+
+async fn taken_over_event(rx: &mut Option<mpsc::UnboundedReceiver<String>>) -> String {
+    match rx {
+        Some(r) => match r.recv().await {
+            Some(by) => by,
+            None => std::future::pending().await,
+        },
+        None => std::future::pending().await,
+    }
+}
+
 struct Listed(Arc<DesktopGate>, u64);
 
 impl Drop for Listed {
@@ -291,7 +403,14 @@ pub async fn run(inc: Incoming, gate: Arc<DesktopGate>) -> Result<()> {
                     session_id, senders, slot, identity,
                 )));
             }
-            let mut desktop = Desktop::new(session_id, senders, slot, admitted.key, admitted.mode);
+            let mut desktop = Desktop::new(
+                session_id,
+                senders,
+                slot,
+                admitted.key,
+                admitted.name.clone(),
+                admitted.mode,
+            );
             desktop.identity = Some(identity);
             #[cfg(windows)]
             let desktop = Either::Left(desktop);
@@ -405,6 +524,11 @@ struct Desktop {
     battery_ticks: u8,
     /// Fork Phase 4: whether initial HDR10 capability has been announced.
     hdr_announced: bool,
+    /// 单控独占：控制端显示名称、当前独占租约、被其他设备接管时的通知通道，以及待命冲突方名称。
+    controller_name: String,
+    control_lease: Option<exclusive_control::Lease>,
+    takeover_rx: Option<mpsc::UnboundedReceiver<String>>,
+    standby_conflict: Option<String>,
 }
 
 /// 控制端的麦克风（见 [`super::mic`]）
@@ -460,6 +584,8 @@ enum Tick {
     Gamepad,
     /// 该再看一下能不能接手柄了（装好驱动了没有）
     GamepadCheck,
+    /// 控制权被其他设备接管（空字符串表示同设备重连静默替换）
+    TakenOver(String),
 }
 
 impl Desktop {
@@ -468,6 +594,7 @@ impl Desktop {
         senders: Senders,
         presence: ending::Slot,
         controller: gamepad::Controller,
+        controller_name: String,
         mode: SessionMode,
     ) -> Self {
         let screens = virtual_display::join(session_id);
@@ -543,6 +670,10 @@ impl Desktop {
             battery_sent: None,
             battery_ticks: 15,
             hdr_announced: false,
+            controller_name,
+            control_lease: None,
+            takeover_rx: None,
+            standby_conflict: None,
         }
     }
 
@@ -910,7 +1041,43 @@ impl Desktop {
     }
 
     async fn change_mode(&mut self, on: bool) -> Result<()> {
+        if !on
+            && self.extension.is_none()
+            && self.control_lease.is_none()
+            && super::gate::exclusive_control_enabled()
+        {
+            match exclusive_control::try_acquire(
+                self.session_id,
+                self.controller,
+                &self.controller_name,
+            ) {
+                Ok((lease, rx)) => {
+                    self.control_lease = Some(lease);
+                    self.takeover_rx = Some(rx);
+                    self.standby_conflict = None;
+                }
+                Err(holder_name) => {
+                    self.view_only = true;
+                    self.standby_conflict = Some(holder_name.clone());
+                    let _ = self.out.send(&HostMsg::ViewOnly {
+                        on: true,
+                        locked: false,
+                    });
+                    let _ = self.out.send(&HostMsg::ControlConflict {
+                        holder_name,
+                        can_takeover: true,
+                        taken_over_by: None,
+                    });
+                    return Ok(());
+                }
+            }
+        }
         self.view_only = on;
+        if on {
+            self.control_lease = None;
+            self.takeover_rx = None;
+            self.standby_conflict = None;
+        }
         if let Some((_, _, a)) = &mut self.identity {
             // 本机可能在握手确认前收回权限。
             a.mode = if on {
@@ -1014,6 +1181,31 @@ impl Platform for Desktop {
     }
 
     async fn start(&mut self, start: Start) -> Result<()> {
+        // 单控模式：若本机开启单控独占且已有其他控制端正在控制普通桌面，新控制端先以仅观看待命并在确认握手后提示是否接管。
+        if !self.view_only && self.extension.is_none() && super::gate::exclusive_control_enabled() {
+            match exclusive_control::try_acquire(
+                self.session_id,
+                self.controller,
+                &self.controller_name,
+            ) {
+                Ok((lease, rx)) => {
+                    self.control_lease = Some(lease);
+                    self.takeover_rx = Some(rx);
+                }
+                Err(holder_name) => {
+                    info!(
+                        session_id = self.session_id,
+                        holder = %holder_name,
+                        "another controller holds exclusive control; entering standby view-only"
+                    );
+                    self.view_only = true;
+                    self.standby_conflict = Some(holder_name);
+                    if let Some((_, _, a)) = &mut self.identity {
+                        a.mode = SessionMode::ViewOnly;
+                    }
+                }
+            }
+        }
         // 不熄屏。屏幕已经熄了的话叫醒它（不然没有新画面）。Windows 要防窥的先不叫：隔离会撤屏，屏保盖好后自己叫；
         // macOS 的防窥采集的还是本机的显示器（调黑了，见 virtual_display），睡着的采集不了，照样叫
         self._awake = Some(power::keep_awake());
@@ -1129,6 +1321,44 @@ impl Platform for Desktop {
             .unwrap_or_default();
         #[cfg(target_os = "linux")]
         let controller = self.identity.as_ref().map(|(_, _, a)| a.key);
+        if let Some(holder_name) = self.standby_conflict.clone() {
+            match exclusive_control::try_acquire(
+                self.session_id,
+                self.controller,
+                &self.controller_name,
+            ) {
+                Ok((lease, rx)) => {
+                    // 原控制端在握手间隙已断开：自动获得控制权，无需弹窗打扰。
+                    self.control_lease = Some(lease);
+                    self.takeover_rx = Some(rx);
+                    self.standby_conflict = None;
+                    self.view_only = false;
+                    if let Some((_, _, a)) = &mut self.identity {
+                        a.mode = SessionMode::Desktop;
+                    }
+                    if self.injector.is_none() {
+                        self.enable_input(InjectorThread::new());
+                    }
+                }
+                Err(current_holder) => {
+                    let holder = if current_holder.is_empty() {
+                        holder_name
+                    } else {
+                        current_holder
+                    };
+                    self.standby_conflict = Some(holder.clone());
+                    let _ = self.out.send(&HostMsg::ViewOnly {
+                        on: true,
+                        locked: false,
+                    });
+                    let _ = self.out.send(&HostMsg::ControlConflict {
+                        holder_name: holder,
+                        can_takeover: true,
+                        taken_over_by: None,
+                    });
+                }
+            }
+        }
         if let Some((gate, ip, admitted)) = self.identity.take() {
             gate.admitted(self.session_id, ip, &admitted);
             self.gate = Some(gate);
@@ -1195,7 +1425,31 @@ impl Platform for Desktop {
         }
         match req {
             Request::ViewOnly(on) => self.change_mode(on).await?,
+            Request::TakeoverControl => {
+                if self.extension.is_some() {
+                    return Ok(());
+                }
+                if self.control_lease.is_none() {
+                    let (lease, rx) = exclusive_control::force_takeover(
+                        self.session_id,
+                        self.controller,
+                        &self.controller_name,
+                    );
+                    self.control_lease = Some(lease);
+                    self.takeover_rx = Some(rx);
+                }
+                self.standby_conflict = None;
+                self.change_mode(false).await?;
+                self.out.send(&HostMsg::ControlConflict {
+                    holder_name: String::new(),
+                    can_takeover: false,
+                    taken_over_by: None,
+                })?;
+            }
             Request::Annotate { generation, action } => {
+                if self.view_only {
+                    return Ok(());
+                }
                 self.sync_annotations(false)?;
                 self.annotations
                     .apply(generation, action, &self.displays, &self.view);
@@ -1305,6 +1559,9 @@ impl Platform for Desktop {
                 }
             }
             Request::Privacy(on) => {
+                if self.view_only {
+                    return Ok(());
+                }
                 // 请求都在控制端的确认之后，只是可能比 `confirmed` 先处理：打开防窥的会话一定要算数，
                 // 它结束了才会退出防窥（见 ending）
                 self.presence.confirmed(self.session_id, true);
@@ -1312,6 +1569,9 @@ impl Platform for Desktop {
                 self.screens.set_privacy(on);
             }
             Request::Extend(on) => {
+                if self.view_only {
+                    return Ok(());
+                }
                 if self.extension_sent.is_some() {
                     self.screens.set_extension(on, None);
                     self.refresh_displays().await?;
@@ -1353,6 +1613,9 @@ impl Platform for Desktop {
             // 终端会话的请求由会话自己处理（见 airhand_link::host::terminal），到不了这里
             Request::Terminal(_) | Request::Application(_) | Request::ResizeApplication { .. } => {}
             Request::Unlock(password) => {
+                if self.view_only {
+                    return Ok(());
+                }
                 let res = tokio::task::spawn_blocking(move || {
                     crate::custom::unlock::perform_unlock(password)
                 })
@@ -1368,6 +1631,9 @@ impl Platform for Desktop {
                 })?;
             }
             Request::FileManager(req) => {
+                if self.view_only {
+                    return Ok(());
+                }
                 let resp = tokio::task::spawn_blocking(move || {
                     crate::custom::file_manager::handle_request(req)
                 })
@@ -1433,6 +1699,7 @@ impl Platform for Desktop {
             _ = self.gamepad_tick.tick(), if self.gamepad_sent.as_ref().is_some_and(gamepad::missing) => {
                 Tick::GamepadCheck
             }
+            by = taken_over_event(&mut self.takeover_rx) => Tick::TakenOver(by),
         }
     }
 
@@ -1611,6 +1878,28 @@ impl Platform for Desktop {
                     self.send_mic(status)?;
                 }
             }
+            Tick::TakenOver(by) => {
+                info!(session_id, by = %by, "desktop control taken over by another controller");
+                self.control_lease = None;
+                self.takeover_rx = None;
+                if let Some(injector) = &mut self.injector {
+                    injector.cancel();
+                }
+                self.injector = None;
+                self.clip = None;
+                self.host_mute = None;
+                self.mic.lease = None;
+                self.camera = None;
+                self.screens.release_control();
+                if !by.is_empty() {
+                    let _ = self.out.send(&HostMsg::ControlConflict {
+                        holder_name: by.clone(),
+                        can_takeover: false,
+                        taken_over_by: Some(by),
+                    });
+                }
+                return Ok(Some(ByeReason::Kicked));
+            }
         }
         Ok(None)
     }
@@ -1629,6 +1918,8 @@ impl Platform for Desktop {
     }
 
     async fn stop(mut self) {
+        self.control_lease = None;
+        self.takeover_rx = None;
         self.annotations = Annotations::default();
         self.camera = None;
         if let Some(injector) = &mut self.injector {
@@ -1665,6 +1956,37 @@ mod tests {
 
     fn view(displays: &[u8]) -> Vec<StreamView> {
         displays.iter().copied().map(StreamView::display).collect()
+    }
+
+    #[test]
+    fn exclusive_control_blocks_second_controller_and_notifies_on_takeover() {
+        exclusive_control::clear_for_test();
+        let key_a = [1u8; 32];
+        let key_b = [2u8; 32];
+
+        let (lease_a, mut rx_a) =
+            exclusive_control::try_acquire(10, key_a, "MacBook Pro").expect("first controller acquires");
+        // 另一台设备不能静默抢占，返回当前控制方名称
+        assert_eq!(
+            exclusive_control::try_acquire(20, key_b, "iPhone").err().as_deref(),
+            Some("MacBook Pro")
+        );
+        // 同一台设备断线重连可静默接替旧槽位
+        let (lease_a2, mut rx_a2) =
+            exclusive_control::try_acquire(11, key_a, "MacBook Pro").expect("same controller reclaims");
+        assert_eq!(rx_a.try_recv().ok().as_deref(), Some(""));
+        drop(lease_a); // 旧租约释放不应误清新会话 11
+
+        // B 确认接管控制权 -> A2 收到接管方名称通知
+        let (lease_b, _rx_b) = exclusive_control::force_takeover(20, key_b, "iPhone");
+        assert_eq!(rx_a2.try_recv().ok().as_deref(), Some("iPhone"));
+        drop(lease_a2);
+
+        // B 断开释放后，其他设备可以重新直接获取
+        drop(lease_b);
+        let (lease_c, _) = exclusive_control::try_acquire(30, key_a, "MacBook Pro")
+            .expect("slot released after drop");
+        drop(lease_c);
     }
 
     #[test]

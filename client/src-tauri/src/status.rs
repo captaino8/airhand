@@ -73,6 +73,8 @@ pub struct HostStatus {
     pub remote_terminal: Option<bool>,
     #[serde(default)]
     pub view_only: Option<bool>,
+    #[serde(default)]
+    pub exclusive_control: Option<bool>,
     /// 本机仍在运行的终端（包含没有控制端连着的）。不包含输出和接回凭证。
     #[serde(default)]
     pub terminals: Vec<LocalTerm>,
@@ -148,6 +150,7 @@ impl Default for HostStatus {
             prevent_sleep: None,
             remote_terminal: None,
             view_only: None,
+            exclusive_control: None,
             terminals: Vec::new(),
             usb_keyboard_mouse: None,
             virtual_display_gpu: None,
@@ -222,6 +225,7 @@ pub struct HostView {
     pub lock_on_end: Option<bool>,
     pub remote_terminal: Option<bool>,
     pub view_only: Option<bool>,
+    pub exclusive_control: Option<bool>,
     #[cfg(target_os = "linux")]
     pub wayland_mode: Option<crate::config::wayland::Mode>,
     #[cfg(target_os = "linux")]
@@ -406,6 +410,7 @@ impl HostView {
             lock_on_end: h.lock_on_end,
             remote_terminal: h.remote_terminal,
             view_only: h.view_only,
+            exclusive_control: h.exclusive_control,
             #[cfg(target_os = "linux")]
             wayland_mode: (hosting && crate::host::wayland::active())
                 .then(crate::config::wayland::current),

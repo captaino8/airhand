@@ -45,12 +45,20 @@ struct SessionOverlay: View {
                         button(L.t("disconnect"), close)
                     }
                 case .ended(let p), .failed(let p):
-                    Image(systemName: "bolt.horizontal.circle").font(.system(size: 48)).foregroundStyle(Theme.sub)
-                    Text(L.t("session_ended")).font(.title3.weight(.semibold)).foregroundStyle(.white)
-                    Text(Messages.problem(p, lan: session.server == LANEndpoint.server)).font(.subheadline).foregroundStyle(Theme.sub).multilineTextAlignment(.center)
+                    Image(systemName: session.takenOverBy != nil ? "person.2.slash.fill" : "bolt.horizontal.circle")
+                        .font(.system(size: 48))
+                        .foregroundStyle(session.takenOverBy != nil ? Theme.warn : Theme.sub)
+                    Text(session.takenOverBy != nil ? "控制权已被接管" : L.t("session_ended"))
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(.white)
+                    Text(session.takenOverBy.map { "当前设备的控制权已被「\($0)」接管" } ?? Messages.problem(p, lan: session.server == LANEndpoint.server))
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.sub)
+                        .multilineTextAlignment(.center)
                     HStack(spacing: 12) {
                         if let reconnect {
-                            Button("重新连接", action: reconnect).buttonStyle(PrimaryButtonStyle(enabled: true))
+                            Button(session.takenOverBy != nil ? "重新接管" : "重新连接", action: reconnect)
+                                .buttonStyle(PrimaryButtonStyle(enabled: true))
                         }
                         button(L.t("close"), close)
                     }
@@ -73,6 +81,51 @@ struct SessionOverlay: View {
 
     private func button(_ t: String, _ f: @escaping () -> Void) -> some View {
         Button(t, action: f).buttonStyle(SecondaryButtonStyle())
+    }
+}
+
+/// 单控模式：目标设备正被另一台设备控制时弹出的接管提示遮罩
+struct ControlConflictOverlay: View {
+    let session: RemoteSession
+    let onTakeover: () -> Void
+    let onStayViewOnly: () -> Void
+    let onDisconnect: () -> Void
+
+    var body: some View {
+        if let conflict = session.controlConflict, conflict.canTakeover {
+            ZStack {
+                Color.black.opacity(0.65).ignoresSafeArea()
+                VStack(spacing: 16) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 38))
+                        .foregroundStyle(Theme.warn)
+                    Text("当前已有设备正在控制")
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(.white)
+                    Text("「\(conflict.holderName)」正在控制此设备。同一时间仅允许一台设备操控，是否立即接管控制权？")
+                        .font(.subheadline)
+                        .foregroundStyle(Theme.sub)
+                        .multilineTextAlignment(.center)
+                    HStack(spacing: 10) {
+                        Button(session.takeoverPending ? "正在接管…" : "接管控制", action: onTakeover)
+                            .buttonStyle(PrimaryButtonStyle(enabled: !session.takeoverPending))
+                            .disabled(session.takeoverPending)
+                        Button("仅观看", action: onStayViewOnly)
+                            .buttonStyle(SecondaryButtonStyle())
+                            .disabled(session.takeoverPending)
+                        Button("断开", action: onDisconnect)
+                            .buttonStyle(SecondaryButtonStyle())
+                    }
+                }
+                .padding(24)
+                .frame(maxWidth: 420)
+                .background(Color(hex: 0x111524).opacity(0.95), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).stroke(Color.white.opacity(0.18), lineWidth: 1))
+                .shadow(color: .black.opacity(0.5), radius: 24, y: 8)
+                .padding(.horizontal, 20)
+            }
+            .preferredColorScheme(.dark)
+        }
     }
 }
 

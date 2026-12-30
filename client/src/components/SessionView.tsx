@@ -1027,6 +1027,42 @@ export function SessionView({ s }: { s: RemoteSession }) {
         {dropping && <div className="drop-hint">{t("session.dropFiles")}</div>}
 
         {!live && <SessionOverlay key={s.state} s={s} />}
+        {live && s.controlConflict?.canTakeover && (
+          <div className="stage-overlay">
+            <div className="overlay-card" role="dialog" aria-modal="true">
+              <IconWarn size={26} />
+              <h2 className="overlay-title">当前已有设备正在控制</h2>
+              <p className="muted">
+                「{s.controlConflict.holderName}」正在控制此设备。同一时间仅允许一台设备操控，是否立即接管控制权？
+              </p>
+              <div className="overlay-actions">
+                <button
+                  type="button"
+                  className="primary-btn"
+                  disabled={s.takeoverPending}
+                  onClick={() => s.takeoverControl()}
+                >
+                  {s.takeoverPending ? "正在接管…" : "接管控制"}
+                </button>
+                <button
+                  type="button"
+                  className="ghost-btn"
+                  disabled={s.takeoverPending}
+                  onClick={() => s.stayViewOnlyFromConflict()}
+                >
+                  仅观看
+                </button>
+                <button
+                  type="button"
+                  className="ghost-btn"
+                  onClick={() => closeTab(s.id)}
+                >
+                  断开
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
         {live && <SessionUnlockBar s={s} />}
         {live && <SessionToolsBar s={s} />}
 

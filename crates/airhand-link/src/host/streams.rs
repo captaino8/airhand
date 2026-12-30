@@ -309,6 +309,7 @@ pub(crate) fn request(m: ControllerMsg) -> Option<Request> {
         }
         ControllerMsg::FileManager(req) => Request::FileManager(req),
         ControllerMsg::Hdr { enabled } => Request::Hdr(enabled),
+        ControllerMsg::TakeoverControl => Request::TakeoverControl,
         ControllerMsg::Mic { enabled } => Request::Mic(enabled),
         ControllerMsg::Camera { generation } => Request::Camera(generation),
         ControllerMsg::Privacy { on } => Request::Privacy(on),

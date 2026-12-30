@@ -307,6 +307,8 @@ export interface HostState {
   remoteTerminal: boolean | null;
   /** 本机强制仅观看；旧版服务未提供此设置。 */
   viewOnly: boolean | null;
+  /** 单控独占模式（默认开启）：开启时仅允许一台设备控制，新设备需确认接管；关闭后允许多设备协同操控。 */
+  exclusiveControl?: boolean | null;
   waylandMode?: WaylandMode | null;
   /** Linux Wayland：最近一次共享请求的进展 */
   waylandDiagnostic?: WaylandDiagnostic | null;
@@ -351,6 +353,7 @@ export type HostAction =
   | { cmd: "setLockOnEnd"; on: boolean }
   | { cmd: "setRemoteTerminal"; on: boolean }
   | { cmd: "setViewOnly"; on: boolean }
+  | { cmd: "setExclusiveControl"; on: boolean }
   | { cmd: "setWaylandMode"; mode: WaylandMode }
   | { cmd: "endTerminal"; number: number }
   | { cmd: "setUsbKeyboardMouse"; on: boolean }
@@ -730,6 +733,7 @@ export type SessionEvent =
   | { type: "fileManager"; response: import("../custom/phase3-api").FsResponse }
   | { type: "battery"; percent: number; charging: boolean }
   | { type: "hdr"; supported: boolean; active: boolean; detail?: string }
+  | { type: "controlConflict"; holderName: string; canTakeover: boolean; takenOverBy?: string }
   | { type: "virtualDisplay"; status: VirtualDisplayStatus | null }
   | { type: "virtualLayout"; status: VirtualLayoutStatus | null }
   /** 被控端的防窥模式：会话开始时一次，之后有变化再来；对方不支持（Linux、手机、版本旧）时没有。detail：没能打开的原因 */
@@ -814,6 +818,7 @@ export type Command =
   | { cmd: "unlock"; sid: number; password: string }
   | { cmd: "fileManager"; sid: number; request: import("../custom/phase3-api").FsRequest }
   | { cmd: "hdr"; sid: number; enabled: boolean }
+  | { cmd: "takeoverControl"; sid: number }
   | { cmd: "orientExtension"; sid: number; landscape: boolean }
   | { cmd: "positionExtension"; sid: number; position: ExtensionPosition }
   | { cmd: "virtualDisplay"; sid: number; settings: VirtualDisplaySettings }

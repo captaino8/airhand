@@ -360,6 +360,10 @@ export class RemoteSession implements GamepadTarget {
   hostBattery: HostBattery | null = null;
   /** Fork Phase 4: host 10-bit HDR10 capability & active status. */
   hdrState: HostHdrState | null = null;
+  /** Fork exclusive control: conflict prompt while another controller holds control, or name of controller that took over. */
+  controlConflict: { holderName: string; canTakeover: boolean } | null = null;
+  takenOverBy: string | null = null;
+  takeoverPending = false;
   private nextFsReqId = 1;
   private fsWaiters = new Map<number, (resp: FsResponse) => void>();
 
@@ -642,6 +646,9 @@ export class RemoteSession implements GamepadTarget {
     this.hostPlatform = null;
     this.viewOnlyLocked = null;
     this.viewOnlyPending = false;
+    this.controlConflict = null;
+    this.takenOverBy = null;
+    this.takeoverPending = false;
     this.annotationGeneration = 0;
     this.annotating = false;
     this.stats = initialStats();
@@ -996,6 +1003,17 @@ export class RemoteSession implements GamepadTarget {
           active: ev.active,
           detail: ev.detail,
         };
+        break;
+      case "controlConflict":
+        this.takeoverPending = false;
+        if (ev.takenOverBy) {
+          this.takenOverBy = ev.takenOverBy;
+          this.controlConflict = null;
+        } else if (ev.canTakeover && ev.holderName) {
+          this.controlConflict = { holderName: ev.holderName, canTakeover: true };
+        } else {
+          this.controlConflict = null;
+        }
         break;
       case "annotation":
         if (this.mode !== "desktop") return;
@@ -2144,6 +2162,22 @@ export class RemoteSession implements GamepadTarget {
     this.hostMuteWanted = on;
     if (this.sid !== null) this.command({ cmd: "hostMute", sid: this.sid, on });
     this.onSessionPrefsChange?.(this, { hostMute: on });
+  }
+
+  /** 请求接管当前设备的独占控制权（会断开原控制端） */
+  takeoverControl() {
+    if (this.disposed || this.sid === null || this.takeoverPending) return;
+    this.takeoverPending = true;
+    this.command({ cmd: "takeoverControl", sid: this.sid });
+    this.emit();
+  }
+
+  /** 暂不接管，保持仅观看模式 */
+  stayViewOnlyFromConflict() {
+    this.controlConflict = null;
+    this.takeoverPending = false;
+    if (this.sid !== null) this.command({ cmd: "viewOnly", sid: this.sid, on: true });
+    this.emit();
   }
 
   /** 音画同步开关：打开后画面会推迟到与声音对齐（操作反馈也会跟着变慢） */

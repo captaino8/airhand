@@ -288,7 +288,11 @@ impl Platform for Phone {
             | Request::HostMute(_)
             | Request::Annotate { .. } => {}
             // 手机开不了终端（Gate::terminal 默认不提供，终端会话进不来；终端的请求也不会到平台）
-            Request::Terminal(_) | Request::Unlock(_) | Request::FileManager(_) | Request::Hdr(_) => {}
+            Request::Terminal(_)
+            | Request::Unlock(_)
+            | Request::FileManager(_)
+            | Request::Hdr(_)
+            | Request::TakeoverControl => {}
         }
         Ok(())
     }

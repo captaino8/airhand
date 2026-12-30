@@ -93,6 +93,7 @@ impl Place {
             | HostMsg::FileManager(_)
             | HostMsg::Battery { .. }
             | HostMsg::Hdr { .. }
+            | HostMsg::ControlConflict { .. }
             | HostMsg::VirtualDisplay(_)
             | HostMsg::VirtualLayout(_)
             | HostMsg::Privacy { .. }

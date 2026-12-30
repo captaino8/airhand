@@ -284,6 +284,10 @@ pub enum Command {
         sid: u32,
         enabled: bool,
     },
+    /// Fork exclusive control: take over desktop control from the active controller.
+    TakeoverControl {
+        sid: u32,
+    },
     /// 打开 / 关闭本机的麦克风（见模块说明的"麦克风"）：打开之后界面把声音包交给 [`ControllerService::mic`]。
     /// 被控端不支持时什么也不做
     Mic {
@@ -419,6 +423,7 @@ impl Command {
             | Command::Unlock { sid, .. }
             | Command::FileManager { sid, .. }
             | Command::Hdr { sid, .. }
+            | Command::TakeoverControl { sid }
             | Command::Mic { sid, .. }
             | Command::Annotate { sid, .. }
             | Command::Camera { sid, .. }
@@ -1104,6 +1109,7 @@ impl ControllerService {
             Command::Unlock { sid, password } => (sid, ControllerMsg::Unlock { password }),
             Command::FileManager { sid, request } => (sid, ControllerMsg::FileManager(request)),
             Command::Hdr { sid, enabled } => (sid, ControllerMsg::Hdr { enabled }),
+            Command::TakeoverControl { sid } => (sid, ControllerMsg::TakeoverControl),
             Command::Privacy { sid, on } => (sid, ControllerMsg::Privacy { on }),
             Command::Extend { sid, on } => (sid, ControllerMsg::Extend { on }),
             Command::OrientExtension { sid, landscape } => {

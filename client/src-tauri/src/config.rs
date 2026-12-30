@@ -203,6 +203,8 @@ pub struct Settings {
     pub remote_terminal: bool,
     /// 本机仅允许观看。优先于远程终端等单项授权。
     pub host_view_only: bool,
+    /// 单控独占模式（默认开启）：同一时间仅允许一台设备操控普通桌面，新设备需确认接管；关闭后允许多设备协同操控。
+    pub host_exclusive_control: bool,
     /// 远程终端里跑什么 shell（`terminal_shell`，模板里没有它）：Windows 是一整条命令行（例如
     /// `"C:\Program Files\Git\bin\bash.exe" --login -i`），macOS / Linux 是 shell 的路径。没写：用登录的用户平时用的
     pub terminal_shell: Option<String>,
@@ -254,6 +256,7 @@ impl Default for Settings {
             lock_on_end: false,
             remote_terminal: true,
             host_view_only: false,
+            host_exclusive_control: true,
             terminal_shell: None,
             prevent_sleep: false,
             pause_awdl: false,
@@ -409,6 +412,9 @@ fn parse(text: &str) -> Result<Settings> {
     }
     if let Some(v) = doc.get("host_view_only").and_then(Item::as_bool) {
         s.host_view_only = v;
+    }
+    if let Some(v) = doc.get("host_exclusive_control").and_then(Item::as_bool) {
+        s.host_exclusive_control = v;
     }
     if let Some(v) = doc.get("terminal_shell").and_then(|v| v.as_str())
         && !v.trim().is_empty()
@@ -962,6 +968,9 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     if let Some(on) = old.get("host_view_only").and_then(Item::as_bool) {
         put_host_view_only(&mut doc, on);
     }
+    if let Some(on) = old.get("host_exclusive_control").and_then(Item::as_bool) {
+        put_host_exclusive_control(&mut doc, on);
+    }
     if old.contains_key("privacy_mode") || old.contains_key("privacy_on_start") {
         put_privacy_policy(&mut doc, PrivacyPolicy::from_doc(&old));
     }
@@ -1440,6 +1449,22 @@ fn put_host_view_only(doc: &mut DocumentMut, on: bool) {
         tr!(
             "# 仅允许观看本机：禁止远程操作、剪贴板同步、远程终端、应用和扩展屏。\n",
             "# View only: block remote input, clipboard sync, terminals, apps and wireless displays.\n"
+        )
+    });
+}
+
+pub fn save_host_exclusive_control(on: bool) -> Result<()> {
+    edit(|doc| {
+        put_host_exclusive_control(doc, on);
+        Ok(())
+    })
+}
+
+fn put_host_exclusive_control(doc: &mut DocumentMut, on: bool) {
+    put_setting(doc, "host_exclusive_control", toml_edit::value(on), || {
+        tr!(
+            "# 单控独占模式（默认开启）：同一时间仅允许一台设备控制桌面，新设备需确认接管；关闭后允许多设备协同操控。\n",
+            "# Exclusive control (on by default): allow one controller at a time with takeover prompt; turn off for multi-controller collaboration.\n"
         )
     });
 }

@@ -352,6 +352,13 @@ pub enum SessionEvent {
         #[serde(skip_serializing_if = "Option::is_none")]
         detail: Option<String>,
     },
+    /// Fork exclusive control: another controller holds control or took over control.
+    ControlConflict {
+        holder_name: String,
+        can_takeover: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        taken_over_by: Option<String>,
+    },
     VirtualDisplay {
         status: Option<VirtualDisplayStatus>,
     },
@@ -931,6 +938,17 @@ pub(super) async fn run(
                         supported,
                         active,
                         detail,
+                    });
+                }
+                HostMsg::ControlConflict {
+                    holder_name,
+                    can_takeover,
+                    taken_over_by,
+                } => {
+                    let _ = out.event(SessionEvent::ControlConflict {
+                        holder_name,
+                        can_takeover,
+                        taken_over_by,
                     });
                 }
                 HostMsg::Clipboard { .. } if files_in.paused() => {}

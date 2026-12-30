@@ -375,6 +375,19 @@ function HostPage({ host }: { host: HostState }) {
               onChange={(on) => hostAction({ cmd: "setViewOnly", on })}
             />
           )}
+          {host.exclusiveControl != null && (
+            <ToggleRow
+              title="单控独占模式（接管提示）"
+              desc={
+                host.exclusiveControl
+                  ? "同一时间仅允许一台设备操控本机，新设备连入时需确认是否接管（防多端抢鼠）。"
+                  : "已关闭单控独占：允许多台设备同时协同操控本机。"
+              }
+              checked={host.exclusiveControl}
+              disabled={!!host.viewOnly}
+              onChange={(on) => hostAction({ cmd: "setExclusiveControl", on })}
+            />
+          )}
           {host.lockOnEnd !== null && (
             <ToggleRow
               title={t("lockOnEnd.title")}

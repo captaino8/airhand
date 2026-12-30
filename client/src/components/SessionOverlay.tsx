@@ -13,7 +13,10 @@ export function SessionOverlay({ s }: { s: Session }) {
   const [pairing, setPairing] = useState("");
   const needsPairing = requestsPairing(s.closedReason?.kind);
   const waiting = s.state === "waiting";
-  const reason = s.closedReason && problemText(s.closedReason);
+  const takenOverBy = s.kind === "desktop" ? s.takenOverBy : null;
+  const reason = takenOverBy
+    ? `当前设备的控制权已被「${takenOverBy}」接管`
+    : s.closedReason && problemText(s.closedReason);
   const close = <button type="button" className="ghost-btn" onClick={() => closeTab(s.id)}>{t("session.close")}</button>;
   return (
     <div className="stage-overlay">
@@ -26,6 +29,7 @@ export function SessionOverlay({ s }: { s: Session }) {
           {needsPairing ? <IconKey size={26} /> : <IconWarn size={26} />}
           <h2 className="overlay-title">
             {needsPairing ? <label htmlFor={id}>{t("connect.pairing")}</label>
+              : takenOverBy ? "控制权已被接管"
               : t(s.retries > 0 ? "session.reconnectFailed" : "session.lost")}
           </h2>
           <p className="muted" id={`${id}-detail`} role="status">{reason || t("session.ended")}</p>
@@ -36,7 +40,7 @@ export function SessionOverlay({ s }: { s: Session }) {
           )}
           <div className="overlay-actions">
             <button type="submit" className="primary-btn" disabled={needsPairing && !validPairing(pairing)}>
-              <IconRefresh size={16} />{t(needsPairing ? "session.pairAndReconnect" : "session.reconnect")}
+              <IconRefresh size={16} />{takenOverBy ? "重新接管" : t(needsPairing ? "session.pairAndReconnect" : "session.reconnect")}
             </button>
             {close}
           </div>
