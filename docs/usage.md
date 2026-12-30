@@ -18,7 +18,7 @@ This computer's options are under **Settings → This device** in the main windo
 
 The tray menu shows this computer's control code on the first line, then **Open Airhand**, **Copy control code**, **Disconnect all controllers** while someone is connected, a hint when something needs attention, **Update** when there's a new version, and **Quit Airhand**. On macOS the menu also has **Uninstall Airhand…**, which asks for confirmation first. On Windows and Linux a click on the tray icon opens the main window.
 
-You can toggle **Lock the screen when remote control ends** in the tray menu without opening the main window. On macOS the menu bar also offers **Prevent automatic sleeping** and **Pause AirDrop during remote control**. The checkmarks stay in sync with **Settings → This device**. A checkmark enables the AirDrop option; the menu says “AirDrop is paused” only while it's actually paused.
+You can toggle **Lock the screen when remote control ends** in the tray menu without opening the main window. The Debian package also offers **Start at login** there. On macOS the menu bar also offers **Prevent automatic sleeping** and **Pause AirDrop during remote control**. The checkmarks stay in sync with **Settings → This device**. A checkmark enables the AirDrop option; the menu says “AirDrop is paused” only while it's actually paused.
 
 After a network drop the host reconnects automatically with exponential backoff and **gets its old control code back**, even after a server restart. The code is **fixed**: it's saved in `config.toml`, and the server keeps it for this computer however long it stays offline (codes unused for 180 days are released), so it stays the same across restarts and upgrades until you change it.
 
@@ -35,10 +35,38 @@ After a network drop the host reconnects automatically with exponential backoff 
 - **Ask every time** (default): select screens and allow keyboard and mouse access locally for each connection. A ScreenCast portal without RemoteDesktop is view-only.
 - **Remember approval**: the first connection still needs approval. If the portal supports and allows it, the same paired device can restore the previous selection. View-only and control sessions have separate grants. Changing modes, forgetting a pairing or changing the control code clears the corresponding saved grants. The portal can refuse restoration or ask again.
 - **Native wlr**: for compositors such as Hyprland and Sway that expose the required protocols. **Authenticated controllers can view all screens, including newly attached ones, and use supported input devices without local confirmation.** Only enable this for devices you trust. Without native screen capture support, Airhand asks through the portal each time.
+- **Virtual · Ask / Virtual · Remember**: request one virtual monitor that extends this desktop. The portal must support virtual monitors and confirm that it returned one; Airhand never shares a physical monitor instead. Virtual and physical approvals are saved separately.
+
+**If the desktop keeps asking**, check the result of the last request below the mode selector. Select Remember in the system prompt if there is such an option, then reconnect from the same paired device with the same access mode. Devices that connect through your account without a pairing code have no pairing entry to save an approval in. The desktop decides whether to ask again, and stopping sharing in the system UI revokes the approval. Never share your `config.toml`.
 
 Cancelling or stopping sharing in the portal disconnects that controller without switching backends. Changing modes does not end existing sessions; disconnect the controllers locally to stop them immediately. If sharing fails, check the [runtime dependencies](building.md#requirements).
 
-> On Linux the tray icon uses AppIndicator. It works out of the box on Ubuntu, KDE, Xfce and similar; stock GNOME needs the "AppIndicator and KStatusNotifierItem Support" extension. Without an AppIndicator library the program still runs as a host and prints the control code to the log (stderr).
+> On Linux the tray icon uses AppIndicator. It works out of the box on Ubuntu, KDE, Xfce and similar; stock GNOME needs the "AppIndicator and KStatusNotifierItem Support" extension. Without an AppIndicator library the program still runs as a host and opens the main window at startup. When Airhand starts at login it waits about 12 seconds for the panel; if the desktop shows no tray icons, the main window opens so that you can manage and stop sharing. If you close that window, open Airhand again from the application menu.
+
+**Start at login on Linux** (Debian package only, off by default): turn it on in **Settings → This device** or in the tray menu. Airhand then starts in the tray after you sign in to the desktop, not before login. The entry is `$XDG_CONFIG_HOME/autostart/airhand.desktop` (usually under `~/.config`). Airhand doesn't touch a file of that name that you created or changed; remove your own startup entry first to avoid starting it twice.
+
+**Linux without a monitor**: to keep using your open windows, try the virtual monitor modes above. To start with no monitor at all, the Debian package can run a **separate virtual desktop** without the Airhand window. Quit Airhand for this user first, then use an interactive login terminal (SSH works too) as a regular user and pick one:
+
+```sh
+# X11: Xvfb with authentication, Openbox and a terminal
+sudo apt install xvfb xauth x11-utils openbox xterm dbus-daemon util-linux
+airhand-headless --check x11 1920x1080
+airhand-headless x11 1920x1080
+
+# Wayland: headless Sway with software rendering and a terminal
+sudo apt install sway foot jq dbus-daemon
+airhand-headless --check wayland 1600x900
+airhand-headless wayland 1600x900
+```
+
+`--check` only tests the display and shares nothing. The default size is 1920×1080. The host uses your normal settings, pairings and account. The terminal reports pairing attempts and connections, and takes these commands:
+
+- `codes` shows the control code and pairing code; `new-pairing` changes the pairing code
+- `disconnect` disconnects all controllers
+- `quit` or Ctrl+C ends the whole virtual desktop, so save your work first. Closing the terminal ends it too
+- `allow-wlr` (Wayland) turns on native wlr for this run only, without changing the saved mode. The minimal Sway desktop has no portal, so sharing needs this. **Authenticated controllers can then see all screens and use the keyboard and mouse without a local prompt**
+
+XWayland is off in the Wayland desktop, so the clipboard isn't synced there; use X11 if you need it. The virtual desktop doesn't take over a physical display, move existing windows, show the login screen or isolate your account's permissions. It can't be locked, and sound, the microphone and some desktop services may be unavailable. To run only the host in a terminal of an existing desktop, use `airhand --serve`.
 
 > On macOS the host needs two system permissions: **Screen & System Audio Recording** (to capture the screen and sound) and **Accessibility** (to control the keyboard and mouse). At startup Airhand requests screen recording first. It asks for Accessibility once it detects that screen recording is allowed. "This device" on the Home page lists missing permissions, and the tray menu shows a hint. Click **Open Settings** for either permission to request it again and open the matching page in System Settings → Privacy & Security. If Airhand still isn't listed under Screen & System Audio Recording, click **+** below the list and select `Airhand.app` in Applications. After allowing screen recording, quit and reopen Airhand. A connected controller also sees which permission is missing (in the controller's own language), and the message goes away once it is granted. Airhand normally lives in the menu bar only (the main window opens the first time it runs) and shows up in the Dock while the main window is open; opening Airhand again from Finder or Launchpad opens the main window.
 
@@ -165,7 +193,7 @@ Settings are saved in `config.toml` (with comments). On Windows, an optional pri
 | `update_channel` | The [update](#updates) channel: `"stable"` or `"prerelease"`, written when you switch it in Settings → Updates. Without it, stable |
 | `update_proxy` | HTTPS [update proxy](#updates) prefix, e.g. `"https://gh-proxy.org/"`. Empty or omitted means direct GitHub access. Only used by builds with an update public key |
 | `check_updates` | Check for updates automatically, written when you switch it in Settings → Updates. Without it, `true` |
-| `wayland_mode` | Linux host: `"portal"` (ask each time, default), `"remember"` (save portal approvals), or `"wlr"` (native sharing of all screens). Set before the first table and restart after manual edits. Portal tokens are stored in the corresponding `[[paired]]` entries. Do not share your config file |
+| `wayland_mode` | Linux host: `"portal"` (ask each time, default), `"remember"` (save portal approvals), `"virtual"` / `"virtualremember"` (virtual monitor, ask / remember), or `"wlr"` (native sharing of all screens). Set before the first table and restart after manual edits. Portal tokens are stored in the corresponding `[[paired]]` entries. Do not share your config file |
 | `hw_encoder` | Linux: hardware encoder backend (`"auto"`, `"vaapi"`, `"nvenc"`, or `"software"`). Without it, `"auto"` (prefers the GPU driving the active display). Can also be overridden with `AIRHAND_HW_ENCODER`; restart Airhand after editing |
 | `vaapi_device` | Linux: specific VA-API DRM render node (e.g. `"/dev/dri/renderD128"`). Without it, Airhand selects the display-owning non-NVIDIA render node. Can also be overridden with `AIRHAND_VAAPI_DEVICE`; restart Airhand after editing |
 | `[code]` | This computer's control code, and the secret that gets it back. Delete `code` and `secret` to get a new code |
