@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 
 /// App 和屏幕广播扩展共用的存储：都在 App Group 的共享目录里（没有 App Group 时退回 App 自己的目录，
@@ -31,8 +32,36 @@ enum SharedStore {
     }
 
     static func write<T: Encodable>(_ name: String, _ v: T) {
-        guard let d = try? JSONEncoder().encode(v) else { return }
-        try? d.write(to: url(name), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        try? put(name, v)
+    }
+
+    static func put<T: Encodable>(_ name: String, _ v: T) throws {
+        try JSONEncoder().encode(v).write(to: url(name), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    /// 没有这个文件时为 nil；读不出、内容坏了时出错，不当成没有
+    static func existing<T: Decodable>(_ name: String, as: T.Type) throws -> T? {
+        do {
+            return try JSONDecoder().decode(T.self, from: Data(contentsOf: url(name)))
+        } catch let e as CocoaError where e.code == .fileReadNoSuchFile {
+            return nil
+        }
+    }
+
+    /// 原子替换只能保护单次写入。App 和扩展读、改、写同一份数据时锁住同一个不被替换的文件。不能嵌套
+    private static let processLock = NSLock()
+
+    static func locked<T>(_ work: () throws -> T) throws -> T {
+        processLock.lock()
+        defer { processLock.unlock() }
+        let fd = open(url("host.lock").path, O_CREAT | O_RDWR | O_CLOEXEC, mode_t(0o600))
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { close(fd) }
+        while flock(fd, LOCK_EX) != 0 {
+            if errno != EINTR { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        }
+        defer { flock(fd, LOCK_UN) }
+        return try work()
     }
 
     static func readRaw(_ name: String) -> JSON? {
@@ -59,6 +88,9 @@ enum SharedStore {
     static let hostLiveFile = "host-live.json"
     /// App 发给广播扩展的命令
     static let hostCommandFile = "host-command.json"
+    /// 局域网直连自己的身份、局域网共享自己的配对状态：和经服务器的分开存（见 LANStore）
+    static let lanIdentityFile = "lan-identity.json"
+    static let lanPairingFile = "lan-pairing.json"
 }
 
 /// 设置（App 和扩展都读；只有 App 写）
@@ -72,6 +104,13 @@ struct AppSettings: Codable, Equatable {
     var relays: [Relay] = []
     /// 远程页选中的额外服务器；空表示主服务器。
     var selectedServer = ""
+    /// 远程页选的是局域网直连。这几项只在本机用，不和账号同步
+    var useLAN = false
+    /// 局域网共享：只在屏幕直播期间监听，默认关闭
+    var lanEnabled = false
+    var lanPort = LANEndpoint.defaultPort
+    /// 每次改局域网共享加一（见 `setLANSharing`），也是交给 Rust 的 generation
+    var lanRevision: UInt32 = 0
     var deviceName: String = ""
     var preset: String = Preset.default.rawValue
     /// 用户选的编码格式（空 = 自动）
@@ -116,12 +155,20 @@ struct AppSettings: Codable, Equatable {
         let d = AppSettings()
         server = ((try? c.decode(String.self, forKey: .server)) ?? d.server).trimmingCharacters(in: .whitespacesAndNewlines)
         route = (try? c.decode(RoutePolicy.self, forKey: .route)) ?? d.route
+        if Relay.reserved(server) { server = "" }
         fingerprint = (try? c.decode(String.self, forKey: .fingerprint)) ?? d.fingerprint
         trustServer = try? c.decode(String.self, forKey: .trustServer)
         trustFp = try? c.decode(String.self, forKey: .trustFp)
         relays = Relay.validated((try? c.decode([Relay].self, forKey: .relays)) ?? [], primary: server)
         let selected = try? c.decode(String.self, forKey: .selectedServer)
         selectedServer = relays.first { $0.server == selected }?.server ?? ""
+        useLAN = (try? c.decode(Bool.self, forKey: .useLAN)) ?? d.useLAN
+        // 端口和开关有一个不对就当作没打开，不在别的端口上监听
+        if let port = try? c.decode(Int.self, forKey: .lanPort), (1...65535).contains(port) {
+            lanPort = port
+            lanEnabled = (try? c.decode(Bool.self, forKey: .lanEnabled)) ?? d.lanEnabled
+        }
+        lanRevision = (try? c.decode(UInt32.self, forKey: .lanRevision)) ?? d.lanRevision
         deviceName = (try? c.decode(String.self, forKey: .deviceName)) ?? d.deviceName
         preset = (try? c.decode(String.self, forKey: .preset)) ?? d.preset
         codec = (try? c.decode(String.self, forKey: .codec)) ?? d.codec
@@ -162,6 +209,13 @@ struct AppSettings: Codable, Equatable {
     }
     func save() { SharedStore.write(SharedStore.settingsFile, self) }
 
+    /// 广播扩展读设置：不做迁移、不写回去（设置只由 App 写）
+    static func stored() -> AppSettings {
+        var s = SharedStore.read(SharedStore.settingsFile, as: AppSettings.self) ?? AppSettings()
+        s.readHostTrust()
+        return s
+    }
+
     mutating func readHostTrust() {
         guard fingerprint.isEmpty, primaryRelay.remembered == nil,
               let t = SharedStore.readRaw(SharedStore.hostTrustFile), t.str("server") == server, let fp = t.str("fp") else { return }
@@ -171,7 +225,10 @@ struct AppSettings: Codable, Equatable {
 
 /// 编译时写进 Info.plist 的默认服务器（AIRHAND_SERVER / AIRHAND_SERVER_FP）
 enum BuildDefaults {
-    static var server: String { plist("AirhandServer") }
+    static var server: String {
+        let s = plist("AirhandServer")
+        return Relay.reserved(s) ? "" : s
+    }
     static var fingerprint: String { plist("AirhandServerFingerprint") }
 
     private static func plist(_ k: String) -> String {
@@ -236,6 +293,13 @@ struct HostLive: Codable, Equatable {
         var ip: String
         var safety: String
         var justPaired: Bool
+
+        static func parseList(_ e: JSON) -> [Viewer] {
+            (e.arr("list") ?? []).compactMap { $0 as? JSON }.map {
+                Viewer(id: $0.str("id") ?? "", key: $0.str("key") ?? "", name: $0.str("name") ?? "", ip: $0.str("ip") ?? "",
+                       safety: $0.str("safety") ?? "", justPaired: $0.bool("justPaired"))
+            }
+        }
     }
 
     var running = false
@@ -252,21 +316,37 @@ struct HostLive: Codable, Equatable {
     var watching = false
     var audioActive = false
     var audioFailure: String? = nil
+    /// 这一次广播的编号（扩展开始时生成）
+    var broadcast: String? = nil
+    /// 这次广播经不经服务器。只在局域网共享时为 false；没有这一项的是旧版本写的，都经服务器
+    var relay: Bool? = nil
+    /// 局域网共享的状态，没打开时为 nil
+    var lan: LANShare? = nil
 
     var isLive: Bool { running && Date().timeIntervalSince1970 - updated < 6 }
+    var usesRelay: Bool { relay ?? true }
+    var anyViewers: Bool { !viewers.isEmpty || lan?.viewers.isEmpty == false }
 
     static func load() -> HostLive? { SharedStore.read(SharedStore.hostLiveFile, as: HostLive.self) }
-    func save() { SharedStore.write(SharedStore.hostLiveFile, self) }
 }
 
-/// App 发给广播扩展的命令
-struct HostCommand: Codable {
-    var id: String
+/// App 发给广播扩展的命令。排成队列（见 LANStore），连着发的几条不会互相盖掉
+struct HostCommand: Codable, Equatable {
     /// kickAll / newCode / newPairingCode / forgetPaired / stop
     var op: String
+    /// 局域网共享的命令带着它的代号：换过端口、关掉之后就作废。经服务器的没有
+    var lan: UInt32? = nil
 
+    /// 交给 Rust 的样子。`lan` 总是写明：不写的 kickAll 会把两边都断开
+    var json: JSON {
+        var o: JSON = ["op": op]
+        if op != "newCode" { o["lan"] = lan != nil }
+        return o
+    }
+
+    /// 发给经服务器的共享（或者停止整个广播）
     static func send(_ op: String) {
-        SharedStore.write(SharedStore.hostCommandFile, HostCommand(id: UUID().uuidString, op: op))
+        LANStore.shared.enqueue(HostCommand(op: op))
         IPC.post(IPC.hostCommand)
     }
 }

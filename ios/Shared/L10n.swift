@@ -14,6 +14,37 @@ enum L {
 
     // MARK: 中文
     static let zhTable: [String: String] = [
+        "lan_title": "局域网直连", "lan_tab": "局域网", "lan_address": "局域网 IP 和端口", "lan_copy": "复制地址", "lan_scan": "扫码填地址",
+        "lan_hint": "同一局域网内直接连接，不需要服务器和互联网。输入对方的 IP（默认端口 4434），或扫描对方的 Airhand 二维码。连接 iPhone 或 iPad 只能观看。",
+        "lan_invalid": "请输入私网 IPv4 或 IPv6 ULA 地址和端口，例如 192.168.1.2:4434 或 [fd00::1]:4434。",
+        "lan_scan_hint": "对准对方的 Airhand 局域网二维码。扫到后只填好地址，核对之后再点“连接”。",
+        "lan_qr_invalid": "这不是有效的 Airhand 局域网二维码，请重新扫描。",
+        "lan_camera_permission": "请在系统设置中允许 Airhand 使用相机，或返回手动输入地址。",
+        "lan_camera_unavailable": "相机不可用，请返回手动输入地址。",
+        "lan_permission": "没有“本地网络”权限，局域网直连用不了。请在系统设置中允许 Airhand 访问“本地网络”后重试。",
+        "lan_route_hint": "这个选项只用于控制码连接。局域网直连不经过服务器。",
+        "lan_delete_text": "断开与“%@”的会话，并删除它的局域网地址和记下的设备身份？之后连接要重新输入协助码。",
+        "lan_unreachable": "连不上这个地址。请确认两台设备在同一局域网、对方打开了局域网共享、地址和端口没有变，并且允许了“本地网络”权限。",
+        "lan_pairing_required": "第一次直连这台设备，请输入对方局域网共享里显示的协助码",
+        "lan_key_changed": "这个地址上的设备和上次不是同一台：可能是地址分给了别的设备、对方重装了 Airhand，也可能有人在冒充它。确认之后，输入对方现在的局域网协助码重新验证",
+        "lan_pairing_hint": "输入对方“局域网共享”里的 6 位协助码，和经服务器连接用的不是同一个。验证后下次免输",
+        "lan_sharing": "局域网共享", "lan_port": "UDP 端口", "lan_change_port": "更换端口", "lan_port_invalid": "端口应为 1 至 65535 之间的数字。",
+        "lan_share_hint": "只在屏幕直播期间监听，不需要服务器。开始直播后，这里显示本机地址、二维码和单独的协助码。",
+        "lan_enable": "打开局域网共享", "lan_disable": "关闭局域网共享",
+        "lan_enable_next": "下次直播时，会通过 UDP 端口 %d 向局域网共享屏幕和声音。之前配对过的局域网设备不用再输协助码。",
+        "lan_enable_live": "正在直播！会立即通过 UDP 端口 %d 向局域网共享屏幕和声音，配对过的设备和知道协助码的人都能连接。",
+        "lan_disable_next": "以后直播时不再监听局域网端口。配对过的设备仍然保留。",
+        "lan_disable_live": "断开局域网里的查看者并停止监听。经服务器的共享不受影响。",
+        "lan_disable_last": "这次直播只向局域网共享。关闭后所有查看者都会断开，屏幕直播也会结束。",
+        "lan_port_live": "立即断开局域网里的查看者，改用 UDP 端口 %d。配对过的设备仍可连接。",
+        "lan_starting": "正在打开局域网共享…", "lan_ready": "局域网共享已打开", "lan_unavailable": "局域网共享暂不可用",
+        "lan_network_hint": "请连接 Wi-Fi 或有线网络，并检查“本地网络”权限、UDP 端口是否被占用。",
+        "lan_qr_label": "局域网地址 %@ 的二维码", "lan_qr_show": "显示二维码", "lan_qr_hide": "收起二维码",
+        "lan_qr_hint": "二维码里只有地址，没有协助码。对方第一次连接时要另外输入协助码。",
+        "lan_pairing": "局域网协助码", "lan_pairing_new_text": "现在的局域网协助码立即失效。配对过的设备仍可连接，经服务器的协助码不变。",
+        "lan_viewers": "局域网里的查看者", "lan_kick": "断开局域网查看者", "lan_kick_text": "只断开通过局域网直连的查看者。配对过的设备之后仍可重新连接。",
+        "lan_forget_text": "忘掉配对过的局域网设备，它们下次直连时要重新输入协助码。正连着的不会断开，经服务器授权的设备不受影响。",
+        "share_changed": "共享状态已经变了，请核对后重试。",
         "cancel": "取消", "close": "关闭", "save": "保存", "delete": "删除", "done": "完成", "undo": "撤销",
         "copy": "复制", "copied": "已复制", "share": "分享", "ok": "好", "on": "开", "off": "关", "retry": "立即重试",
         "connect": "连接", "connecting": "连接中…", "disconnect": "断开", "rename": "重命名", "forget": "忘掉",
@@ -62,7 +93,7 @@ enum L {
         "share_audio_note": "对方能听到本机正在播放的声音（不会录麦克风）。",
         "share_stopped_by_user": "已停止共享", "share_ext_title": "%@ 连上了本机", "share_ext_paired_title": "%@ 刚刚配对并连上了本机",
         "share_ext_text": "对方能看到这台设备的屏幕。来自 %@。安全码 %@：中间没有人的话，对方显示的是同一个。",
-        "share_ext_failed": "无法开始共享：%@", "share_ext_no_server": "还没有设置服务器，请先在 Airhand 的设置里填写",
+        "share_ext_failed": "无法开始共享：%@", "share_ext_no_server": "还没有设置服务器，也没有打开局域网共享。请先在 Airhand 里设置其中一个",
         "share_paired_badge": "刚配对",
         // 设置
         "settings_server": "服务器", "server_address": "服务器地址", "server_address_hint": "地址:端口，例如 relay.example.com:4433",
@@ -304,6 +335,37 @@ enum L {
 
     // MARK: English
     static let enTable: [String: String] = [
+        "lan_title": "Direct LAN", "lan_tab": "LAN", "lan_address": "LAN IP and port", "lan_copy": "Copy address", "lan_scan": "Scan address",
+        "lan_hint": "Connect directly on the same LAN, with no server or internet. Enter the IP (default port 4434) or scan the other device's Airhand QR code. An iPhone or iPad can only be viewed.",
+        "lan_invalid": "Use a private IPv4 or IPv6 ULA address and port, e.g. 192.168.1.2:4434 or [fd00::1]:4434.",
+        "lan_scan_hint": "Scan the other device's Airhand LAN QR code. It only fills in the address: check it, then tap Connect.",
+        "lan_qr_invalid": "Not a valid Airhand LAN QR code. Try scanning again.",
+        "lan_camera_permission": "Allow camera access for Airhand in Settings, or go back and enter the address manually.",
+        "lan_camera_unavailable": "Camera unavailable. Go back and enter the address manually.",
+        "lan_permission": "Direct LAN needs the Local Network permission. Allow it for Airhand in Settings, then try again.",
+        "lan_route_hint": "This applies to control codes only. Direct LAN connections never use a server.",
+        "lan_delete_text": "Disconnect “%@” and delete its LAN address and remembered identity? You'll need its pairing code to connect again.",
+        "lan_unreachable": "Can't reach this address. Check that both devices are on the same LAN, that LAN sharing is on there, that the address and port haven't changed, and that Local Network access is allowed.",
+        "lan_pairing_required": "First direct connection to this device: enter the pairing code shown under LAN sharing there",
+        "lan_key_changed": "The device at this address isn't the one you connected to before: the address may now belong to another device, Airhand may have been reinstalled, or someone is impersonating it. Once you're sure, enter its current LAN pairing code",
+        "lan_pairing_hint": "The 6-digit code under LAN sharing on the other device. It is not the one used through the server. It's needed only the first time.",
+        "lan_sharing": "LAN sharing", "lan_port": "UDP port", "lan_change_port": "Change port", "lan_port_invalid": "Enter a port from 1 to 65535.",
+        "lan_share_hint": "Only listens during a screen broadcast and needs no server. Start broadcasting to see addresses, QR codes and a separate pairing code.",
+        "lan_enable": "Turn on LAN sharing", "lan_disable": "Turn off LAN sharing",
+        "lan_enable_next": "Your next broadcast will share the screen and sound on the LAN over UDP port %d. Devices already paired on the LAN won't need a code.",
+        "lan_enable_live": "You're broadcasting! The screen and sound are shared on the LAN right away over UDP port %d, with paired devices and anyone who has the pairing code.",
+        "lan_disable_next": "Future broadcasts won't listen on the LAN. Paired devices are remembered.",
+        "lan_disable_live": "Disconnect LAN viewers and stop listening. Sharing through the server continues.",
+        "lan_disable_last": "This broadcast is shared on the LAN only. Turning it off disconnects everyone and ends the broadcast.",
+        "lan_port_live": "Disconnect LAN viewers and switch to UDP port %d right away. Paired devices can still connect.",
+        "lan_starting": "Starting LAN sharing…", "lan_ready": "LAN sharing is on", "lan_unavailable": "LAN sharing unavailable",
+        "lan_network_hint": "Connect to Wi-Fi or Ethernet, and check Local Network access and that the UDP port is free.",
+        "lan_qr_label": "QR code for LAN address %@", "lan_qr_show": "Show QR code", "lan_qr_hide": "Hide QR code",
+        "lan_qr_hint": "QR codes contain only the address, not the pairing code. Devices connecting for the first time must enter that separately.",
+        "lan_pairing": "LAN pairing code", "lan_pairing_new_text": "The current LAN pairing code stops working. Paired devices can still connect, and the pairing code used through the server stays the same.",
+        "lan_viewers": "Viewing over the LAN", "lan_kick": "Disconnect LAN viewers", "lan_kick_text": "Disconnects direct LAN viewers only. Paired devices can reconnect later.",
+        "lan_forget_text": "Devices paired on the LAN will need the pairing code next time. Devices connected now stay connected, and devices paired through the server aren't affected.",
+        "share_changed": "Sharing has changed. Check the settings and try again.",
         "cancel": "Cancel", "close": "Close", "save": "Save", "delete": "Delete", "done": "Done", "undo": "Undo",
         "copy": "Copy", "copied": "Copied", "share": "Share", "ok": "OK", "on": "On", "off": "Off", "retry": "Retry now",
         "connect": "Connect", "connecting": "Connecting…", "disconnect": "Disconnect", "rename": "Rename", "forget": "Forget",
@@ -350,7 +412,7 @@ enum L {
         "share_audio_note": "Viewers hear what this device is playing (the microphone is never recorded).",
         "share_stopped_by_user": "Sharing stopped", "share_ext_title": "%@ connected to this device", "share_ext_paired_title": "%@ just paired and connected",
         "share_ext_text": "They can see this device's screen. From %@. Safety code %@: if nobody is in between, they see the same code.",
-        "share_ext_failed": "Can't start sharing: %@", "share_ext_no_server": "No server configured. Set one up in Airhand's settings first",
+        "share_ext_failed": "Can't start sharing: %@", "share_ext_no_server": "No server configured and LAN sharing is off. Set up one of them in Airhand first",
         "share_paired_badge": "New",
         "settings_server": "Server", "server_address": "Server address", "server_address_hint": "host:port, e.g. relay.example.com:4433",
         "server_primary": "Primary server", "server_add": "Add server", "server_edit": "Edit server", "server_name": "Label (optional)",
@@ -591,6 +653,16 @@ enum Messages {
         case "expired": return L.t("terminal_error_expired")
         case "spawnFailed": return L.t("terminal_error_spawn_failed", detail ?? "—")
         default: return L.t("terminal_error_unavailable", detail ?? "—")
+        }
+    }
+
+    /// `lan`：局域网直连时的问题，换成说得清的原因
+    static func problem(_ p: Problem, lan: Bool) -> String {
+        switch p.kind {
+        case "hostUnresponsive" where lan: return L.t("lan_unreachable")
+        case "pairingRequired" where lan: return L.t("lan_pairing_required")
+        case "hostKeyChanged" where lan: return L.t("lan_key_changed")
+        default: return problem(p)
         }
     }
 

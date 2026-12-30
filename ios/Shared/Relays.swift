@@ -23,8 +23,14 @@ struct Relay: Codable, Equatable, Identifiable {
     static let maxExtra = 16
     static let maxName = 60
 
+    /// `lan` 是局域网直连的名字，不能当服务器地址（带端口的 `lan:4434` 是普通主机名）。
+    static func reserved(_ value: String) -> Bool {
+        value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == LANEndpoint.server
+    }
+
     static func validAddress(_ value: String) -> Bool {
         let s = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !reserved(s) else { return false }
         guard s.utf8.count <= 512, let i = s.lastIndex(of: ":"), i != s.startIndex else { return false }
         let host = s[..<i], port = s[s.index(after: i)...]
         guard port.allSatisfy({ $0.isASCII && $0.isNumber }), let n = Int(port), (1...65535).contains(n),
@@ -62,7 +68,40 @@ extension AppSettings {
     }
     var servers: [Relay] { [primaryRelay] + relays }
     var selectedRelay: Relay { relays.first { $0.server == selectedServer } ?? primaryRelay }
+    /// 远程页现在用的连接：局域网，或者选中的服务器
+    var controllerServer: String { useLAN ? LANEndpoint.server : selectedRelay.server }
     func relay(_ address: String) -> Relay? { server == address ? primaryRelay : relays.first { $0.server == address } }
+
+    /// 控制端启动 Rust 核心用的配置。局域网不连服务器，不带任何服务器的证书记录。没有这个服务器时为 nil
+    func controllerConfig(_ address: String, identity: String, name: String, os: String) -> JSON? {
+        var cfg: JSON = ["name": name, "os": os, "identity": identity]
+        if address == LANEndpoint.server {
+            cfg["server"] = LANEndpoint.server
+            cfg["fingerprint"] = ""
+            cfg["trust"] = NSNull()
+            return cfg
+        }
+        guard !address.isEmpty, let relay = relay(address) else { return nil }
+        cfg["server"] = relay.server
+        cfg["fingerprint"] = relay.fingerprint
+        cfg["trust"] = relay.trustJson
+        return cfg
+    }
+
+    /// 切到这个连接。选局域网时保留原来选中的服务器
+    mutating func selectController(_ address: String) {
+        useLAN = address == LANEndpoint.server
+        if !useLAN { selectedServer = address == server ? "" : address }
+    }
+
+    /// 改局域网共享。每次改动都换一个代号：广播扩展据此重新监听，关掉又马上打开也一样
+    mutating func setLANSharing(_ on: Bool, port: Int) -> Bool {
+        guard (1...65535).contains(port), on != lanEnabled || port != lanPort else { return false }
+        lanEnabled = on
+        lanPort = port
+        lanRevision &+= 1
+        return true
+    }
 
     /// original 为 nil 表示新增，空字符串可以是尚未配置的主服务器。
     mutating func setRelay(original: String?, address: String, fingerprint fp: String, name: String = "", forget: Bool = false) {

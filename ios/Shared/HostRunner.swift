@@ -19,20 +19,40 @@ final class HostRunner {
     private var live = HostLive()
     private let stateQueue = DispatchQueue(label: "airhand.broadcast.state")
     private var heartbeat: DispatchSourceTimer?
-    private var lastCommand: String?
+    private let store = LANStore.shared
+    /// 提醒过的控制端，经服务器的和局域网的分开记
     private var announced: Set<String> = []
+    private var announcedLAN: Set<String> = []
     private var stopping = false
 
     func start() {
         Native.initialize()
-        let s = AppSettings.load()
-        guard !s.server.trimmingCharacters(in: .whitespaces).isEmpty else {
-            fail(L.t("share_ext_no_server"))
+        stateQueue.sync { open() }
+    }
+
+    /// 以下除了送画面、声音的，都在 stateQueue 上
+    private func open() {
+        var s = AppSettings()
+        do {
+            let ready = try store.begin {
+                s = AppSettings.stored()
+                let relay = !s.server.trimmingCharacters(in: .whitespaces).isEmpty
+                guard relay || s.lanEnabled else { return nil }
+                live = HostLive(running: true, updated: Date().timeIntervalSince1970, broadcast: UUID().uuidString, relay: relay)
+                if relay { live.code = SavedHostCode.load()?.code }
+                return live
+            }
+            guard ready else {
+                finish(L.t("share_ext_no_server"))
+                return
+            }
+        } catch {
+            finish(L.t("share_ext_failed", "\(error)"))
             return
         }
         let screen = ScreenEncoder.screenPixels()
         var cfg: JSON = [
-            "server": s.server, "fingerprint": s.fingerprint, "trust": s.primaryRelay.trustJson,
+            "server": live.usesRelay ? s.server : "", "fingerprint": s.fingerprint, "trust": s.primaryRelay.trustJson,
             "name": deviceName(s), "os": osName, "identity": IdentityStore.load() ?? NSNull(),
             "version": (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0",
             "displays": [DisplayInfo(index: 0, name: UIDevice.current.model, width: screen.width, height: screen.height, primary: true).json],
@@ -40,28 +60,31 @@ final class HostRunner {
             "pairing": PairingFile.load() ?? NSNull(),
         ]
         if let c = SavedHostCode.load() { cfg["reclaim"] = ["code": c.code, "secret": c.secret] } else { cfg["reclaim"] = NSNull() }
+        if s.lanEnabled {
+            live.lan = LANShare(generation: s.lanRevision, port: s.lanPort)
+            cfg["lan"] = store.config(port: s.lanPort, generation: s.lanRevision, pairing: store.pairing())
+        }
         do {
             host = try Native.hostStart(Json.string(cfg))
         } catch {
-            fail(L.t("share_ext_failed", "\(error)"))
+            finish(L.t("share_ext_failed", "\(error)"))
             return
         }
-        live = HostLive(running: true, updated: Date().timeIntervalSince1970)
-        live.code = SavedHostCode.load()?.code
         video = ScreenEncoder(host: host)
         audio = AppAudioEncoder(host: host)
         let h = host
         let t = Thread { [weak self] in self?.pump(h) }
         t.name = "airhand-host-events"
         t.start()
-        lastCommand = (SharedStore.read(SharedStore.hostCommandFile, as: HostCommand.self))?.id
-        IPC.observe(IPC.hostCommand) { [weak self] in self?.command() }
+        IPC.observe(IPC.hostCommand) { [weak self] in
+            self?.stateQueue.async { self?.tick() }
+        }
+        // 通知可能合并、丢失：心跳时也看一遍命令和局域网的设置
         let timer = DispatchSource.makeTimerSource(queue: stateQueue)
-        timer.schedule(deadline: .now() + 2, repeating: 2)
-        timer.setEventHandler { [weak self] in self?.publish() }
+        timer.schedule(deadline: .now(), repeating: 2)
+        timer.setEventHandler { [weak self] in self?.tick() }
         timer.resume()
         heartbeat = timer
-        publish()
     }
 
     var paused: Bool {
@@ -75,7 +98,10 @@ final class HostRunner {
     func pushVideo(_ image: CVPixelBuffer, pts: CMTime) { video?.push(image, pts: pts, orientation: .up) }
     func pushAudio(_ pcm: [Int16], rate: Double, ptsUs: Int64) { audio?.push(pcm, rate: rate, ptsUs: ptsUs) }
 
-    func stop() {
+    func stop() { stateQueue.sync { finish(nil) } }
+
+    /// `message`：为什么结束，显示给用户；系统自己结束广播时没有
+    private func finish(_ message: String?) {
         guard !stopping else { return }
         stopping = true
         heartbeat?.cancel()
@@ -84,18 +110,13 @@ final class HostRunner {
         let h = host
         host = 0
         if h != 0 { Native.hostStop(h) }
-        stateQueue.sync {
-            live.running = false
-            live.viewers = []
-            live.updated = Date().timeIntervalSince1970
-            live.save()
-        }
+        live.running = false
+        live.viewers = []
+        live.lan = nil
+        live.updated = Date().timeIntervalSince1970
+        _ = store.publish(live)
         IPC.post(IPC.hostLive)
-    }
-
-    private func fail(_ message: String) {
-        stop()
-        onFail(message)
+        if let message { DispatchQueue.main.async { self.onFail(message) } }
     }
 
     private var osName: String {
@@ -111,106 +132,146 @@ final class HostRunner {
     // ── 状态 ──
 
     private func publish() {
-        stateQueue.async {
-            guard self.live.running else { return }
-            self.live.updated = Date().timeIntervalSince1970
-            self.live.save()
-            IPC.post(IPC.hostLive)
+        guard live.running, !stopping else { return }
+        live.updated = Date().timeIntervalSince1970
+        guard store.publish(live) else {
+            finish(L.t("share_changed"))
+            return
         }
+        IPC.post(IPC.hostLive)
     }
 
-    private func update(_ f: @escaping (inout HostLive) -> Void) {
-        stateQueue.async {
-            f(&self.live)
-            self.live.updated = Date().timeIntervalSince1970
-            self.live.save()
-            IPC.post(IPC.hostLive)
+    /// 执行 App 发来的命令，跟上局域网共享的设置
+    private func tick() {
+        guard host != 0 else { return }
+        if let next = store.take(live.broadcast) {
+            guard next.current else {
+                finish(L.t("share_changed"))
+                return
+            }
+            if next.commands.contains(where: { $0.op == "stop" }) {
+                finish(L.t("share_stopped_by_user"))
+                return
+            }
+            // 设置读不出时照旧
+            if let s = next.settings, !applyLAN(s, next.pairing) { return }
+            next.commands.forEach(run)
+        }
+        publish()
+    }
+
+    /// 打开、换端口、关掉局域网监听。经服务器的会话和采集都不受影响。返回还要不要继续
+    private func applyLAN(_ s: AppSettings, _ pairing: LANPairing?) -> Bool {
+        let config: Any
+        if s.lanEnabled {
+            guard live.lan?.generation != s.lanRevision || live.lan?.port != s.lanPort else { return true }
+            live.lan = LANShare(generation: s.lanRevision, port: s.lanPort)
+            config = store.config(port: s.lanPort, generation: s.lanRevision, pairing: pairing)
+        } else {
+            guard live.lan != nil else { return true }
+            live.lan = nil
+            config = NSNull()
+        }
+        announcedLAN.removeAll()
+        guard live.usesRelay || live.lan != nil else {
+            finish(L.t("share_stopped_by_user"))
+            return false
+        }
+        // 没能照做就结束：不能在用户已经关掉的端口上继续共享
+        if let err = Native.hostCall(host, Json.string(["op": "lan", "config": config])) {
+            finish(L.t("share_ext_failed", err))
+            return false
+        }
+        return true
+    }
+
+    private func run(_ c: HostCommand) {
+        if let generation = c.lan {
+            guard live.lan?.generation == generation, ["kickAll", "newPairingCode", "forgetPaired"].contains(c.op) else { return }
+        } else {
+            guard live.usesRelay, ["kickAll", "newCode", "newPairingCode", "forgetPaired"].contains(c.op) else { return }
+            if c.op == "newCode" { announced.removeAll() }
+        }
+        if let err = Native.hostCall(host, Json.string(c.json)) {
+            Log.warn("host \(c.op): \(err)")
+        } else if c.lan != nil {
+            live.lan?.executed(c.op)
         }
     }
 
     private func pump(_ h: Int64) {
-        while host == h {
+        while stateQueue.sync(execute: { host == h }) {
             guard let text = Native.hostPollEvent(h, 500), let e = Json.parse(text) else { continue }
-            switch e.str("type") {
-            case "server":
-                let st = ServerState.parse(e.obj("state"))
-                update {
-                    switch st {
-                    case .connected: $0.server = "connected"; $0.serverProblem = nil
-                    case .connecting: $0.server = "connecting"
-                    case .disconnected(let p): $0.server = "disconnected"; $0.serverProblem = Messages.problem(p)
-                    }
-                }
-            case "registered":
-                if let code = e.int("code"), let secret = e.str("secret") {
-                    SavedHostCode(code: code, secret: secret).save()
-                    update { $0.code = code }
-                }
-            case "pairing":
-                if let st = e.obj("state") {
-                    PairingFile.save(st)
-                    update {
-                        $0.pairingCode = st.str("code")
-                        $0.pairingLocked = st.bool("locked")
-                        $0.pairedCount = st.arr("paired")?.count ?? 0
-                    }
-                }
-            case "controllers":
-                let list = (e.arr("list") ?? []).compactMap { $0 as? JSON }.map {
-                    HostLive.Viewer(id: $0.str("id") ?? "", key: $0.str("key") ?? "", name: $0.str("name") ?? "", ip: $0.str("ip") ?? "",
-                                    safety: $0.str("safety") ?? "", justPaired: $0.bool("justPaired"))
-                }
-                for v in list where !announced.contains(v.key) {
-                    announced.insert(v.key)
-                    notify(v)
-                }
-                update { $0.viewers = list }
-            case "video":
-                let on = e.bool("active")
-                video?.active = on
-                update { $0.watching = on }
-            case "audio":
-                let on = e.bool("active")
-                audio?.active = on
-                update { $0.audioActive = on }
-            case "clipboard":
-                if let text = e.str("text"), !text.isEmpty { DispatchQueue.main.async { UIPasteboard.general.string = text } }
-            case "clipboardFiles":
-                if let key = (e["key"] as? NSNumber)?.int64Value { Native.filesReady(key) }
-            case "identity":
-                if let k = e.str("key") { IdentityStore.save(k) }
-            case "serverTrust":
-                if let server = e.str("server"), let fp = e.str("fp") {
-                    SharedStore.writeRaw(SharedStore.hostTrustFile, ["server": server, "fp": fp])
-                    IPC.post(IPC.hostLive)
-                }
-            default: break
-            }
+            stateQueue.sync { if host == h { receive(e) } }
         }
     }
 
+    private func receive(_ e: JSON) {
+        // 局域网入口的事件都带 lan，不能当成经服务器的：身份、配对、状态、控制端都是另一份
+        if e["lan"] != nil {
+            guard var row = live.lan, store.receive(e, &row, broadcast: live.broadcast) else { return }
+            live.lan = row
+            if e.str("type") == "controllers" {
+                for v in row.viewers where announcedLAN.insert(v.key).inserted { notify(v, lan: true) }
+            }
+            publish()
+            return
+        }
+        switch e.str("type") {
+        case "server":
+            switch ServerState.parse(e.obj("state")) {
+            case .connected: live.server = "connected"; live.serverProblem = nil
+            case .connecting: live.server = "connecting"
+            case .disconnected(let p): live.server = "disconnected"; live.serverProblem = Messages.problem(p)
+            }
+        case "registered":
+            guard let code = e.int("code"), let secret = e.str("secret") else { return }
+            SavedHostCode(code: code, secret: secret).save()
+            live.code = code
+        case "pairing":
+            guard let st = e.obj("state") else { return }
+            PairingFile.save(st)
+            live.pairingCode = st.str("code")
+            live.pairingLocked = st.bool("locked")
+            live.pairedCount = st.arr("paired")?.count ?? 0
+        case "controllers":
+            live.viewers = HostLive.Viewer.parseList(e)
+            for v in live.viewers where announced.insert(v.key).inserted { notify(v, lan: false) }
+        case "video":
+            let on = e.bool("active")
+            video?.active = on
+            live.watching = on
+        case "audio":
+            let on = e.bool("active")
+            audio?.active = on
+            live.audioActive = on
+        case "clipboard":
+            if let text = e.str("text"), !text.isEmpty { DispatchQueue.main.async { UIPasteboard.general.string = text } }
+            return
+        case "clipboardFiles":
+            if let key = (e["key"] as? NSNumber)?.int64Value { Native.filesReady(key) }
+            return
+        case "identity":
+            if let k = e.str("key") { IdentityStore.save(k) }
+            return
+        case "serverTrust":
+            guard let server = e.str("server"), let fp = e.str("fp") else { return }
+            SharedStore.writeRaw(SharedStore.hostTrustFile, ["server": server, "fp": fp])
+            IPC.post(IPC.hostLive)
+            return
+        default: return
+        }
+        publish()
+    }
+
     /// 有设备连上来：通知（同一台设备断线重连不再响）
-    private func notify(_ v: HostLive.Viewer) {
+    private func notify(_ v: HostLive.Viewer, lan: Bool) {
         let c = UNMutableNotificationContent()
         let name = v.name.isEmpty ? L.t("unknown_device") : v.name
         c.title = v.justPaired ? L.t("share_ext_paired_title", name) : L.t("share_ext_title", name)
         c.body = L.t("share_ext_text", v.ip, v.safety)
         c.sound = .default
-        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "viewer-\(v.key)", content: c, trigger: nil))
-    }
-
-    /// App 发来的命令
-    private func command() {
-        guard let c = SharedStore.read(SharedStore.hostCommandFile, as: HostCommand.self), c.id != lastCommand, host != 0 else { return }
-        lastCommand = c.id
-        switch c.op {
-        case "stop":
-            fail(L.t("share_stopped_by_user"))
-        case "kickAll", "newCode", "newPairingCode", "forgetPaired":
-            if c.op == "newCode" { announced.removeAll() }
-            if let err = Native.hostCall(host, Json.string(["op": c.op])) { Log.warn("host \(c.op): \(err)") }
-        default: break
-        }
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "viewer-\(lan ? "lan-" : "")\(v.key)", content: c, trigger: nil))
     }
 }
 
