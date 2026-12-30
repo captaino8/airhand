@@ -90,20 +90,20 @@ final class LANHostTests: XCTestCase {
 
     func testCommandsAreQueuedAndDoNotOutliveTheBroadcast() throws {
         let live = try begin("one")
-        store.enqueue(HostCommand(op: "kickAll"))
-        store.enqueue(HostCommand(op: "kickAll", lan: 0))
-        store.enqueue(HostCommand(op: "newPairingCode"))
-        let taken = try XCTUnwrap(store.take(live.broadcast))
+        try store.enqueue(HostCommand(op: "kickAll"))
+        try store.enqueue(HostCommand(op: "kickAll", lan: 0))
+        try store.enqueue(HostCommand(op: "newPairingCode"))
+        let taken = try store.take(live.broadcast)
         XCTAssertTrue(taken.current)
         XCTAssertEqual(taken.commands.count, 3)
         // 两个入口的命令分得清：不写 lan 的 kickAll 会把两边都断开
         XCTAssertEqual(taken.commands.map { $0.json["lan"] as? Bool }, [false, true, false])
         XCTAssertNil(HostCommand(op: "newCode").json["lan"])
-        XCTAssertEqual(store.take(live.broadcast)?.commands, [])
-        store.enqueue(HostCommand(op: "stop"))
+        XCTAssertEqual(try store.take(live.broadcast).commands, [])
+        try store.enqueue(HostCommand(op: "stop"))
         let next = try begin("two")
-        XCTAssertEqual(store.take(next.broadcast)?.commands, [])
-        XCTAssertEqual(store.take(live.broadcast)?.current, false)
+        XCTAssertEqual(try store.take(next.broadcast).commands, [])
+        XCTAssertEqual(try store.take(live.broadcast).current, false)
         XCTAssertFalse(store.publish(live))
     }
 
@@ -118,7 +118,7 @@ final class LANHostTests: XCTestCase {
         XCTAssertEqual(seen.broadcast, "one")
         XCTAssertFalse(seen.relay)
         s = try XCTUnwrap(try store.setSharing(s, seen: seen, enabled: true, port: 5555))
-        XCTAssertEqual(store.take("one")?.settings, s)
+        XCTAssertEqual(try store.take("one").settings, s)
         XCTAssertNil(try store.setSharing(s, seen: seen, enabled: false, port: 5555))
     }
 
@@ -128,7 +128,7 @@ final class LANHostTests: XCTestCase {
         XCTAssertTrue(store.publish(live))
         let s = AppSettings()
         XCTAssertNotNil(try store.setSharing(s, seen: store.snapshot(s), enabled: true, port: 4434))
-        XCTAssertEqual(store.take("one")?.current, false)
+        XCTAssertEqual(try store.take("one").current, false)
         XCTAssertFalse(store.publish(live))
         var row = LANShare(generation: 0, port: 4434)
         XCTAssertFalse(store.receive(event(pairing("123456", [a]), 0), &row, broadcast: "one"))
@@ -146,7 +146,7 @@ final class LANHostTests: XCTestCase {
         XCTAssertTrue(try store.revoke("forgetPaired", generation: 1))
         // 命令还没执行，排在前面的旧事件不能写回去
         XCTAssertFalse(store.receive(event(known, 1), &row, broadcast: live.broadcast))
-        XCTAssertEqual(store.take(live.broadcast)?.commands, [HostCommand(op: "forgetPaired", lan: 1)])
+        XCTAssertEqual(try store.take(live.broadcast).commands, [HostCommand(op: "forgetPaired", lan: 1)])
         row.executed("forgetPaired")
         XCTAssertFalse(store.receive(event(known, 1), &row, broadcast: live.broadcast))
         XCTAssertEqual(store.pairing(), pairing("012345", locked: true))
@@ -162,7 +162,7 @@ final class LANHostTests: XCTestCase {
         let old = pairing("123456", [a], locked: true)
         XCTAssertTrue(store.receive(event(old, 1), &row, broadcast: live.broadcast))
         XCTAssertTrue(try store.revoke("newPairingCode", generation: 1))
-        let taken = try XCTUnwrap(store.take(live.broadcast))
+        let taken = try store.take(live.broadcast)
         // 扩展这时才换端口的话，交给 Rust 的已经是新的码
         let replacement = try XCTUnwrap(taken.pairing)
         XCTAssertNotEqual(replacement.code, old.code)
@@ -181,7 +181,44 @@ final class LANHostTests: XCTestCase {
         SharedStore.remove(file("host-live.json"))
         XCTAssertFalse(try store.revoke("forgetPaired", generation: 1))
         XCTAssertEqual(store.pairing()?.paired, [])
-        XCTAssertEqual(store.take(nil)?.commands, [])
+        XCTAssertEqual(try store.take(nil).commands, [])
+    }
+
+    /// 忘掉设备之后马上换端口：命令对不上新的代号、不再执行，交给新监听的和留在文件里的都是撤销之后的
+    func testRevocationThenPortChangeNeverRestoresGrants() throws {
+        let live = try begin("one")
+        var s = try XCTUnwrap(try store.setSharing(AppSettings(), seen: store.snapshot(AppSettings()), enabled: true, port: 4434))
+        let first = Int(s.lanRevision)
+        var row = LANShare(generation: s.lanRevision, port: 4434)
+        let known = pairing("123456", [a])
+        XCTAssertTrue(store.receive(event(known, first), &row, broadcast: live.broadcast))
+        for op in ["forgetPaired", "newPairingCode"] { XCTAssertTrue(try store.revoke(op, generation: s.lanRevision)) }
+        s = try XCTUnwrap(try store.setSharing(s, seen: store.snapshot(s), enabled: true, port: 5555))
+        XCTAssertFalse(store.receive(event(known, first), &row, broadcast: live.broadcast))
+        let next = try store.take(live.broadcast)
+        XCTAssertEqual(next.settings?.lanRevision, s.lanRevision)
+        XCTAssertTrue(next.commands.allSatisfy { $0.lan != s.lanRevision })
+        XCTAssertEqual(next.pairing?.paired, [])
+        XCTAssertNotEqual(next.pairing?.code, known.code)
+        row = LANShare(generation: s.lanRevision, port: 5555)
+        XCTAssertFalse(store.receive(event(known, first), &row, broadcast: live.broadcast))
+        XCTAssertEqual(store.pairing(), next.pairing)
+        // 命令先执行了、回报还没到时才换端口：也一样
+        row = LANShare(generation: UInt32(first), port: 4434, pairingCode: known.code)
+        for op in ["forgetPaired", "newPairingCode"] { row.executed(op) }
+        XCTAssertFalse(store.receive(event(known, first), &row, broadcast: live.broadcast))
+        XCTAssertEqual(store.pairing(), next.pairing)
+    }
+
+    func testUnreadableFilesAreNotTreatedAsPermission() throws {
+        _ = try begin("one")
+        SharedStore.write(file("settings.json"), "damaged")
+        XCTAssertThrowsError(try store.take("one"))
+        SharedStore.write(file("lan-pairing.json"), "damaged")
+        XCTAssertTrue(try store.revoke("forgetPaired", generation: 1))
+        XCTAssertNil(try SharedStore.existing(file("lan-pairing.json"), as: LANPairing.self))
+        SharedStore.write(file("lan-identity.json"), IdentityStore.File(key: String(repeating: "0", count: 64)))
+        XCTAssertThrowsError(try store.identity())
     }
 
     /// 只检查和 Rust 的约定。身份故意是坏的：核心不监听，不在测试机的网络上打开端口

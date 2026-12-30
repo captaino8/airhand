@@ -336,7 +336,7 @@ final class RemoteSession {
             let p = Problem.parse(r.obj("err"))
             attempts += 1
             switch p.kind {
-            case "hostOffline":
+            case "hostOffline" where !client.lan:
                 setPhase(.waitingHost(p))
                 sleep(60)
             case "kicked":

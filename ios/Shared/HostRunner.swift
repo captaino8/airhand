@@ -144,7 +144,8 @@ final class HostRunner {
     /// 执行 App 发来的命令，跟上局域网共享的设置
     private func tick() {
         guard host != 0 else { return }
-        if let next = store.take(live.broadcast) {
+        do {
+            let next = try store.take(live.broadcast)
             guard next.current else {
                 finish(L.t("share_changed"))
                 return
@@ -153,9 +154,14 @@ final class HostRunner {
                 finish(L.t("share_stopped_by_user"))
                 return
             }
-            // 设置读不出时照旧
-            if let s = next.settings, !applyLAN(s, next.pairing) { return }
+            guard applyLAN(next.settings ?? AppSettings(), next.pairing) else { return }
             next.commands.forEach(run)
+        } catch {
+            // 读不出 App 的设置和命令：用户可能已经关掉局域网共享、忘掉了设备，不能接着监听
+            if live.lan != nil {
+                finish(L.t("share_ext_failed", "\(error)"))
+                return
+            }
         }
         publish()
     }

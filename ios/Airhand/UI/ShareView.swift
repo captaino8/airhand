@@ -79,7 +79,7 @@ struct ShareView: View {
                         Image(systemName: "dot.radiowaves.left.and.right").font(.system(size: 28, weight: .semibold)).foregroundStyle(.white)
                     }
                     Text(L.t("share_intro_title")).font(.title3.weight(.bold)).foregroundStyle(Theme.text)
-                    Text(L.t("share_intro_body")).font(.subheadline).foregroundStyle(Theme.sub)
+                    Text(L.t(app.settings.server.isEmpty && app.settings.lanEnabled ? "lan_intro_body" : "share_intro_body")).font(.subheadline).foregroundStyle(Theme.sub)
                     Label(L.t("share_view_only"), systemImage: "eye").font(.footnote).foregroundStyle(Theme.sub)
                     Label(L.t("share_audio_note"), systemImage: "speaker.wave.2").font(.footnote).foregroundStyle(Theme.sub)
                 }

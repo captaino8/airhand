@@ -514,13 +514,15 @@ final class AppModel {
 
     /// 只对局域网共享的：断开（kickAll）、换协助码（newPairingCode）、忘掉配对过的（forgetPaired）
     func lanCommand(_ op: String) {
-        if op == "kickAll" {
-            LANStore.shared.enqueue(HostCommand(op: op, lan: settings.lanRevision))
-        } else {
-            do { _ = try LANStore.shared.revoke(op, generation: settings.lanRevision) } catch {
-                show(L.t("problem_failed", error.localizedDescription))
-                return
+        do {
+            if op == "kickAll" {
+                try LANStore.shared.enqueue(HostCommand(op: op, lan: settings.lanRevision))
+            } else {
+                _ = try LANStore.shared.revoke(op, generation: settings.lanRevision)
             }
+        } catch {
+            show(L.t("problem_failed", error.localizedDescription))
+            return
         }
         IPC.post(IPC.hostCommand)
     }

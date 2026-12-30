@@ -248,7 +248,7 @@ final class TerminalSession {
             attempts += 1
             switch p.kind {
             // 和远程画面一样：带着凭证而对方不在线时等它上线
-            case "hostOffline":
+            case "hostOffline" where !client.lan:
                 setPhase(.waitingHost(p))
                 sleep(60)
             // 重连凭证作废了：还没连上过就丢掉凭证、用控制码直接连；连上过就不再自动重连

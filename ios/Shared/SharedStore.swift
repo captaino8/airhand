@@ -346,7 +346,7 @@ struct HostCommand: Codable, Equatable {
 
     /// 发给经服务器的共享（或者停止整个广播）
     static func send(_ op: String) {
-        LANStore.shared.enqueue(HostCommand(op: op))
+        try? LANStore.shared.enqueue(HostCommand(op: op))
         IPC.post(IPC.hostCommand)
     }
 }

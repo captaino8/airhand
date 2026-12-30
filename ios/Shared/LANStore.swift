@@ -130,7 +130,7 @@ struct LANStore {
     func identity() throws -> String {
         try SharedStore.locked {
             if let key = try SharedStore.existing(identityFile, as: IdentityStore.File.self)?.key {
-                guard key.count == 64, key.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { throw CocoaError(.fileReadCorruptFile) }
+                guard key.count == 64, key.allSatisfy({ $0.isASCII && $0.isHexDigit }), key.contains(where: { $0 != "0" }) else { throw CocoaError(.fileReadCorruptFile) }
                 return key
             }
             let key = hexString(Curve25519.KeyAgreement.PrivateKey().rawRepresentation)
@@ -175,17 +175,24 @@ struct LANStore {
     /// 撤销局域网的配对（`forgetPaired`）或协助码（`newPairingCode`）。扩展在运行的话还要它照做，返回 true
     func revoke(_ op: String, generation: UInt32) throws -> Bool {
         try SharedStore.locked {
-            if var p = try? SharedStore.existing(pairingFile, as: LANPairing.self) {
+            var saved: LANPairing?
+            do {
+                saved = try SharedStore.existing(pairingFile, as: LANPairing.self)
+            } catch is DecodingError {
+                // 内容坏了：删掉就是全部忘掉，下次由 Rust 生成新的
+                SharedStore.remove(pairingFile)
+            }
+            if var p = saved {
                 if op == "forgetPaired" { p.paired = [] } else { p.rotate() }
                 try SharedStore.put(pairingFile, p)
             }
             guard snapshot(AppSettings()).broadcast != nil else { retire(); return false }
-            append(HostCommand(op: op, lan: generation))
+            try append(HostCommand(op: op, lan: generation))
             return true
         }
     }
 
-    func enqueue(_ c: HostCommand) { try? SharedStore.locked { append(c) } }
+    func enqueue(_ c: HostCommand) throws { try SharedStore.locked { try append(c) } }
 
     /// 太久没有动静的广播可能只是被挂起了。改了局域网的设置、撤销了配对之后不让它接着用旧的：醒来时它看到编号不对就停下
     private func retire() {
@@ -194,8 +201,8 @@ struct LANStore {
         }
     }
 
-    private func append(_ c: HostCommand) {
-        SharedStore.write(commandFile, commands() + [c])
+    private func append(_ c: HostCommand) throws {
+        try SharedStore.put(commandFile, commands() + [c])
     }
 
     private func commands() -> [HostCommand] { SharedStore.read(commandFile, as: [HostCommand].self) ?? [] }
@@ -227,13 +234,14 @@ struct LANStore {
     }
 
     /// 取走排队的命令，连同这时的设置和配对。要在同一把锁里读：不然刚撤销的配对可能跟着新端口又交给 Rust。
-    /// `current`：App 没有作废这次广播。作废了的什么都不取
-    func take(_ broadcast: String?) -> (current: Bool, commands: [HostCommand], settings: AppSettings?, pairing: LANPairing?)? {
-        try? SharedStore.locked {
+    /// 读不出时出错；设置文件还没有时 `settings` 为 nil。`current`：App 没有作废这次广播。作废了的什么都不取
+    func take(_ broadcast: String?) throws -> (current: Bool, commands: [HostCommand], settings: AppSettings?, pairing: LANPairing?) {
+        try SharedStore.locked {
             guard owns(broadcast) else { return (false, [], nil, nil) }
+            let settings = try SharedStore.existing(settingsFile, as: AppSettings.self)
             let list = commands()
             if !list.isEmpty { SharedStore.remove(commandFile) }
-            return (true, list, SharedStore.read(settingsFile, as: AppSettings.self), pairing())
+            return (true, list, settings, pairing())
         }
     }
 
