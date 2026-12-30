@@ -329,25 +329,31 @@ fun ConnectTab(
         if (mode == null) openTerminal(c) else connect(c, mode)
     }
 
-    /** 地址只填进输入框，不连接：粘贴、扫码、打开链接都是 */
-    fun fillAddress(input: String, invalid: Int = R.string.lan_invalid_address) {
+    /** 地址只填进输入框，不连接：粘贴、扫码、打开链接都是。返回填了没有 */
+    fun fillAddress(input: String, invalid: Int = R.string.lan_invalid_address): Boolean {
         val target = Lan.input(input)
         if (target == null) {
             scope.launch { snackbar.showSnackbar(ctx.getString(invalid)) }
-            return
+            return false
         }
         focus.clearFocus()
         error = null
         errorCode = null
         lanDraft.value = target
-        app.updateSettings { it.copy(lanControl = true) }
+        return true
     }
+
+    fun chooseLan() = app.updateSettings { it.copy(lanControl = true) }
 
     val scan = rememberLanScanner(snackbar) { fillAddress(it) }
     LaunchedEffect(link) {
         if (link == null) return@LaunchedEffect
         onLink()
-        fillAddress(Lan.scan(link).orEmpty(), R.string.lan_invalid_link)
+        // 链接可能是别的应用发来的：不替用户改连接方式，换不换由用户点
+        if (fillAddress(Lan.scan(link).orEmpty(), R.string.lan_invalid_link) && !lan) scope.launch {
+            val r = snackbar.showSnackbar(ctx.getString(R.string.lan_link_filled), ctx.getString(R.string.lan_direct), withDismissAction = true)
+            if (r == SnackbarResult.ActionPerformed) chooseLan()
+        }
     }
 
     fun submitAddress() {
@@ -563,7 +569,7 @@ fun ConnectTab(
                             TextButton(onClick = {
                                 val text = app.clipboard.read()
                                 if (text != null && Lan.looksLikeAddress(text)) {
-                                    fillAddress(text)
+                                    if (fillAddress(text)) chooseLan()
                                     return@TextButton
                                 }
                                 val found = Code.find(text)
@@ -591,7 +597,7 @@ fun ConnectTab(
                             }
                         },
                         onComplete = { go(it) },
-                        onAddressPaste = { fillAddress(it) },
+                        onAddressPaste = { if (fillAddress(it)) chooseLan() },
                         enabled = busyCode == null && termBusyCode == null,
                         isError = error != null && errorCode == code,
                         modifier = Modifier.fillMaxWidth().semantics { contentDescription = codeLabel },

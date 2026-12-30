@@ -67,7 +67,13 @@ object Lan {
         it.toInt().takeIf { n -> n <= 255 } ?: return null
     }
 
-    private fun ipv6(s: String): List<Int>? {
+    private fun ipv6(literal: String): List<Int>? {
+        var s = literal
+        // 最后 32 位可以写成 IPv4 的样子
+        if ('.' in s) {
+            val (a, b, c, d) = ipv4(s.substringAfterLast(':')) ?: return null
+            s = "${s.substringBeforeLast(':')}:${(a * 256 + b).toString(16)}:${(c * 256 + d).toString(16)}"
+        }
         fun groups(part: String): List<Int>? {
             if (part.isEmpty()) return emptyList()
             return part.split(':').map {

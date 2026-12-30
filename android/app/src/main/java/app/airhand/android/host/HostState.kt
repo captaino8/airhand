@@ -103,7 +103,10 @@ data class HostStatus(
 
     /** 事件属于正在运行的那个局域网监听时返回它的状态 */
     internal fun lanFor(event: JSONObject): LanStatus? =
-        lan?.takeIf { running && (event.opt("lan") as? Number)?.toLong() == it.generation.toLong() }
+        lan?.takeIf { status ->
+            val generation = event.opt("lan").let { if (it is Int || it is Long) (it as Number).toLong() else null }
+            running && generation == status.generation.toLong()
+        }
 }
 
 object HostState {

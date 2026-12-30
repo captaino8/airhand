@@ -620,13 +620,16 @@ private fun TvSettings(onBack: () -> Unit) {
             emptyText = defaultName,
             supporting = stringResource(R.string.device_name_hint),
         ) { name = it }
-        Spacer(Modifier.height(12.dp))
-        TvOptions(stringResource(R.string.route_preference)) {
-            RoutePolicy.entries.forEach { option ->
-                TvOption(stringResource(Messages.routeName(option)), route == option, Modifier) { route = option }
+        // 局域网直连没有中转可选
+        if (!s.lanControl) {
+            Spacer(Modifier.height(12.dp))
+            TvOptions(stringResource(R.string.route_preference)) {
+                RoutePolicy.entries.forEach { option ->
+                    TvOption(stringResource(Messages.routeName(option)), route == option, Modifier) { route = option }
+                }
             }
+            Text(stringResource(Messages.routeHint(route)), color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        Text(stringResource(Messages.routeHint(route)), color = MaterialTheme.colorScheme.onSurfaceVariant)
         Spacer(Modifier.height(12.dp))
         TvOptions(stringResource(R.string.settings_language)) {
             AppLanguage.entries.forEach { option ->

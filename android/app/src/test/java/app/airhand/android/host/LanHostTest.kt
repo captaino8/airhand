@@ -25,7 +25,7 @@ class LanHostTest {
         // 中转的事件没有 lan
         assertNull(live.lanFor(event))
         assertEquals(listener, live.lanFor(event.put("lan", 7)))
-        for (other in listOf(6, 8, "7", JSONObject.NULL, 7L + (1L shl 32))) assertNull("$other", live.lanFor(event.put("lan", other)))
+        for (other in listOf(6, 8, "7", 7.5, 7.0, true, JSONObject.NULL, 7L + (1L shl 32))) assertNull("$other", live.lanFor(event.put("lan", other)))
         event.put("lan", 7)
         assertNull(live.copy(running = false).lanFor(event))
         assertNull(live.copy(lan = null).lanFor(event))

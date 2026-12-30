@@ -277,7 +277,7 @@
     <string name="settings_data">数据</string>
     <string name="clear_devices">清除已保存的设备</string>
     <string name="clear_devices_desc">共 %1$d 台</string>
-    <string name="clear_devices_confirm">将清除所有服务器上的已保存设备，包括已移除的服务器。</string>
+    <string name="clear_devices_confirm">将清除所有服务器上的已保存设备，包括已移除的服务器。局域网直连的会话会断开。</string>
     <string name="data_note">所有数据（设置、保存的设备、本机控制码、崩溃日志）只保存在本应用的私有目录里，不会备份到其他地方，卸载应用时一并删除。</string>
     <string name="settings_about">关于</string>
     <string name="version">版本</string>
@@ -803,6 +803,7 @@
     <string name="lan_address">IP 地址和端口</string>
     <string name="lan_invalid_address">请输入私有 IPv4 或 IPv6 ULA 地址和 UDP 端口，例如 192.168.1.2:4434 或 [fd00::1]:4434</string>
     <string name="lan_invalid_link">这不是有效的 Airhand 局域网地址链接</string>
+    <string name="lan_link_filled">已填入局域网地址。选择“局域网直连”即可使用</string>
     <string name="lan_unreachable">这个地址没有回应。请检查地址和端口、两台设备是否在同一局域网，以及对方是否打开了局域网共享</string>
     <string name="lan_pairing_required">第一次连接这台设备，需要输入对方显示的局域网配对码。它和配合控制码使用的配对码不同</string>
     <string name="lan_copy_address">复制地址</string>

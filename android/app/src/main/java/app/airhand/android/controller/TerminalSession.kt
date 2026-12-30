@@ -198,7 +198,8 @@ class TerminalSession(
                 }
                 val p = Problem.parse(r.optJSONObject("err"))
                 attempts++
-                when (p.kind) {
+                // 局域网没有服务器：不等对方上线，也没有凭证可丢，都按最后一项处理
+                when (p.kind.takeUnless { lan }) {
                     // 和远程画面一样：带着凭证而对方不在线时等它上线
                     "hostOffline" -> {
                         _phase.value = RemoteSession.Phase.WaitingHost(p)

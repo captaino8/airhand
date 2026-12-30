@@ -393,7 +393,8 @@ class RemoteSession(
                 }
                 val p = Problem.parse(r.optJSONObject("err"))
                 attempts++
-                when (p.kind) {
+                // 局域网没有服务器：不等对方上线，也没有凭证可丢，都按最后一项处理
+                when (p.kind.takeUnless { lan }) {
                     // 带着凭证（我的设备里保存的、或者断线重连）而对方不在线：等它。凭证作废了的话服务器回答的是
                     // kicked（见下面），所以不用再拿控制码试一次——那样会算一次猜错，占掉这个 IP 的额度
                     "hostOffline" -> {

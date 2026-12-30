@@ -285,7 +285,7 @@
     <string name="settings_data">Data</string>
     <string name="clear_devices">Clear saved devices</string>
     <string name="clear_devices_desc">%1$d saved</string>
-    <string name="clear_devices_confirm">Saved devices from all servers will be removed, including devices on servers you removed.</string>
+    <string name="clear_devices_confirm">Saved devices from all servers will be removed, including devices on servers you removed. Direct LAN connections are closed.</string>
     <string name="data_note">All data (settings, saved devices, this phone\'s control code, crash log) stays in the app\'s private folder. It is never backed up elsewhere and is deleted when you uninstall the app.</string>
     <string name="settings_about">About</string>
     <string name="version">Version</string>
@@ -812,6 +812,7 @@
     <string name="lan_address">IP address and port</string>
     <string name="lan_invalid_address">Enter a private IPv4 or IPv6 ULA address and UDP port, e.g. 192.168.1.2:4434 or [fd00::1]:4434</string>
     <string name="lan_invalid_link">This isn\'t a valid Airhand LAN address link</string>
+    <string name="lan_link_filled">LAN address filled in. Choose Direct LAN to use it</string>
     <string name="lan_unreachable">No answer from this address. Check the address and port, that both devices are on the same network and that LAN sharing is on there</string>
     <string name="lan_pairing_required">First connection to this device: enter the LAN pairing code shown on it. It\'s different from the pairing code used with the control code</string>
     <string name="lan_copy_address">Copy address</string>

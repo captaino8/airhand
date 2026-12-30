@@ -209,6 +209,13 @@ class AirhandApp : Application() {
         devices.delete(d.id)
     }
 
+    /** 清空保存的设备。局域网的会话也断开，理由同 [deleteDevice] */
+    fun clearDevices() {
+        _session.value?.takeIf { it.server == Lan.SERVER }?.let { endSession(it) }
+        _terminals.value.filter { it.server == Lan.SERVER }.forEach { endTerminal(it) }
+        devices.clear()
+    }
+
     /** 忘掉局域网配对过的控制端（中转的见 [forgetPaired]） */
     fun forgetLanPaired() {
         lan.forget()

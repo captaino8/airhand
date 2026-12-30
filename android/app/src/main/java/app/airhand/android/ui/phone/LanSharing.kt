@@ -62,12 +62,12 @@ internal fun LanSharing(settings: Settings, host: HostStatus, snackbar: Snackbar
     val pairing by app.lan.pairing.collectAsState()
     val status = host.lan?.takeIf { host.running && settings.lanEnabled }
     val state = status?.server
-    val addresses = status?.addresses.orEmpty()
+    val addresses = status?.takeIf { state == ServerState.Connected }?.addresses.orEmpty()
     val paired = pairing?.paired?.size ?: 0
     // 监听换了（开关、端口）：之前打开的对话框说的已经不是现在的情况
     var action by remember(settings.lanEnabled, host.running, status?.generation) { mutableStateOf<LanAction?>(null) }
     var editingPort by remember { mutableStateOf(false) }
-    var showingQr by remember(addresses) { mutableStateOf<String?>(null) }
+    var showingQr by remember(status?.generation, addresses) { mutableStateOf<String?>(null) }
 
     fun copy(value: String) {
         app.clipboard.write(value)

@@ -274,7 +274,8 @@ internal fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState, catego
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
                     )
 
-                    Item(Icons.Outlined.Speed, stringResource(R.string.route_preference), stringResource(Messages.routeName(s.route))) { dialog = "route" }
+                    // 局域网直连没有中转可选
+                    if (!s.lanControl) Item(Icons.Outlined.Speed, stringResource(R.string.route_preference), stringResource(Messages.routeName(s.route))) { dialog = "route" }
                     SectionTitle(stringResource(R.string.settings_this_device))
                     Item(Icons.Outlined.Smartphone, stringResource(R.string.device_name), app.settings.deviceName()) { dialog = "name" }
                     val saved = host.code ?: app.hostCodes.load()?.code?.toString()
@@ -513,7 +514,7 @@ internal fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState, catego
             onDismiss = { dialog = null },
             onConfirm = {
                 dialog = null
-                app.devices.clear()
+                app.clearDevices()
             },
         )
     }
