@@ -364,7 +364,6 @@
     <!-- Remote terminal (no screen, see TerminalSession / TerminalActivity) -->
     <string name="terminal">Terminal</string>
     <string name="terminal_open">Open terminal</string>
-    <string name="terminal_computer_only">Terminal requires a computer</string>
     <string name="terminal_connect_hint">Run commands on a computer without streaming its screen.</string>
     <string name="terminal_active">Terminal × %1$d · tap to return</string>
     <string name="terminal_opening">Opening the terminal…</string>

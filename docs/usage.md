@@ -341,6 +341,8 @@ Under **Connect to another device** on Home, choose **Remote desktop**, enter th
 
 In **My devices** or **Recent connections**, a green dot means the device is online on the selected relay. Gray means it's known to be offline. No dot means the status is unknown, for example if the relay is disconnected or the reconnect token is no longer valid. Viewing the list doesn't start a session. You can still select an offline device to connect automatically when it comes back.
 
+On phones and tablets, tapping a saved device always opens remote control (view only if it's an iPhone or iPad). The connection type chosen on the home page only applies to control codes and addresses you enter yourself. To open a saved device another way, tap **⋮** on Android or press and hold it on iOS.
+
 **View only**: choose this before connecting or click the eye in the remote desktop toolbar. Click again to resume control without disconnecting. On phones and tablets, use the session menu. You can watch the screen and remote pointer, listen to audio, change quality, select displays and go fullscreen. The session sends no keyboard, mouse, touch, shortcut or gamepad input. Clipboard and file sharing, microphone forwarding, privacy mode and wireless display extension are unavailable. Separate display windows and reconnects use the current mode.
 
 If you see “Host allows viewing only”, only the host can lift the restriction. Older hosts require reconnecting to switch modes. Linux Wayland may ask for local permission again when switching to control.

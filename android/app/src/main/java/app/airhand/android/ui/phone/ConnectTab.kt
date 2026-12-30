@@ -139,6 +139,23 @@ private val DeviceAction.label get() = when (this) {
 private val DeviceAction.destructive get() = this == DeviceAction.RESTART || this == DeviceAction.SHUTDOWN
 private val OsKind.isComputer get() = this != OsKind.ANDROID && this != OsKind.IOS
 
+/** 首页选的连接方式，null 是终端。旧版切到终端后可能还留着上一次的画面偏好，以终端为准 */
+internal val Settings.codeMode: Mode? get() = when {
+    preferTerminal -> null
+    preferViewOnly -> Mode.VIEW_ONLY
+    preferExtension -> Mode.EXTENSION
+    else -> Mode.CONTROL
+}
+
+internal fun Settings.withCodeMode(mode: Mode?) = copy(
+    preferTerminal = mode == null,
+    preferViewOnly = mode == Mode.VIEW_ONLY,
+    preferExtension = mode == Mode.EXTENSION,
+)
+
+/** 点设备行始终打开画面。iPhone / iPad 作为被控端时只能观看 */
+internal val OsKind.deviceMode get() = if (this == OsKind.IOS) Mode.VIEW_ONLY else Mode.CONTROL
+
 /**
  * "远程"页：输入控制码连接，或者点一下连接过的设备。
  *
@@ -246,13 +263,8 @@ fun ConnectTab(
         }
     }
 
-    // 输满、粘贴和点设备行都按同一模式连接。“更多”里的选择只用一次，不改首页偏好。
-    val selected = when {
-        settings.preferTerminal -> null
-        settings.preferViewOnly -> Mode.VIEW_ONLY
-        settings.preferExtension -> Mode.EXTENSION
-        else -> Mode.CONTROL
-    }
+    // 只用于手动输入、粘贴的控制码和地址。点设备行固定打开画面，“更多”里的选择只用一次。
+    val selected = settings.codeMode
 
     fun connect(c: String, mode: Mode) {
         val parsed = parse(c)
@@ -371,15 +383,7 @@ fun ConnectTab(
         else if (settings.relays.isEmpty()) name else "$name · ${settings.relay(server)?.label ?: server}"
 
     fun choose(mode: Mode?) {
-        if (selected != mode) {
-            app.updateSettings {
-                it.copy(
-                    preferTerminal = mode == null,
-                    preferViewOnly = if (mode == null) it.preferViewOnly else mode == Mode.VIEW_ONLY,
-                    preferExtension = if (mode == null) it.preferExtension else mode == Mode.EXTENSION,
-                )
-            }
-        }
+        if (selected != mode) app.updateSettings { it.withCodeMode(mode) }
     }
 
     LazyColumn(modifier, contentPadding = PaddingValues(bottom = 24.dp)) {
@@ -629,16 +633,11 @@ fun ConnectTab(
             DeviceRow(
                 d,
                 os = os,
-                primary = selected,
                 online = presence[d.code],
                 connecting = busyCode == d.code || termBusyCode == d.code || d.code in pendingActions,
                 waiting = waitingCode == d.code || d.code in waitingTerminals,
                 error = if (errorCode == d.code && code != d.code) error else null,
-                onConnect = { mode ->
-                    if (mode == null && !os.isComputer) {
-                        scope.launch { snackbar.showSnackbar(ctx.getString(R.string.terminal_computer_only)) }
-                    } else go(d.code, mode)
-                },
+                onConnect = { mode -> go(d.code, mode) },
                 onAction = { confirming = d to it },
                 onAutoPrivacy = { app.devices.setAutoPrivacy(d.id, it) },
                 onAutoHostMute = { app.devices.setAutoHostMute(d.id, it) },
@@ -960,7 +959,6 @@ private fun EmptyDevices() {
 private fun DeviceRow(
     d: SavedDevice,
     os: OsKind,
-    primary: Mode?,
     online: Boolean?,
     connecting: Boolean,
     waiting: Boolean,
@@ -982,7 +980,7 @@ private fun DeviceRow(
             .fillMaxWidth()
             .padding(horizontal = 8.dp)
             .clip(RoundedCornerShape(16.dp))
-            .clickable(enabled = !connecting && !waiting) { onConnect(primary) }
+            .clickable(enabled = !connecting && !waiting) { onConnect(os.deviceMode) }
             .padding(start = 12.dp, top = 10.dp, bottom = 10.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -995,12 +993,7 @@ private fun DeviceRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            val action = stringResource(when (primary) {
-                null -> if (os.isComputer) R.string.terminal else R.string.terminal_computer_only
-                Mode.VIEW_ONLY -> R.string.view_only
-                Mode.EXTENSION -> R.string.extension_mode
-                else -> R.string.control
-            })
+            val action = stringResource(if (os.deviceMode == Mode.VIEW_ONLY) R.string.view_only else R.string.control)
             val sub = listOf(action, Code.format(d.code), d.hostOs, Messages.ago(ctx, d.lastUsed)).filter { it.isNotBlank() }.joinToString(" · ")
             Text(
                 sub,

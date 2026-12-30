@@ -1,6 +1,40 @@
 import SwiftUI
 import UIKit
 
+enum ConnectMode: String, CaseIterable {
+    case control, viewOnly = "view_only", extend = "extension_mode", terminal
+
+    var symbol: String {
+        switch self {
+        case .control: return "display"
+        case .viewOnly: return "eye"
+        case .extend: return "rectangle.on.rectangle"
+        case .terminal: return "terminal"
+        }
+    }
+}
+
+extension AppSettings {
+    /// 首页选的连接方式，只用于手动输入、粘贴的控制码和地址。保留旧版的三个字段。
+    var codeMode: ConnectMode {
+        get {
+            if preferTerminal { return .terminal }
+            if preferViewOnly { return .viewOnly }
+            return preferExtension ? .extend : .control
+        }
+        set {
+            preferTerminal = newValue == .terminal
+            preferViewOnly = newValue == .viewOnly
+            preferExtension = newValue == .extend
+        }
+    }
+}
+
+extension SavedDevice {
+    /// 点设备行始终打开画面。iPhone / iPad 作为被控端时只能观看。
+    var defaultMode: ConnectMode { os == .ios ? .viewOnly : .control }
+}
+
 extension ExtensionResolution {
     /// nativeBounds 始终按竖屏报告，按当前屏幕方向排列宽高。
     @MainActor static func localScreen(_ display: UIScreen? = nil) -> Self {
@@ -304,9 +338,9 @@ struct ConnectView: View {
             VStack(alignment: .leading, spacing: 10) {
                 SectionTitle(text: app.account.isSignedIn ? "其他最近连接" : L.t("my_devices"))
                 ForEach(extraLocal) { d in
-                    DeviceRow(app: app, device: d, openDevice: { openDevice($0) }, openTerminal: { openTerminal($0) })
+                    DeviceRow(app: app, device: d, connect: { connect(d.code, mode: $0) })
                         .contextMenu {
-                            Button { openTerminal(d.code) } label: { Label(L.t("terminal_open"), systemImage: "terminal") }
+                            connectActions(d)
                             Button { newName = d.title; renaming = d } label: { Label(L.t("rename"), systemImage: "pencil") }
                             Button {
                                 UIPasteboard.general.string = Code.format(d.code)
@@ -620,15 +654,13 @@ struct ConnectView: View {
     /// 连接方式（远程控制 / 仅观看 / 扩展屏 / 终端）和它要填的
     @ViewBuilder private var modeFields: some View {
         HStack(spacing: 8) {
-            compactModeChip("control")
-            compactModeChip("view_only", viewOnly: true)
-            compactModeChip("extension_mode", extend: true)
-            compactModeChip("terminal", terminal: true)
+            ForEach(ConnectMode.allCases, id: \.self) { compactModeChip($0) }
         }
-        if app.settings.preferExtension {
+        let mode = app.settings.codeMode
+        if mode == .extend {
             resolutionFields
-        } else if app.settings.preferViewOnly || app.settings.preferTerminal {
-            Text(L.t(app.settings.preferViewOnly ? "view_only_hint" : "terminal_connect_hint"))
+        } else if mode != .control {
+            Text(L.t(mode == .viewOnly ? "view_only_hint" : "terminal_connect_hint"))
                 .font(.footnote).foregroundStyle(Theme.sub).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -644,9 +676,9 @@ struct ConnectView: View {
             VStack(alignment: .leading, spacing: 10) {
                 SectionTitle(text: L.t("my_devices"))
                 ForEach(saved) { d in
-                    DeviceRow(app: app, device: d, openDevice: { openDevice($0) }, openTerminal: { openTerminal($0) })
+                    DeviceRow(app: app, device: d, connect: { connect(d.code, mode: $0) })
                         .contextMenu {
-                            Button { openTerminal(d.code) } label: { Label(L.t("terminal_open"), systemImage: "terminal") }
+                            connectActions(d)
                             Button { newName = d.title; renaming = d } label: { Label(L.t("rename"), systemImage: "pencil") }
                             Button {
                                 UIPasteboard.general.string = d.code
@@ -734,7 +766,7 @@ struct ConnectView: View {
         addressFocused = false
         app.lanInput = target
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        if app.settings.preferTerminal { openTerminal(target) } else { openDevice(target) }
+        connect(target, mode: app.settings.codeMode)
     }
 
     private var codeCard: some View {
@@ -811,16 +843,12 @@ struct ConnectView: View {
         .animation(.easeInOut(duration: 0.2), value: app.connectError)
     }
 
-    private func compactModeChip(_ label: String, terminal: Bool = false, viewOnly: Bool = false, extend: Bool = false) -> some View {
-        let primary = app.settings.preferTerminal == terminal && app.settings.preferViewOnly == viewOnly && app.settings.preferExtension == extend
+    private func compactModeChip(_ mode: ConnectMode) -> some View {
+        let primary = app.settings.codeMode == mode
         return Button {
-            var settings = app.settings
-            settings.preferTerminal = terminal
-            settings.preferViewOnly = viewOnly
-            settings.preferExtension = extend
-            app.settings = settings
+            app.settings.codeMode = mode
         } label: {
-            Text(L.t(label))
+            Text(L.t(mode.rawValue))
                 .font(.caption.weight(.semibold))
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
@@ -832,6 +860,7 @@ struct ConnectView: View {
                 .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).stroke(primary ? Color.clear : Theme.stroke))
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(primary ? .isSelected : [])
     }
 
     private func onDigits(_ v: String) {
@@ -844,7 +873,7 @@ struct ConnectView: View {
         if clean != v { digits = clean; return }
         // 上面清空输入框时留着刚给出的原因
         if !clean.isEmpty, app.connectError != nil { app.connectError = nil }
-        if clean.count == 6 && !app.settings.preferExtension { submit() }
+        if clean.count == 6 && app.settings.codeMode != .extend { submit() }
     }
 
     private func submit() {
@@ -854,22 +883,44 @@ struct ConnectView: View {
         }
         focused = false
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
-        if app.settings.preferTerminal { openTerminal(code) } else { openDevice(code) }
+        connect(code, mode: app.settings.codeMode)
     }
 
-    private func openDevice(_ code: String) {
-        if app.settings.preferExtension {
-            var size = chosenSize(screenResolution)
-            size.position = position
-            guard size.valid else { sizeError = true; return }
-            app.connect(code: code, extensionSize: size)
-        } else {
-            app.connect(code: code)
+    private func connect(_ code: String, mode: ConnectMode) {
+        switch mode {
+        case .control, .viewOnly:
+            app.connect(code: code, viewOnly: mode == .viewOnly)
+        case .terminal:
+            app.openTerminal(code: code)
+        case .extend:
+            let screen = screenResolution
+            // 从设备菜单打开、首页没选扩展屏时，不用表单里看不见的自定义尺寸
+            var size = screen.selecting(.follow, screen: screen)
+            if app.settings.codeMode == .extend {
+                size = chosenSize(screen)
+                size.position = position
+            }
+            guard size.valid else {
+                sizeError = true
+                app.show(L.t("extension_invalid"))
+                return
+            }
+            app.connect(code: code, viewOnly: false, extensionSize: size)
         }
     }
 
-    private func openTerminal(_ code: String) {
-        app.openTerminal(code: code)
+    /// 已保存设备的长按菜单：只用这一次，不改首页的选择
+    @ViewBuilder private func connectActions(_ d: SavedDevice) -> some View {
+        if d.os != .ios {
+            Button { connect(d.code, mode: .control) } label: { Label(L.t("control"), systemImage: ConnectMode.control.symbol) }
+        }
+        Button { connect(d.code, mode: .viewOnly) } label: { Label(L.t("view_only"), systemImage: ConnectMode.viewOnly.symbol) }
+        if !d.os.isPhone {
+            Button { connect(d.code, mode: .terminal) } label: { Label(L.t("terminal_open"), systemImage: ConnectMode.terminal.symbol) }
+        }
+        if d.os == .windows || d.os == .mac {
+            Button { connect(d.code, mode: .extend) } label: { Label(L.t("extension_mode"), systemImage: ConnectMode.extend.symbol) }
+        }
     }
 
     private func delete(_ d: SavedDevice) {
@@ -1157,8 +1208,7 @@ struct ServerPill: View {
 struct DeviceRow: View {
     let app: AppModel
     let device: SavedDevice
-    var openDevice: (String) -> Void
-    var openTerminal: (String) -> Void = { _ in }
+    let connect: (ConnectMode) -> Void
 
     private var session: RemoteSession? { app.session?.deviceId == device.id ? app.session : nil }
     private var terminal: TerminalSession? { app.terminals.first(where: { $0.deviceId == device.id }) }
@@ -1186,7 +1236,7 @@ struct DeviceRow: View {
     var body: some View {
         Button {
             if waiting { return }
-            openDevice(device.code)
+            connect(device.defaultMode)
         } label: {
             HStack(spacing: 14) {
                 DeviceIcon(os: device.os)
@@ -1205,7 +1255,7 @@ struct DeviceRow: View {
                     if waiting {
                         Text(L.t("device_waiting")).font(.caption).foregroundStyle(Theme.warn)
                     } else {
-                        Text([Code.format(device.code), device.hostOs, relativeTime(device.lastConnected)]
+                        Text([L.t(device.defaultMode.rawValue), Code.format(device.code), device.hostOs, relativeTime(device.lastConnected)]
                             .filter { !$0.isEmpty }.joined(separator: " · "))
                             .font(.caption).foregroundStyle(Theme.sub).lineLimit(1)
                     }
@@ -1219,12 +1269,14 @@ struct DeviceRow: View {
                     }
                     .buttonStyle(SecondaryButtonStyle(tint: Theme.sub))
                 } else {
-                    Button { openTerminal(device.code) } label: {
-                        Image(systemName: "terminal").font(.body.weight(.semibold)).foregroundStyle(Theme.c3)
-                            .frame(width: 40, height: 40).contentShape(Rectangle())
+                    if !device.os.isPhone {
+                        Button { connect(.terminal) } label: {
+                            Image(systemName: "terminal").font(.body.weight(.semibold)).foregroundStyle(Theme.c3)
+                                .frame(width: 40, height: 40).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(L.t("terminal_open"))
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(L.t("terminal_open"))
                     Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Theme.faint)
                 }
             }

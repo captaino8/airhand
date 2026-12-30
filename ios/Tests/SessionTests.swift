@@ -35,6 +35,24 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(tablet.limit(3840, 2160, cap: 0, auto: true), 1274)
     }
 
+    func testCodeModeDoesNotChangeSavedDeviceAction() throws {
+        let computer = SavedDevice(code: "123456", name: "Desk", hostOs: "Windows 11")
+        let tablet = SavedDevice(code: "345678", name: "Tablet", hostOs: "iPadOS 18")
+        var settings = AppSettings()
+        for mode in ConnectMode.allCases {
+            settings.codeMode = mode
+            settings = try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(settings))
+            XCTAssertEqual(settings.codeMode, mode)
+            XCTAssertEqual(settings.preferViewOnly, mode == .viewOnly)
+            XCTAssertEqual(settings.preferTerminal, mode == .terminal)
+            XCTAssertEqual(settings.preferExtension, mode == .extend)
+            XCTAssertEqual(computer.defaultMode, .control)
+            XCTAssertEqual(tablet.defaultMode, .viewOnly)
+            XCTAssertNotNil(L.zhTable[mode.rawValue], mode.rawValue)
+            XCTAssertNotNil(L.enTable[mode.rawValue], mode.rawValue)
+        }
+    }
+
     func testSafetyCodeHelpIsLocalized() {
         XCTAssertTrue(L.t("session_safety", "012-345").contains("012-345"))
         for key in ["safety_title", "safety_intro", "safety_peer", "safety_read_peer", "safety_encrypted",

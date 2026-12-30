@@ -160,12 +160,8 @@ data class Settings(
     val terminalFont: Int = TERMINAL_FONT_DEFAULT,
     val terminalAutoKeyboard: Boolean = false,
     val terminalHaptics: Boolean = true,
-    /**
-     * 首页输满控制码（、粘贴控制码）时开终端而不是远程画面：跟着最近一次点的是"终端"还是"连接"
-     * （和桌面控制台按回车接着最近一次的连法一样）
-     */
+    /** 首页选的连接方式，只用于手动输入、粘贴的控制码和地址，点设备行不看它。保留旧版的三个 JSON 字段。 */
     val preferTerminal: Boolean = false,
-    /** 首页选择了仅观看，输入控制码和点设备都按这个方式连接。 */
     val preferViewOnly: Boolean = false,
     /** 共享本机时只允许观看，与作为控制端时的连接偏好无关。 */
     val hostViewOnly: Boolean = false,
