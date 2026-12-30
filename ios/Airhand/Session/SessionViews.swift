@@ -305,11 +305,12 @@ struct PortraitControlDock: View {
     }
 }
 
-/// 横屏左翼极窄边栏（避开底部任务栏，左手拇指自然落点）：键盘 / 组合键 / 触控切换 / 左键按住拖拽 / 右键。
-/// 闲置 3 秒后降为低存在感，收起后贴边仅剩 10pt 极细把手（点一下或向右轻扫即可展开）。
+/// 横屏左翼极窄边栏（放置在左侧黑边中，左手拇指自然落点）：键盘 / 组合键 / 触控切换 / 左键按住拖拽 / 右键。
+/// 闲置 3 秒后降为低存在感，收起后贴边仅剩极细把手（点一下或向右轻扫展开；开启双击设置时双击可直呼键盘）。
 struct LandscapeLeftWing: View {
     let session: RemoteSession
     let ui: SessionUIState
+    let doubleTapKeyboard: Bool
     let onKeyboard: () -> Void
     let onShortcuts: () -> Void
     let onToggleMode: () -> Void
@@ -319,11 +320,12 @@ struct LandscapeLeftWing: View {
 
     @State private var dimmed = false
     @State private var leftPressed = false
+    @State private var pendingExpand: Task<Void, Never>?
 
     var body: some View {
         Group {
             if ui.wingsCollapsed {
-                // 贴边极简微光把手（36×84 热区保证稳定点中），点一下或向右滑展开左右双翼
+                // 贴边极简微光把手（34×84 热区保证稳定点中），点一下或向右滑展开左右双翼；开启双击时双击开关键盘
                 HStack(spacing: 0) {
                     Capsule()
                         .fill(Color(hex: 0x0F1320).opacity(0.84))
@@ -333,16 +335,16 @@ struct LandscapeLeftWing: View {
                                 .fill(Color.white.opacity(0.75))
                                 .frame(width: 3, height: 28)
                         )
-                        .frame(width: 14, height: 68)
+                        .frame(width: 12, height: 68)
                         .shadow(color: .black.opacity(0.4), radius: 6, y: 2)
                     Spacer(minLength: 0)
                 }
-                .frame(width: 36, height: 84)
+                .frame(width: 34, height: 84)
                 .contentShape(Rectangle())
-                .onTapGesture { expand() }
+                .onTapGesture { handleCollapsedTap() }
                 .gesture(
                     DragGesture(minimumDistance: 12)
-                        .onEnded { v in if v.translation.width > 14 { expand() } }
+                        .onEnded { v in if v.translation.width > 14 { cancelPendingExpand(); expand() } }
                 )
             } else {
                 VStack(spacing: 4) {
@@ -357,22 +359,22 @@ struct LandscapeLeftWing: View {
 
                         Rectangle()
                             .fill(Color.white.opacity(0.16))
-                            .frame(width: 24, height: 1)
+                            .frame(width: 22, height: 1)
                             .padding(.vertical, 2)
 
                         // 左手按住「左键」+ 右手滑画面 = 零延迟框选代码 / 拖拽窗口
                         VStack(spacing: 2) {
                             Image(systemName: "computermouse.fill")
-                                .font(.system(size: 13, weight: .semibold))
+                                .font(.system(size: 12.5, weight: .semibold))
                             Text("左键")
-                                .font(.system(size: 9.5, weight: .bold))
+                                .font(.system(size: 9, weight: .bold))
                                 .fixedSize(horizontal: true, vertical: false)
                         }
                         .foregroundStyle(.white)
-                        .frame(width: 38, height: 38)
-                        .background(leftPressed ? Theme.c2 : Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                        .frame(width: 34, height: 36)
+                        .background(leftPressed ? Theme.c2 : Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                         .overlay(
-                            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                            RoundedRectangle(cornerRadius: 10, style: .continuous)
                                 .stroke(leftPressed ? Theme.c3 : Color.clear, lineWidth: 1.2)
                         )
                         .scaleEffect(leftPressed ? 0.94 : 1)
@@ -402,20 +404,20 @@ struct LandscapeLeftWing: View {
                             withAnimation(.spring(duration: 0.24)) { ui.wingsCollapsed = true }
                         } label: {
                             Image(systemName: "chevron.left")
-                                .font(.system(size: 12, weight: .bold))
+                                .font(.system(size: 11.5, weight: .bold))
                                 .foregroundStyle(.white.opacity(0.85))
-                                .frame(width: 38, height: 24)
+                                .frame(width: 34, height: 22)
                                 .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("收起侧边栏")
                     }
                 }
-                .padding(.vertical, 7)
-                .padding(.horizontal, 4)
-                .background(Color(hex: 0x0F1320).opacity(0.90), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Color.white.opacity(0.22), lineWidth: 1))
-                .shadow(color: .black.opacity(0.5), radius: 12, y: 4)
+                .padding(.vertical, 6)
+                .padding(.horizontal, 3)
+                .background(Color(hex: 0x0F1320).opacity(0.90), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.22), lineWidth: 1))
+                .shadow(color: .black.opacity(0.5), radius: 10, y: 3)
                 .opacity(leftPressed ? 1.0 : (dimmed ? 0.48 : 1.0))
                 .animation(.easeOut(duration: 0.25), value: dimmed)
             }
@@ -426,16 +428,42 @@ struct LandscapeLeftWing: View {
             if !Task.isCancelled && !leftPressed { dimmed = true }
         }
         .onChange(of: ui.wingsCollapsed) { _, _ in
+            cancelPendingExpand()
             if ui.wingsCollapsed && leftPressed {
                 leftPressed = false
                 onLeftHold(false)
             }
             onLayoutChange?()
         }
+        .onDisappear { cancelPendingExpand() }
         .preferredColorScheme(.dark)
     }
 
     private func ping() { ui.wingsIdleTick += 1 }
+
+    private func cancelPendingExpand() {
+        pendingExpand?.cancel()
+        pendingExpand = nil
+    }
+
+    private func handleCollapsedTap() {
+        guard doubleTapKeyboard else {
+            expand()
+            return
+        }
+        if pendingExpand != nil {
+            cancelPendingExpand()
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            onKeyboard()
+            return
+        }
+        pendingExpand = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(260))
+            guard !Task.isCancelled else { return }
+            pendingExpand = nil
+            expand()
+        }
+    }
 
     private func expand() {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
@@ -450,26 +478,28 @@ struct LandscapeLeftWing: View {
         } label: {
             VStack(spacing: 2) {
                 Image(systemName: icon)
-                    .font(.system(size: 13.5, weight: .semibold))
+                    .font(.system(size: 13, weight: .semibold))
                 Text(label)
-                    .font(.system(size: 9.5, weight: .semibold))
+                    .font(.system(size: 9, weight: .semibold))
                     .lineLimit(1)
                     .fixedSize(horizontal: true, vertical: false)
             }
             .foregroundStyle(.white)
-            .frame(width: 38, height: 38)
-            .background(active ? Theme.c2.opacity(0.92) : Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+            .frame(width: 34, height: 36)
+            .background(active ? Theme.c2.opacity(0.92) : Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .buttonStyle(.plain)
     }
 }
 
-/// 横屏右翼极窄边栏（右手拇指自然落点）：更多菜单(含P2P状态点) / 内置单指滚轮滑轨 / 竖屏切换 / 一键收起双翼。
+/// 横屏右翼极窄边栏（放置在右侧黑边中，右手拇指自然落点）：更多菜单(含P2P状态点) / 内置单指滚轮滑轨 / 竖屏切换 / 一键收起双翼。
 struct LandscapeRightWing: View {
     let session: RemoteSession
     let app: AppModel
     let ui: SessionUIState
     let showRotate: Bool
+    let doubleTapKeyboard: Bool
+    let onKeyboard: () -> Void
     let onMenu: () -> Void
     let onRotate: () -> Void
     let onWheel: (Int, Int) -> Void
@@ -477,32 +507,33 @@ struct LandscapeRightWing: View {
 
     @State private var dimmed = false
     @State private var scrolling = false
+    @State private var pendingExpand: Task<Void, Never>?
 
     var body: some View {
         Group {
             if ui.wingsCollapsed {
-                // 贴边微光把手（36×84 热区保证稳定点中，带实时 P2P 绿点 / 中继青点），点一下或向左轻扫展开双翼
+                // 贴边微光把手（34×84 热区保证稳定点中，带实时 P2P 绿点 / 中继青点），点一下或向左轻扫展开；开启双击时双击开关键盘
                 HStack(spacing: 0) {
                     Spacer(minLength: 0)
                     VStack(spacing: 6) {
                         Circle()
                             .fill(session.stats?.direct == true ? Theme.good : Theme.c3)
-                            .frame(width: 6, height: 6)
+                            .frame(width: 5.5, height: 5.5)
                         Capsule()
                             .fill(Color.white.opacity(0.75))
                             .frame(width: 3, height: 28)
                     }
-                    .frame(width: 14, height: 68)
+                    .frame(width: 12, height: 68)
                     .background(Color(hex: 0x0F1320).opacity(0.84), in: Capsule())
                     .overlay(Capsule().stroke(Color.white.opacity(0.32), lineWidth: 1))
                     .shadow(color: .black.opacity(0.4), radius: 6, y: 2)
                 }
-                .frame(width: 36, height: 84)
+                .frame(width: 34, height: 84)
                 .contentShape(Rectangle())
-                .onTapGesture { expand() }
+                .onTapGesture { handleCollapsedTap() }
                 .gesture(
                     DragGesture(minimumDistance: 12)
-                        .onEnded { v in if v.translation.width < -14 { expand() } }
+                        .onEnded { v in if v.translation.width < -14 { cancelPendingExpand(); expand() } }
                 )
             } else {
                 VStack(spacing: 4) {
@@ -515,20 +546,20 @@ struct LandscapeRightWing: View {
                         ZStack(alignment: .topTrailing) {
                             VStack(spacing: 2) {
                                 Image(systemName: "slider.horizontal.3")
-                                    .font(.system(size: 13.5, weight: .semibold))
+                                    .font(.system(size: 13, weight: .semibold))
                                 Text("更多")
-                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .font(.system(size: 9, weight: .semibold))
                                     .fixedSize(horizontal: true, vertical: false)
                             }
                             .foregroundStyle(.white)
-                            .frame(width: 38, height: 38)
-                            .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                            .frame(width: 34, height: 36)
+                            .background(Color.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
 
                             Circle()
                                 .fill(session.stats?.direct == true ? Theme.good : Theme.c3)
-                                .frame(width: 7, height: 7)
+                                .frame(width: 6.5, height: 6.5)
                                 .overlay(Circle().stroke(Color(hex: 0x0F1320), lineWidth: 1.2))
-                                .offset(x: -3, y: 3)
+                                .offset(x: -2.5, y: 2.5)
                         }
                     }
                     .buttonStyle(.plain)
@@ -536,7 +567,7 @@ struct LandscapeRightWing: View {
                     if !session.viewOnly {
                         Rectangle()
                             .fill(Color.white.opacity(0.16))
-                            .frame(width: 24, height: 1)
+                            .frame(width: 22, height: 1)
                             .padding(.vertical, 1)
 
                         // 内置单指滚轮滑轨（大拇指上下滑 + 惯性 + ▲▼微调，遵循自然/传统方向与灵敏度）
@@ -549,12 +580,12 @@ struct LandscapeRightWing: View {
                                 if active { ping() }
                             }
                         )
-                        .frame(width: 36, height: 120)
+                        .frame(width: 34, height: 118)
                     }
 
                     Rectangle()
                         .fill(Color.white.opacity(0.16))
-                        .frame(width: 24, height: 1)
+                        .frame(width: 22, height: 1)
                         .padding(.vertical, 1)
 
                     if showRotate {
@@ -565,14 +596,14 @@ struct LandscapeRightWing: View {
                         } label: {
                             VStack(spacing: 2) {
                                 Image(systemName: "rectangle.portrait.rotate")
-                                    .font(.system(size: 13, weight: .semibold))
+                                    .font(.system(size: 12.5, weight: .semibold))
                                 Text("竖屏")
-                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .font(.system(size: 9, weight: .semibold))
                                     .fixedSize(horizontal: true, vertical: false)
                             }
                             .foregroundStyle(Theme.c3)
-                            .frame(width: 38, height: 36)
-                            .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .frame(width: 34, height: 34)
+                            .background(Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                         }
                         .buttonStyle(.plain)
                     }
@@ -583,19 +614,19 @@ struct LandscapeRightWing: View {
                         withAnimation(.spring(duration: 0.24)) { ui.wingsCollapsed = true }
                     } label: {
                         Image(systemName: "chevron.right")
-                            .font(.system(size: 12, weight: .bold))
+                            .font(.system(size: 11.5, weight: .bold))
                             .foregroundStyle(.white.opacity(0.85))
-                            .frame(width: 38, height: 26)
-                            .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            .frame(width: 34, height: 24)
+                            .background(Color.white.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("收起侧边栏")
                 }
-                .padding(.vertical, 7)
-                .padding(.horizontal, 4)
-                .background(Color(hex: 0x0F1320).opacity(0.90), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Color.white.opacity(0.22), lineWidth: 1))
-                .shadow(color: .black.opacity(0.5), radius: 12, y: 4)
+                .padding(.vertical, 6)
+                .padding(.horizontal, 3)
+                .background(Color(hex: 0x0F1320).opacity(0.90), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.22), lineWidth: 1))
+                .shadow(color: .black.opacity(0.5), radius: 10, y: 3)
                 .opacity(scrolling ? 1.0 : (dimmed ? 0.48 : 1.0))
                 .animation(.easeOut(duration: 0.25), value: dimmed)
             }
@@ -605,11 +636,39 @@ struct LandscapeRightWing: View {
             try? await Task.sleep(for: .seconds(3.0))
             if !Task.isCancelled && !scrolling { dimmed = true }
         }
-        .onChange(of: ui.wingsCollapsed) { _, _ in onLayoutChange?() }
+        .onChange(of: ui.wingsCollapsed) { _, _ in
+            cancelPendingExpand()
+            onLayoutChange?()
+        }
+        .onDisappear { cancelPendingExpand() }
         .preferredColorScheme(.dark)
     }
 
     private func ping() { ui.wingsIdleTick += 1 }
+
+    private func cancelPendingExpand() {
+        pendingExpand?.cancel()
+        pendingExpand = nil
+    }
+
+    private func handleCollapsedTap() {
+        guard doubleTapKeyboard else {
+            expand()
+            return
+        }
+        if pendingExpand != nil {
+            cancelPendingExpand()
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            onKeyboard()
+            return
+        }
+        pendingExpand = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(260))
+            guard !Task.isCancelled else { return }
+            pendingExpand = nil
+            expand()
+        }
+    }
 
     private func expand() {
         UIImpactFeedbackGenerator(style: .light).impactOccurred()

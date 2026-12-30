@@ -688,6 +688,10 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         if !showStrip { edgeScrollStrip.stopFling() }
         ui.edgeScrollBarOn = app.settings.edgeScrollBar
         menuButton.doubleTapEnabled = app.settings.doubleTapKeyboard && !session.viewOnly
+        pipController?.autoStartFromInline = app.settings.autoPiP && session.phase == .live
+        if !app.settings.precisionLoupe || session.viewOnly || session.phase != .live {
+            hidePrecisionLoupe()
+        }
         updateMode()
         updateOrientation()
         updateNavBar()
@@ -868,26 +872,48 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         let safeTop = view.safeAreaInsets.top + 8
         let safeBottom = view.safeAreaInsets.bottom + 8
         let wingMaxH = max(84, b.height - safeTop - safeBottom)
+        let leftWingW: CGFloat = {
+            guard let lw = leftWingHost else { return ui.wingsCollapsed ? 34 : 40 }
+            let s = lw.sizeThatFits(in: CGSize(width: 60, height: wingMaxH))
+            return ui.wingsCollapsed ? max(34, s.width) : max(40, s.width)
+        }()
+        let rightWingW: CGFloat = {
+            guard let rw = rightWingHost else { return ui.wingsCollapsed ? 34 : 40 }
+            let s = rw.sizeThatFits(in: CGSize(width: 60, height: wingMaxH))
+            return ui.wingsCollapsed ? max(34, s.width) : max(40, s.width)
+        }()
+        let wingLayout = landscapeBlackBarLayout(leftWingWidth: leftWingW, rightWingWidth: rightWingW)
         if let lw = leftWingHost {
-            let s = lw.sizeThatFits(in: CGSize(width: 64, height: wingMaxH))
-            let w = ui.wingsCollapsed ? max(36, s.width) : max(46, s.width)
+            let s = lw.sizeThatFits(in: CGSize(width: 60, height: wingMaxH))
             let h = min(wingMaxH, max(s.height, ui.wingsCollapsed ? 84 : 68))
-            let x = max(4, view.safeAreaInsets.left + (ui.wingsCollapsed ? 2 : 4))
             let y = min(max(safeTop, (b.height - h) / 2), max(safeTop, b.height - safeBottom - h))
-            lw.view.frame = CGRect(x: x, y: y, width: w, height: h)
+            lw.view.frame = CGRect(x: wingLayout.leftWingX, y: y, width: leftWingW, height: h)
             lw.view.isHidden = !showsLandscapeWings || session.viewOnly
         }
         if let rw = rightWingHost {
-            let s = rw.sizeThatFits(in: CGSize(width: 64, height: wingMaxH))
-            let w = ui.wingsCollapsed ? max(36, s.width) : max(46, s.width)
+            let s = rw.sizeThatFits(in: CGSize(width: 60, height: wingMaxH))
             let h = min(wingMaxH, max(s.height, ui.wingsCollapsed ? 84 : 68))
-            let rightInset = max(4, view.safeAreaInsets.right + (ui.wingsCollapsed ? 2 : 4))
-            let x = b.maxX - rightInset - w
             let y = min(max(safeTop, (b.height - h) / 2), max(safeTop, b.height - safeBottom - h))
-            rw.view.frame = CGRect(x: x, y: y, width: w, height: h)
+            rw.view.frame = CGRect(x: wingLayout.rightWingX, y: y, width: rightWingW, height: h)
             rw.view.isHidden = !showsLandscapeWings
         }
         layoutVideo()
+    }
+
+    private func landscapeBlackBarLayout(leftWingWidth: CGFloat = 40, rightWingWidth: CGFloat = 40) -> LandscapeBlackBarLayout {
+        let orientation = view.window?.windowScene?.interfaceOrientation ?? .unknown
+        return LandscapeBlackBarLayout.compute(
+            bounds: availableRect(),
+            videoSize: session.videoSize,
+            safeArea: view.safeAreaInsets,
+            orientation: orientation,
+            wingsActive: showsLandscapeWings,
+            wingsCollapsed: ui.wingsCollapsed,
+            showLeftWing: !session.viewOnly,
+            leftWingWidth: leftWingWidth,
+            rightWingWidth: rightWingWidth,
+            zoomed: zoom > 1.05
+        )
     }
 
     /// 画面能用的区域：去掉键盘、手机导航键或竖屏底部快捷栏
@@ -899,7 +925,9 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         return r
     }
 
-    /// 画面整个按比例放进可用区域：竖屏单手看宽屏电脑时靠上展示，把下半屏自然留作不挡画面的大面积拇指触控区！
+    /// 画面整个按比例放进可用区域：
+    /// - 竖屏单手看宽屏电脑时靠上展示，把下半屏自然留作不挡画面的大面积拇指触控区；
+    /// - 横屏展开双翼且存在左右黑边时，自动利用两侧真实黑边（避开灵动岛侧、贴紧纯平侧）定位画面，实现双翼零遮挡且不缩小画面。
     private func fittedRect() -> CGRect {
         let avail = availableRect()
         guard let vs = session.videoSize, vs.width > 0, vs.height > 0 else { return avail }
@@ -914,6 +942,11 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             let topY = avail.minY + max(view.safeAreaInsets.top + 10, 24)
             return CGRect(x: avail.midX - size.width / 2, y: topY, width: size.width, height: size.height)
         }
+        if showsLandscapeWings && !ui.wingsCollapsed {
+            let leftW = leftWingHost.map { max(40, $0.view.bounds.width) } ?? 40
+            let rightW = rightWingHost.map { max(40, $0.view.bounds.width) } ?? 40
+            return landscapeBlackBarLayout(leftWingWidth: leftW, rightWingWidth: rightW).videoRect
+        }
         return CGRect(x: avail.midX - size.width / 2, y: avail.midY - size.height / 2, width: size.width, height: size.height)
     }
 
@@ -924,13 +957,13 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         return CGRect(x: fit.midX - size.width / 2 + offset.x, y: fit.midY - size.height / 2 + offset.y, width: size.width, height: size.height)
     }
 
-    /// 放大后画面不留空边：能铺满的方向上不让移出去
+    /// 放大后画面不留空边：能铺满的方向上不让移出去；未放大于可用区域时尊重 `fittedRect()` 的对齐位置（横屏黑边避让 / 竖屏置顶）
     private func clampOffset() {
         let avail = availableRect()
         let fit = fittedRect()
         let size = CGSize(width: fit.width * zoom, height: fit.height * zoom)
         func clamp(_ o: CGFloat, _ content: CGFloat, _ space: CGFloat, _ fitMid: CGFloat, _ availMin: CGFloat) -> CGFloat {
-            if content <= space { return (availMin + space / 2) - fitMid }
+            if content <= space { return 0 }
             let minO = availMin + space - (fitMid + content / 2)
             let maxO = availMin - (fitMid - content / 2)
             return min(max(o, minO), maxO)
@@ -1114,10 +1147,12 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     private func updateLandscapeWings() {
         let shouldExist = !session.os.isPhone
+        let doubleTapKb = app.settings.doubleTapKeyboard && !session.viewOnly
         let leftRoot = LandscapeLeftWing(
             session: session,
             ui: ui,
-            onKeyboard: { [weak self] in self?.setKeyboard(true) },
+            doubleTapKeyboard: doubleTapKb,
+            onKeyboard: { [weak self] in self?.toggleKeyboard() },
             onShortcuts: { [weak self] in self?.openShortcutsPanel() },
             onToggleMode: { [weak self] in
                 guard let self else { return }
@@ -1138,6 +1173,8 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             app: app,
             ui: ui,
             showRotate: UIDevice.current.userInterfaceIdiom == .phone,
+            doubleTapKeyboard: doubleTapKb,
+            onKeyboard: { [weak self] in self?.toggleKeyboard() },
             onMenu: { [weak self] in self?.openMenu() },
             onRotate: { [weak self] in self?.rotate() },
             onWheel: { [weak self] dx, dy in self?.wheel(dx, dy) },
@@ -1963,6 +2000,74 @@ private final class SheetHost<V: View>: UIHostingController<V> {
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         onDisappear()
+    }
+}
+
+/// 横屏黑边几何布局器：
+/// 区分真机灵动岛/刘海所在侧与纯平侧，把左右操作栏精确放进左右黑边中；
+/// 当 16:9 / 16:10 画面左右黑边总宽足够容纳双翼与灵动岛时，微移画面偏向纯平侧，实现零遮挡且画面 0 像素缩小。
+struct LandscapeBlackBarLayout: Equatable {
+    let videoRect: CGRect
+    let leftWingX: CGFloat
+    let rightWingX: CGFloat
+
+    static func compute(
+        bounds: CGRect,
+        videoSize: CGSize?,
+        safeArea: UIEdgeInsets,
+        orientation: UIInterfaceOrientation,
+        wingsActive: Bool,
+        wingsCollapsed: Bool,
+        showLeftWing: Bool,
+        leftWingWidth: CGFloat,
+        rightWingWidth: CGFloat,
+        zoomed: Bool
+    ) -> Self {
+        let videoSizeFitted: CGSize = {
+            guard let vs = videoSize, vs.width > 0, vs.height > 0 else { return bounds.size }
+            let s = min(bounds.width / vs.width, bounds.height / vs.height)
+            return CGSize(width: vs.width * s, height: vs.height * s)
+        }()
+        let videoY = bounds.midY - videoSizeFitted.height / 2
+        let centeredX = bounds.midX - videoSizeFitted.width / 2
+
+        let rawCutout = max(safeArea.left, safeArea.right)
+        let hasCutout = rawCutout > 20
+        // 灵动岛实际只占物理边起 ~50pt（safeArea 是对称的 59pt）；刘海机约 38pt；纯平侧仅需 6pt 留白
+        let cutoutClearance: CGFloat = !hasCutout ? 6 : (rawCutout >= 52 ? 52 : 40)
+        let flatClearance: CGFloat = 6
+        // UIInterfaceOrientation.landscapeRight：Home 条在右，灵动岛/刘海在左；landscapeLeft 反之
+        let cutoutOnLeft = hasCutout && orientation != .landscapeLeft
+        let cutoutOnRight = hasCutout && orientation == .landscapeLeft
+        let leftMinX = bounds.minX + (cutoutOnLeft ? cutoutClearance : flatClearance)
+        let rightMaxX = bounds.maxX - (cutoutOnRight ? cutoutClearance : flatClearance)
+
+        let totalHorizBlack = max(0, bounds.width - videoSizeFitted.width)
+        let innerGap: CGFloat = 4
+
+        if wingsActive && !wingsCollapsed && !zoomed {
+            let leftNeed = (leftMinX - bounds.minX) + (showLeftWing ? leftWingWidth + innerGap : 0)
+            let rightNeed = (bounds.maxX - rightMaxX) + rightWingWidth + innerGap
+
+            if totalHorizBlack >= leftNeed + rightNeed {
+                // 双侧黑边总宽足够：把画面居中在剩余可用区间内，双翼 100% 落在黑边中，0 遮挡 0 缩小
+                let spare = totalHorizBlack - leftNeed - rightNeed
+                let videoX = bounds.minX + leftNeed + spare / 2
+                let videoRect = CGRect(x: videoX, y: videoY, width: videoSizeFitted.width, height: videoSizeFitted.height)
+                let leftUsable = max(leftWingWidth, videoRect.minX - innerGap - leftMinX)
+                let leftX = leftMinX + (leftUsable - leftWingWidth) / 2
+                let rightBarStart = videoRect.maxX + innerGap
+                let rightUsable = max(rightWingWidth, rightMaxX - rightBarStart)
+                let rightX = rightBarStart + (rightUsable - rightWingWidth) / 2
+                return Self(videoRect: videoRect, leftWingX: leftX, rightWingX: rightX)
+            }
+        }
+
+        // 收起态、缩放态或超宽屏黑边不足：画面居中，双翼贴物理边缘（灵动岛侧避开开孔，纯平侧贴边 6pt）
+        let videoRect = CGRect(x: centeredX, y: videoY, width: videoSizeFitted.width, height: videoSizeFitted.height)
+        let leftX = wingsCollapsed ? (cutoutOnLeft ? leftMinX : bounds.minX + 4) : leftMinX
+        let rightX = (wingsCollapsed ? (cutoutOnRight ? rightMaxX : bounds.maxX - 4) : rightMaxX) - rightWingWidth
+        return Self(videoRect: videoRect, leftWingX: leftX, rightWingX: rightX)
     }
 }
 

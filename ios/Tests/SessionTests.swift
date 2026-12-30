@@ -85,10 +85,89 @@ final class SessionTests: XCTestCase {
 
     func testPhoneOrientationPreference() throws {
         var settings = try JSONDecoder().decode(AppSettings.self, from: Data("{}".utf8))
-        XCTAssertFalse(settings.followPhoneOrientation)
-        settings.followPhoneOrientation = true
+        XCTAssertTrue(settings.followPhoneOrientation)
+        settings.followPhoneOrientation = false
         let saved = try JSONEncoder().encode(settings)
-        XCTAssertTrue(try JSONDecoder().decode(AppSettings.self, from: saved).followPhoneOrientation)
+        XCTAssertFalse(try JSONDecoder().decode(AppSettings.self, from: saved).followPhoneOrientation)
+    }
+
+    /// 横屏黑边布局：16:9 / 16:10 远端画面在灵动岛机型上双翼必须 100% 落在黑边里，不遮挡画面、不缩小画面且避开灵动岛。
+    func testLandscapeWingsSitInsideBlackBarsWithoutCoveringVideo() {
+        let iphone16Pro = CGRect(x: 0, y: 0, width: 852, height: 393)
+        let dynamicIslandSafe = UIEdgeInsets(top: 0, left: 59, bottom: 21, right: 59)
+
+        // 16:9 电脑画面 + 灵动岛在左（.landscapeRight）
+        let r16x9 = LandscapeBlackBarLayout.compute(
+            bounds: iphone16Pro,
+            videoSize: CGSize(width: 1920, height: 1080),
+            safeArea: dynamicIslandSafe,
+            orientation: .landscapeRight,
+            wingsActive: true,
+            wingsCollapsed: false,
+            showLeftWing: true,
+            leftWingWidth: 40,
+            rightWingWidth: 40,
+            zoomed: false
+        )
+        // 画面未被缩小
+        XCTAssertEqual(r16x9.videoRect.height, 393, accuracy: 0.5)
+        XCTAssertEqual(r16x9.videoRect.width, 393 * 16 / 9, accuracy: 0.5)
+        // 左翼避开灵动岛 (>= 52) 且完全在画面左侧黑边内 (maxX < video.minX)
+        XCTAssertGreaterThanOrEqual(r16x9.leftWingX, 52)
+        XCTAssertLessThan(r16x9.leftWingX + 40, r16x9.videoRect.minX)
+        // 右翼完全在画面右侧黑边内 (minX > video.maxX) 且不超屏幕
+        XCTAssertGreaterThan(r16x9.rightWingX, r16x9.videoRect.maxX)
+        XCTAssertLessThanOrEqual(r16x9.rightWingX + 40, iphone16Pro.maxX - 6)
+
+        // 16:9 电脑画面 + 灵动岛在右（.landscapeLeft）
+        let l16x9 = LandscapeBlackBarLayout.compute(
+            bounds: iphone16Pro,
+            videoSize: CGSize(width: 1920, height: 1080),
+            safeArea: dynamicIslandSafe,
+            orientation: .landscapeLeft,
+            wingsActive: true,
+            wingsCollapsed: false,
+            showLeftWing: true,
+            leftWingWidth: 40,
+            rightWingWidth: 40,
+            zoomed: false
+        )
+        XCTAssertGreaterThanOrEqual(l16x9.leftWingX, 6)
+        XCTAssertLessThan(l16x9.leftWingX + 40, l16x9.videoRect.minX)
+        XCTAssertGreaterThan(l16x9.rightWingX, l16x9.videoRect.maxX)
+        XCTAssertLessThanOrEqual(l16x9.rightWingX + 40, iphone16Pro.maxX - 52)
+
+        // 16:10 MacBook 画面：双翼都完全落在宽裕黑边中
+        let mac16x10 = LandscapeBlackBarLayout.compute(
+            bounds: iphone16Pro,
+            videoSize: CGSize(width: 2880, height: 1800),
+            safeArea: dynamicIslandSafe,
+            orientation: .landscapeRight,
+            wingsActive: true,
+            wingsCollapsed: false,
+            showLeftWing: true,
+            leftWingWidth: 40,
+            rightWingWidth: 40,
+            zoomed: false
+        )
+        XCTAssertGreaterThanOrEqual(mac16x10.leftWingX, 52)
+        XCTAssertLessThan(mac16x10.leftWingX + 40, mac16x10.videoRect.minX)
+        XCTAssertGreaterThan(mac16x10.rightWingX, mac16x10.videoRect.maxX)
+
+        // 收起双翼后画面重新居中
+        let collapsed = LandscapeBlackBarLayout.compute(
+            bounds: iphone16Pro,
+            videoSize: CGSize(width: 1920, height: 1080),
+            safeArea: dynamicIslandSafe,
+            orientation: .landscapeRight,
+            wingsActive: true,
+            wingsCollapsed: true,
+            showLeftWing: true,
+            leftWingWidth: 34,
+            rightWingWidth: 34,
+            zoomed: false
+        )
+        XCTAssertEqual(collapsed.videoRect.midX, iphone16Pro.midX, accuracy: 0.5)
     }
 
     /// 回到首页只撤下显示层；再打开同一会话时，新画面也要能撤掉等待遮罩。
