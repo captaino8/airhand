@@ -10,6 +10,7 @@ struct ShareView: View {
     @State private var confirmNewCode = false
     @State private var confirmForget = false
     @State private var confirmStop = false
+    @Environment(\.scenePhase) private var phase
 
     private var live: HostLive? { app.sharing ? app.hostLive : nil }
 
@@ -17,7 +18,7 @@ struct ShareView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
-                    if !app.settings.relays.isEmpty {
+                    if !app.settings.relays.isEmpty, live?.usesRelay != false {
                         Label("\(L.t("server_primary")) · \(app.settings.server)", systemImage: "server.rack")
                             .font(.subheadline).foregroundStyle(Theme.sub)
                     }
@@ -26,6 +27,8 @@ struct ShareView: View {
                     } else {
                         intro
                     }
+                    LANSharingSection(app: app, live: live)
+                    if let live { stopButton(live) }
                 }
                 .padding(20)
                 .frame(maxWidth: 640)
@@ -39,7 +42,12 @@ struct ShareView: View {
             )
             .navigationTitle(L.t("tab_share"))
         }
+        // 广播扩展弹不出“本地网络”的询问，趁 App 在前台时问
+        .onChange(of: app.hostLive?.lan?.addresses) { _, addresses in
+            if app.tab == .share, phase == .active, addresses?.isEmpty == false { app.lanAccess.request() }
+        }
         .onAppear {
+            if app.settings.lanEnabled { app.lanAccess.request() }
             // 有设备连上来时广播扩展会发通知：在这里（要共享的时候）才问
             #if DEBUG
             if UserDefaults.standard.bool(forKey: "AirhandNoNotify") { return }
@@ -82,7 +90,7 @@ struct ShareView: View {
             BroadcastButton(title: L.t("share_start"))
                 .frame(height: 56)
             Text(L.t("share_start_hint")).font(.footnote).foregroundStyle(Theme.sub).frame(maxWidth: .infinity)
-            if let c = SavedHostCode.load() {
+            if !app.settings.server.isEmpty, let c = SavedHostCode.load() {
                 Card {
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {
@@ -102,6 +110,11 @@ struct ShareView: View {
 
     @ViewBuilder
     private func sharing(_ live: HostLive) -> some View {
+        if live.usesRelay { relaySharing(live) }
+    }
+
+    @ViewBuilder
+    private func relaySharing(_ live: HostLive) -> some View {
         HStack {
             switch live.server {
             case "connected": StatusPill(color: Theme.good, text: live.viewers.isEmpty ? L.t("share_ready") : L.t("share_sharing"))
@@ -112,14 +125,16 @@ struct ShareView: View {
         }
         codeCard(live)
         viewers(live)
-        VStack(spacing: 10) {
-            Button { confirmNewCode = true } label: { Label(L.t("share_new_code"), systemImage: "arrow.triangle.2.circlepath").frame(maxWidth: .infinity) }
-                .buttonStyle(SecondaryButtonStyle())
-            Button { if live.viewers.isEmpty { HostCommand.send("stop") } else { confirmStop = true } } label: {
-                Label(L.t("share_stop"), systemImage: "stop.circle.fill").frame(maxWidth: .infinity)
-            }
-            .buttonStyle(SecondaryButtonStyle(tint: Theme.bad))
+        Button { confirmNewCode = true } label: { Label(L.t("share_new_code"), systemImage: "arrow.triangle.2.circlepath").frame(maxWidth: .infinity) }
+            .buttonStyle(SecondaryButtonStyle())
+    }
+
+    /// 结束整个广播：经服务器的和局域网的都停
+    private func stopButton(_ live: HostLive) -> some View {
+        Button { if live.anyViewers { confirmStop = true } else { HostCommand.send("stop") } } label: {
+            Label(L.t("share_stop"), systemImage: "stop.circle.fill").frame(maxWidth: .infinity)
         }
+        .buttonStyle(SecondaryButtonStyle(tint: Theme.bad))
     }
 
     private func codeCard(_ live: HostLive) -> some View {
@@ -181,24 +196,31 @@ struct ShareView: View {
             if live.viewers.isEmpty {
                 Card { Label(L.t("share_no_viewers"), systemImage: "person.crop.circle.badge.questionmark").foregroundStyle(Theme.sub) }
             } else {
-                ForEach(live.viewers) { v in
-                    Card {
-                        HStack(spacing: 12) {
-                            DeviceIcon(os: .unknown, size: 40)
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 6) {
-                                    Text(v.name.isEmpty ? L.t("unknown_device") : v.name).font(.headline).foregroundStyle(Theme.text)
-                                    if v.justPaired {
-                                        Text(L.t("share_paired_badge")).font(.caption2.weight(.bold)).padding(.horizontal, 6).padding(.vertical, 2)
-                                            .background(Theme.c2.opacity(0.3), in: Capsule()).foregroundStyle(Theme.c3)
-                                    }
-                                }
-                                Text("\(v.ip) · \(L.t("session_safety", v.safety))").font(.caption).foregroundStyle(Theme.sub)
-                            }
-                            Spacer()
+                ForEach(live.viewers) { ViewerCard(viewer: $0) }
+            }
+        }
+    }
+}
+
+/// 正在查看本机的一台设备
+struct ViewerCard: View {
+    let viewer: HostLive.Viewer
+
+    var body: some View {
+        Card {
+            HStack(spacing: 12) {
+                DeviceIcon(os: .unknown, size: 40)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Text(viewer.name.isEmpty ? L.t("unknown_device") : viewer.name).font(.headline).foregroundStyle(Theme.text)
+                        if viewer.justPaired {
+                            Text(L.t("share_paired_badge")).font(.caption2.weight(.bold)).padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(Theme.c2.opacity(0.3), in: Capsule()).foregroundStyle(Theme.c3)
                         }
                     }
+                    Text("\(viewer.ip) · \(L.t("session_safety", viewer.safety))").font(.caption).foregroundStyle(Theme.sub)
                 }
+                Spacer()
             }
         }
     }
