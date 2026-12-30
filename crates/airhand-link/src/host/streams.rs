@@ -30,18 +30,18 @@ use bytes::Bytes;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tracing::{debug, info, warn};
 
-use super::Incoming;
 use super::clock::InputClock;
 use super::queue::{self, Outbox};
 use super::session::{Acks, MicSink, Request};
 use super::write::{FrameStreams, Writers, write_all};
+use super::{Incoming, Origin};
 use crate::audio::Unbundler;
 use crate::direct;
 use crate::files::Files;
-use crate::lanes::{Via, first_stream, open_lane};
+use crate::lanes::{Registration, Via, handshake_stream, open_lane};
 use crate::merge::Merge;
 use crate::paths::{DatagramSender, Paths};
-use crate::secure::{self, Admission, Gate, Opener, ResponderParams, STEP_TIMEOUT};
+use crate::secure::{self, Admission, Gate, Opener, Scope};
 use crate::tasks::OwnedTask;
 use crate::transport::{next_msg, open_datagram};
 use airhand_proto::files::FileMsg;
@@ -400,19 +400,31 @@ impl HostStreams {
     ) -> Result<(Self, Admitted)> {
         let session_id = inc.session_id;
         let conn = &inc.conn;
-        let (mut inbox, registration) = inc.router.register(session_id);
+        // `local`：局域网直连没有服务器替被控端报名称，由它自己在决定里说
+        let ((mut inbox, registration), scope, local) = match &inc.origin {
+            Origin::Relay { router, code } => {
+                (router.register(session_id), Scope::Relay(*code), None)
+            }
+            Origin::Lan { config, binding } => (
+                Registration::lan(conn, session_id),
+                Scope::Lan(binding),
+                Some(config.as_ref()),
+            ),
+        };
         // 握手的回答写进本端的控制通道；控制端要等收到回答才开它的，用到时再等
         let mut send = open_lane(conn, session_id, SessionLane::Control).await?;
-        let (r, control_in) = secure::respond(
+        let (r, control_in) = secure::respond_for(
             &inc.init,
             &mut send,
-            first_stream(&mut inbox.control, STEP_TIMEOUT),
-            ResponderParams {
-                code: inc.code,
-                gate,
-            },
+            handshake_stream(conn, &mut inbox.control),
+            scope,
+            gate,
+            local,
         )
         .await?;
+        if local.is_some() {
+            crate::lan::admitted(conn);
+        }
         let admitted = Admitted {
             key: r.secured.peer,
             name: r.intro.name.chars().take(64).collect(),
@@ -457,7 +469,7 @@ impl HostStreams {
             .unzip();
         let (audio_tx, audio_rx) = mpsc::channel(audio_queue);
         // 两条路：直连通了由直连任务接上，画面、声音走哪条也由它决定（没有直连时一直是中转）
-        let paths = Paths::new(conn.clone());
+        let paths = Paths::primary(conn.clone(), local.is_some());
         let writer = OwnedTask(tokio::spawn(write_all(Writers {
             session_id,
             paths: paths.clone(),
@@ -507,7 +519,7 @@ impl HostStreams {
         let direct = inc
             .direct
             .as_ref()
-            .filter(|_| !action_only && policy != RoutePolicy::RelayOnly)
+            .filter(|_| local.is_none() && !action_only && policy != RoutePolicy::RelayOnly)
             .map(|link| {
                 OwnedTask(tokio::spawn(direct::host::run(direct::host::Session {
                     policy,

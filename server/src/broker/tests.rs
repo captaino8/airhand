@@ -5,7 +5,7 @@ use airhand_link::Problem;
 use airhand_link::controller::{
     ConnectOptions, ControllerService, Frontend, SessionEvent, SessionUi, UiClosed, establish,
 };
-use airhand_link::host::{Gate, HostStreams, Incoming, Request, Router};
+use airhand_link::host::{Gate, HostStreams, Incoming, Origin, Request, Router};
 use airhand_link::lanes::open_lane;
 use airhand_link::net::{LinkConfig, Signal, connect_signal};
 use airhand_link::secure::{self, Identity, Initiator, InitiatorParams};
@@ -60,10 +60,12 @@ fn incoming(
     let (kick_tx, kick) = watch::channel(ByeReason::Kicked);
     let inc = Incoming {
         conn: host.conn.clone(),
-        router: router.clone(),
+        origin: Origin::Relay {
+            router: router.clone(),
+            code,
+        },
         session_id,
         init,
-        code,
         peer,
         kick,
         direct: None,
@@ -638,7 +640,7 @@ async fn controller_service_waits_for_the_host() {
     };
     let device = airhand_proto::signal::WatchedDevice {
         code: id.code,
-        resume: first.unwrap().resume,
+        resume: first.unwrap().resume.unwrap(),
     };
     let token = Some(device.resume);
     // 同一条信令连接上，设备列表和等待重连各收各的通知，列表不占用重连名额。

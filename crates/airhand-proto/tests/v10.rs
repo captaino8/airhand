@@ -201,6 +201,7 @@ fn signal_and_handshake_layout() {
         HostVerdict {
             version: SESSION_VERSION,
             refused: None,
+            host: None,
         },
         "8101",
     );
@@ -208,6 +209,7 @@ fn signal_and_handshake_layout() {
         HostVerdict {
             version: SESSION_VERSION,
             refused: Some(Refusal::PairingRequired),
+            host: None,
         },
         "820101",
     );
@@ -215,8 +217,18 @@ fn signal_and_handshake_layout() {
         HostVerdict {
             version: SESSION_VERSION,
             refused: Some(Refusal::TerminalUnavailable),
+            host: None,
         },
         "820102",
+    );
+    // 局域网直连才有的第 2 项；经中转的上面几条一个字节都没变
+    golden(
+        HostVerdict {
+            version: SESSION_VERSION,
+            refused: None,
+            host: Some(("pc".into(), "mac".into())),
+        },
+        "8301f682627063636d6163",
     );
     golden(Confirm::default(), "a0");
 }

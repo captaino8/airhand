@@ -376,6 +376,10 @@ pub struct HostVerdict {
     /// `None` 表示接受；拒绝时给出原因。
     #[n(1)]
     pub refused: Option<Refusal>,
+    /// 局域网直连时被控端的（名称，系统）：没有服务器替它说。只在接受之后、在认证过的决定里给出。
+    /// 经中转的会话不填，线上的字节和以前一样
+    #[n(2)]
+    pub host: Option<(String, String)>,
 }
 
 open_enum! {
@@ -413,6 +417,13 @@ pub fn prologue(init: &HandshakeInit) -> Vec<u8> {
 pub fn pake_password(code: u32, pairing: &str) -> Vec<u8> {
     let mut p = b"airhand pairing 9".to_vec();
     p.extend_from_slice(&code.to_le_bytes());
+    p.extend_from_slice(pairing.as_bytes());
+    p
+}
+
+/// 局域网直连的 SPAKE2 密码：没有控制码，和经中转的配对分属不同的域
+pub fn lan_pake_password(pairing: &str) -> Vec<u8> {
+    let mut p = b"airhand-lan/1 pairing\0".to_vec();
     p.extend_from_slice(pairing.as_bytes());
     p
 }

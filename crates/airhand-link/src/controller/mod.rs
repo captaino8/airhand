@@ -47,6 +47,12 @@
 //! 会话开始之后被控端发来候选地址，控制端从连服务器的那个 endpoint 连过去（见 [`crate::direct`]）。
 //! 直连接上不等于媒体走直连；只有被控端把画面、声音换过去时 [`SessionEvent::Stats`] 的 `direct` 才是 true。
 //!
+//! # 局域网直连
+//!
+//! [`LinkConfig::lan`] 的服务不连任何服务器：`connect` 的 `code` 是对方的地址（见 [`crate::lan::parse_address`]），
+//! 每次连接直接拨过去，没有重连凭证。没记下对方公钥时必须带配对码，不带就直接返回 [`Problem::PairingRequired`]，
+//! 不会先发起连接。
+//!
 //! # 麦克风
 //!
 //! 被控端用 [`SessionEvent::Mic`] 说明它能不能接麦克风。
@@ -75,12 +81,13 @@
 //! 会话断了照常重连，带着 [`SessionEvent::TerminalOpened`] 给的 `token` 和收到了哪里再开，就接回原来的终端。
 
 mod cursor;
-mod link;
+pub(crate) mod link;
 mod queue;
 mod receiver;
 mod session;
 
 use std::collections::{HashMap, VecDeque};
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -497,6 +504,38 @@ struct Live {
     file_limit: Option<u64>,
 }
 
+/// 在入口处解析一次。失败时绝不改用另一种方式：打错的控制码不能变成一次局域网连接，反过来也一样
+#[derive(Clone, Copy)]
+enum Target {
+    Relay(u32),
+    Lan(SocketAddr),
+}
+
+impl Target {
+    fn parse(text: &str, lan: bool) -> Result<Self, Problem> {
+        if lan {
+            crate::lan::parse_address(text)
+                .map(Self::Lan)
+                .map_err(Problem::failed)
+        } else {
+            airhand_proto::parse_code(text)
+                .map(Self::Relay)
+                .ok_or(Problem::InvalidCode)
+        }
+    }
+}
+
+/// 握手完成的会话。只有经中转的才有重连凭证，才交换直连的候选地址
+struct Opened {
+    link: Established,
+    code: String,
+    host_name: String,
+    host_os: String,
+    resume: Option<ResumeToken>,
+    file_limit: Option<u64>,
+    negotiation: Option<(Endpoint, direct::Punch, SocketAddr)>,
+}
+
 struct SessionHandle {
     tx: queue::Sender,
     terminal: bool,
@@ -541,18 +580,20 @@ struct Inner {
 
 pub struct ControllerService {
     inner: Arc<Inner>,
-    task: JoinHandle<()>,
+    /// 局域网直连没有要一直连着的服务器
+    task: Option<JoinHandle<()>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionInfo {
     pub sid: u32,
+    /// 控制码；局域网直连是规范写法的地址
     pub code: String,
     pub host_name: String,
     pub host_os: String,
-    /// 重连凭证：这个会话断了之后重连时交给 [`ControllerService::connect`]
-    pub resume: ResumeToken,
+    /// 重连凭证：这个会话断了之后重连时交给 [`ControllerService::connect`]。局域网直连没有（只凭公钥重连）
+    pub resume: Option<ResumeToken>,
     /// 被控端的公钥（64 位十六进制）：界面保存下来，之后连它时带上（[`ConnectOptions::host_key`]）
     pub host_key: String,
     /// 安全码（见模块说明的"端到端加密"）
@@ -581,7 +622,13 @@ impl ControllerService {
             host_online,
             devices: watch::Sender::new(None),
         });
-        let task = rt.spawn(run(inner.clone(), report));
+        let task = if inner.cfg.is_lan() {
+            // 没有要连的服务器：随时可以按地址拨号
+            report(ServerState::Connected);
+            None
+        } else {
+            Some(rt.spawn(run(inner.clone(), report)))
+        };
         Self { inner, task }
     }
 
@@ -593,6 +640,13 @@ impl ControllerService {
         devices: Vec<WatchedDevice>,
         notify: impl Fn(&DevicePresence) + Send + Sync + 'static,
     ) -> Result<(), Problem> {
+        if self.inner.cfg.is_lan() {
+            return if devices.is_empty() {
+                Ok(())
+            } else {
+                Err(Problem::failed("LAN has no relay presence subscription"))
+            };
+        }
         if devices.len() > MAX_WATCHED_DEVICES {
             return Err(Problem::failed("too many watched devices"));
         }
@@ -604,7 +658,7 @@ impl ControllerService {
         Ok(())
     }
 
-    /// 连接控制码为 `code` 的被控端（用户输入的样子，允许空格 / 短横线）。
+    /// 连接控制码为 `code` 的被控端（用户输入的样子，允许空格 / 短横线）；局域网直连时 `code` 是地址。
     /// `opts`：重连凭证、记下的被控端公钥、配对码、开始时的画质和声音（见 [`ConnectOptions`]）
     pub async fn connect(
         &self,
@@ -613,7 +667,7 @@ impl ControllerService {
         ui: Arc<dyn SessionUi>,
         frontend: Frontend,
     ) -> Result<SessionInfo, Problem> {
-        let code = airhand_proto::parse_code(code).ok_or(Problem::InvalidCode)?;
+        let target = Target::parse(code, self.inner.cfg.is_lan())?;
         let pairing = match opts.pairing.as_deref().map(str::trim) {
             None | Some("") => None,
             Some(p) => Some(airhand_proto::parse_pairing(p).ok_or(Problem::PairingFailed)?),
@@ -624,6 +678,16 @@ impl ControllerService {
                 Some(secure::unhex32(k).ok_or_else(|| Problem::failed("invalid saved host key"))?)
             }
         };
+        if matches!(target, Target::Lan(_)) {
+            if opts.resume.is_some() {
+                return Err(Problem::failed("unexpected relay credential for LAN"));
+            }
+            // 地址只说明去哪里找，不说明对方是谁。没记下公钥就一定要配对：不为了问一声就先连过去，
+            // 也不把本机的身份告诉没验证过的对方
+            if host_key.is_none() && pairing.is_none() {
+                return Err(Problem::PairingRequired);
+            }
+        }
         // 端到端握手的第一条消息随请求一起发给服务器，它转给被控端（见模块说明的"端到端加密"）。
         // 开始时的画质和声音在介绍里：被控端一开始就按它建编码器，不用先按默认设置建一个再重建
         let mut intro = secure::controller_intro(
@@ -634,7 +698,9 @@ impl ControllerService {
             opts.view,
             opts.privacy && !opts.view_only && opts.extension.is_none(),
         );
-        intro.route = (opts.route != RoutePolicy::Auto).then_some(opts.route);
+        if matches!(target, Target::Relay(_)) {
+            intro.route = (opts.route != RoutePolicy::Auto).then_some(opts.route);
+        }
         intro.mode = match (
             opts.terminal,
             opts.application,
@@ -654,12 +720,10 @@ impl ControllerService {
             }
             _ => return Err(Problem::failed("conflicting session modes")),
         };
-        let (live, grant, link) = self
-            .open_link(code, host_key, pairing.as_deref(), opts.resume, &intro)
+        let opened = self
+            .open_link(target, host_key, pairing.as_deref(), opts.resume, &intro)
             .await?;
-        self.start_session(
-            code, live, grant, link, ui, frontend, intro.mode, opts.route,
-        )
+        self.start_session(opened, ui, frontend, intro.mode, opts.route)
     }
 
     /// 只连已配对的设备一次。不建可重连的会话，不接入剪贴板；断线时不能推断成功，也不能重发。
@@ -670,7 +734,7 @@ impl ControllerService {
         resume: Option<ResumeToken>,
         action: DeviceAction,
     ) -> Result<DeviceActionStatus, Problem> {
-        let code = airhand_proto::parse_code(code).ok_or(Problem::InvalidCode)?;
+        let target = Target::parse(code, self.inner.cfg.is_lan())?;
         let key = secure::unhex32(host_key).ok_or(Problem::PairingRequired)?;
         let mut intro = secure::controller_intro(
             &self.inner.cfg.name,
@@ -682,9 +746,10 @@ impl ControllerService {
         );
         intro.mode = SessionMode::DeviceAction(action);
         tokio::time::timeout(Duration::from_secs(20), async {
-            let (_, _, mut link) = self
-                .open_link(code, Some(key), None, resume, &intro)
-                .await?;
+            let mut link = self
+                .open_link(target, Some(key), None, resume, &intro)
+                .await?
+                .link;
             match link.receiver.recv().await {
                 Ok(FromHost::Control(HostMsg::DeviceAction(status))) => Ok(status),
                 Ok(FromHost::Control(HostMsg::Bye(reason))) => Err(reason.into()),
@@ -695,15 +760,89 @@ impl ControllerService {
         .unwrap_or(Err(Problem::HostUnresponsive))
     }
 
+    /// 局域网直连：直接拨号、握手，不经过服务器
+    async fn open_lan(
+        &self,
+        address: SocketAddr,
+        host_key: Option<PublicKey>,
+        pairing: Option<&str>,
+        intro: &ControllerIntro,
+    ) -> Result<Opened, Problem> {
+        let (conn, id, initiator) =
+            crate::lan::dial(address, &self.inner.identity, host_key, pairing, intro).await?;
+        let mut link = link::establish_on(None, &conn, id, initiator)
+            .await
+            .map_err(|e| crate::lan::setup_error(e, conn.close_reason()))?;
+        let (host_name, host_os) = link
+            .host
+            .take()
+            .ok_or_else(|| Problem::failed("missing LAN identity"))?;
+        Ok(Opened {
+            link,
+            code: address.to_string(),
+            host_name,
+            host_os,
+            resume: None,
+            file_limit: None,
+            negotiation: None,
+        })
+    }
+
+    /// 测试在回环地址上跑，[`Target::parse`] 不接受它。其余和 [`Self::connect`] 一样
+    #[cfg(test)]
+    pub(crate) async fn connect_lan_for_test(
+        &self,
+        address: SocketAddr,
+        host_key: Option<PublicKey>,
+        pairing: Option<&str>,
+    ) -> Result<SessionInfo, Problem> {
+        struct Ui;
+        impl SessionUi for Ui {
+            fn packet(&self, _: Vec<u8>) -> Result<(), UiClosed> {
+                Ok(())
+            }
+            fn event(&self, _: SessionEvent) -> Result<(), UiClosed> {
+                Ok(())
+            }
+        }
+        let intro = secure::controller_intro(
+            &self.inner.cfg.name,
+            &self.inner.cfg.os,
+            Default::default(),
+            false,
+            Vec::new(),
+            false,
+        );
+        let opened = self
+            .open_link(Target::Lan(address), host_key, pairing, None, &intro)
+            .await?;
+        self.start_session(
+            opened,
+            Arc::new(Ui),
+            Frontend::Browser,
+            SessionMode::Desktop,
+            RoutePolicy::Auto,
+        )
+    }
+
     /// 普通会话和一次性设备操作使用相同的中转授权、公钥校验和端到端握手。
     async fn open_link(
         &self,
-        code: u32,
+        target: Target,
         host_key: Option<PublicKey>,
         pairing: Option<&str>,
         resume: Option<ResumeToken>,
         intro: &ControllerIntro,
-    ) -> Result<(Live, SessionGrant, Established), Problem> {
+    ) -> Result<Opened, Problem> {
+        let code = match target {
+            Target::Relay(code) => code,
+            Target::Lan(_) if resume.is_some() => {
+                return Err(Problem::failed("unexpected relay credential for LAN"));
+            }
+            Target::Lan(address) => {
+                return self.open_lan(address, host_key, pairing, intro).await;
+            }
+        };
         let (initiator, init) = secure::initiate(InitiatorParams {
             code,
             me: &self.inner.identity,
@@ -758,21 +897,35 @@ impl ControllerService {
         let link = establish(&live.router, &live.conn, grant.session_id, initiator)
             .await
             .map_err(|e| Problem::from_error(e, Problem::failed))?;
-        Ok((live, grant, link))
+        Ok(Opened {
+            link,
+            code: airhand_proto::format_code(code),
+            host_name: grant.host_name,
+            host_os: grant.host_os,
+            resume: Some(grant.resume),
+            file_limit: live.file_limit,
+            negotiation: Some((live.endpoint, live.punch, grant.observed)),
+        })
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn start_session(
         &self,
-        code: u32,
-        live: Live,
-        grant: SessionGrant,
-        link: Established,
+        opened: Opened,
         ui: Arc<dyn SessionUi>,
         frontend: Frontend,
         session_mode: SessionMode,
         policy: RoutePolicy,
     ) -> Result<SessionInfo, Problem> {
+        let Opened {
+            link,
+            code,
+            host_name,
+            host_os,
+            resume,
+            file_limit,
+            negotiation,
+        } = opened;
+        let session_id = link.session_id;
         let (peer, safety) = (link.peer, link.safety.clone());
         let arrivals = Arc::new(Mutex::new(session::arrivals()));
 
@@ -787,10 +940,10 @@ impl ControllerService {
         };
         let (file_keys, file_streams) = link.files;
         let (files, files_task) = Files::start(
-            grant.session_id,
+            session_id,
             link.paths.clone(),
             file_keys,
-            live.file_limit,
+            file_limit,
             ControllerPeer(Mutex::new(Some((tx.clone(), bulk_tx.clone())))),
             file_streams,
         );
@@ -801,22 +954,30 @@ impl ControllerService {
         let remote: Arc<Mutex<Option<RemoteOffer>>> = Arc::default();
         // Ping、画面确认：控制数据报，中转上发、直连通着时直连上也发
         let feedback = Arc::new(session::Feedback::new(link.datagrams));
-        // 直连：等被控端发来候选地址
-        let (offers_tx, offers) = mpsc::channel(4);
-        let answer = tx.clone();
-        let diagnostics = direct::controller::Diagnostics::new(policy);
-        let direct = direct::controller::run(direct::controller::Session {
-            diagnostics: diagnostics.clone(),
-            endpoint: live.endpoint.clone(),
-            punch: live.punch.clone(),
-            session_id: grant.session_id,
-            observed: grant.observed,
-            paths: link.paths.clone(),
-            feed: link.feed,
-            offers,
-            answer: Box::new(move |offer| {
-                let _ = answer.send(ControllerMsg::Direct(offer));
-            }),
+        // 直连：等被控端发来候选地址。局域网直连没有第二条路
+        let (paths, feed) = (link.paths.clone(), link.feed);
+        let direct = negotiation.map(|(endpoint, punch, observed)| {
+            let (offers_tx, offers) = mpsc::channel(4);
+            let answer = tx.clone();
+            let diagnostics = direct::controller::Diagnostics::new(policy);
+            let task = direct::controller::run(direct::controller::Session {
+                diagnostics: diagnostics.clone(),
+                endpoint,
+                punch,
+                session_id,
+                observed,
+                paths,
+                feed,
+                offers,
+                answer: Box::new(move |offer| {
+                    let _ = answer.send(ControllerMsg::Direct(offer));
+                }),
+            });
+            session::Direct {
+                diagnostics,
+                offers: offers_tx,
+                task: Box::pin(task),
+            }
         });
         let (mode, clipboard) = match frontend {
             Frontend::Desktop { clipboard, sync } => {
@@ -839,12 +1000,8 @@ impl ControllerService {
             arrivals: arrivals.clone(),
             feedback: feedback.clone(),
             paths: link.paths,
-            direct: session::Direct {
-                diagnostics,
-                offers: offers_tx,
-                task: Box::pin(direct),
-            },
-            mic: (grant.session_id, mic_rx, link.mic),
+            direct,
+            mic: (session_id, mic_rx, link.mic),
             camera: (camera.clone(), link.camera),
             files: (files.clone(), files_task),
             remote: remote.clone(),
@@ -878,13 +1035,13 @@ impl ControllerService {
                 remote,
             },
         );
-        info!(sid, code, host = %grant.host_name, %safety, "session established");
+        info!(sid, %code, host = %host_name, %safety, "session established");
         Ok(SessionInfo {
             sid,
-            code: airhand_proto::format_code(code),
-            host_name: grant.host_name,
-            host_os: grant.host_os,
-            resume: grant.resume,
+            code,
+            host_name,
+            host_os,
+            resume,
             host_key: secure::hex(&peer),
             safety,
         })
@@ -1252,7 +1409,9 @@ impl Drop for ControllerService {
         for (_, s) in self.inner.sessions.lock().unwrap().drain() {
             s.task.abort();
         }
-        self.task.abort();
+        if let Some(task) = &self.task {
+            task.abort();
+        }
     }
 }
 

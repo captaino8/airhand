@@ -144,7 +144,7 @@ impl HostReceiver {
                                 stream,
                                 packet: f.data,
                                 arrived: f.arrived,
-                                direct: f.direct,
+                                direct: f.direct || self.echo.is_lan(),
                             });
                         }
                         Some(other) => return Ok(FromHost::VideoEvent(stream, other)),

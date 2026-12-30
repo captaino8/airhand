@@ -630,6 +630,7 @@ async fn drive<P: Platform>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::host::Origin;
     use crate::host::queue::{self, LaneReceiver};
     use crate::host::streams::{Express, request};
     use crate::tasks::OwnedTask;
@@ -893,10 +894,12 @@ mod tests {
         let (kick, _) = watch::channel(ByeReason::Kicked);
         let incoming = |session_id| Incoming {
             conn: host.clone(),
-            router: router.clone(),
+            origin: Origin::Relay {
+                router: router.clone(),
+                code: 123456,
+            },
             session_id,
             init: init.clone(),
-            code: 123456,
             peer: airhand_proto::signal::Peer {
                 name: "phone".into(),
                 ip: "127.0.0.1".parse().unwrap(),

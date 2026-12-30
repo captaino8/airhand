@@ -28,6 +28,7 @@ use crate::tasks::OwnedTask;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Via {
+    /// 会话的主路：一直在。局域网直连（[`crate::lan`]）没有中转，它唯一的那条连接也算在这里
     Relay = 0,
     Direct = 1,
 }
@@ -165,6 +166,19 @@ pub async fn open_lane(
     written.map(|()| send)
 }
 
+/// 主路上对方开的第一条控制流。握手时本端还拿着 [`Feed`]，只看信箱发现不了连接已经断了；
+/// 已经排着的回答（例如拒绝的原因）优先
+pub(crate) async fn handshake_stream(
+    conn: &Connection,
+    lane: &mut LaneStreams,
+) -> Result<RecvStream> {
+    tokio::select! {
+        biased;
+        stream = first_stream(lane, crate::secure::STEP_TIMEOUT) => stream,
+        reason = conn.closed() => Err(reason.into()),
+    }
+}
+
 /// 对方在这条通道上开的第一条流（中转上的那条）。握手用：那时还没有直连
 pub async fn first_stream(lane: &mut LaneStreams, wait: Duration) -> Result<RecvStream> {
     let s = tokio::time::timeout(wait, lane.recv())
@@ -204,20 +218,35 @@ struct RouterState {
     early: VecDeque<(Instant, SessionHeader, RecvStream)>,
 }
 
-/// 会话在 [`Router`] 上的登记，丢掉时注销（之后来的流、数据报都不要了）
-pub struct Registration {
-    router: Arc<Router>,
-    session_id: u64,
+/// 会话的登记，丢掉时注销（之后来的流、数据报都不要了）。局域网直连的一条连接只属于一个会话，
+/// 不需要按会话 ID 查找，只有一个分发任务
+pub enum Registration {
+    Relay {
+        router: Arc<Router>,
+        session_id: u64,
+    },
+    Lan(OwnedTask<()>),
+}
+
+impl Registration {
+    pub(crate) fn lan(conn: &Connection, session_id: u64) -> (Inbox, Self) {
+        let inbox = Inbox::new();
+        let task = tokio::spawn(accept_single(
+            conn.clone(),
+            session_id,
+            inbox.feed.clone(),
+            None,
+            Via::Relay,
+        ));
+        (inbox, Self::Lan(OwnedTask(task)))
+    }
 }
 
 impl Drop for Registration {
     fn drop(&mut self) {
-        self.router
-            .state
-            .lock()
-            .unwrap()
-            .sessions
-            .remove(&self.session_id);
+        if let Self::Relay { router, session_id } = self {
+            router.state.lock().unwrap().sessions.remove(session_id);
+        }
     }
 }
 
@@ -245,7 +274,7 @@ impl Router {
             }
         }
         drop(st);
-        let reg = Registration {
+        let reg = Registration::Relay {
             router: self.clone(),
             session_id,
         };
@@ -315,6 +344,17 @@ pub async fn accept_direct(
     feed: Feed,
     first: Option<RecvStream>,
 ) {
+    accept_single(conn, session_id, feed, first, Via::Direct).await
+}
+
+/// 只属于一个会话的连接（直连、局域网直连）：上面的流和数据报都算从 `via` 来
+async fn accept_single(
+    conn: Connection,
+    session_id: u64,
+    feed: Feed,
+    first: Option<RecvStream>,
+    via: Via,
+) {
     let mut headers = JoinSet::new();
     if let Some(recv) = first {
         headers.spawn(header(recv));
@@ -328,14 +368,14 @@ pub async fn accept_direct(
                 Err(_) => break,
             },
             d = conn.read_datagram() => match d {
-                Ok(d) if datagram::session(&d) == Some(session_id) => feed.datagram(d, Via::Direct),
+                Ok(d) if datagram::session(&d) == Some(session_id) => feed.datagram(d, via),
                 Ok(_) => {}
                 Err(_) => break,
             },
             // 只匹配 `Some(_)`（见 Router::run）
             Some(r) = headers.join_next() => match r {
                 Ok(Some((h, recv))) if h.session_id == session_id => {
-                    feed.stream(h.lane, recv, Via::Direct);
+                    feed.stream(h.lane, recv, via);
                 }
                 Ok(Some((_, recv))) => stop(recv),
                 _ => {}
@@ -347,6 +387,45 @@ pub async fn accept_direct(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn close_before_first_control_stream_does_not_wait_for_handshake_timeout() {
+        let (client, server) = crate::tests::quic_pair().await;
+        let (mut inbox, _guard) = Registration::lan(&server, 7);
+        client.close(0u32.into(), b"stopped");
+        let result = tokio::time::timeout(
+            Duration::from_secs(2),
+            handshake_stream(&server, &mut inbox.control),
+        )
+        .await
+        .unwrap();
+        assert!(result.unwrap_err().is::<quinn::ConnectionError>());
+    }
+
+    #[tokio::test]
+    async fn dedicated_lan_dispatches_ready_headers_while_an_earlier_header_is_split() {
+        let (client, server) = crate::tests::quic_pair().await;
+        let (mut inbox, _guard) = Registration::lan(&server, 7);
+        let header = SessionHeader::new(7, SessionLane::Control).encode();
+        let mut split = client.open_uni().await.unwrap();
+        split.write_all(&header[..4]).await.unwrap();
+        // 别的会话 ID 的流不收
+        let _other = open_lane(&client, 8, SessionLane::Control).await.unwrap();
+        let mut ready = open_lane(&client, 7, SessionLane::Control).await.unwrap();
+        ready.write_all(b"a").await.unwrap();
+        let wait = Duration::from_secs(2);
+        let mut first = first_stream(&mut inbox.control, wait).await.unwrap();
+        assert_eq!(first.id(), ready.id());
+        split.write_all(&header[4..]).await.unwrap();
+        split.write_all(b"b").await.unwrap();
+        let mut second = first_stream(&mut inbox.control, wait).await.unwrap();
+        assert_eq!(second.id(), split.id());
+        let mut body = [0];
+        first.read_exact(&mut body).await.unwrap();
+        assert_eq!(body, *b"a");
+        second.read_exact(&mut body).await.unwrap();
+        assert_eq!(body, *b"b");
+    }
 
     /// 一条读不出会话头的流（这里是读到一半被对方 reset 了）不能挡住之后的流：
     /// 会话建立时还没有数据报，挡住了就要等到握手超时

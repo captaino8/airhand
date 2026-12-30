@@ -49,6 +49,13 @@ pub(crate) struct Diagnostics {
 }
 
 impl Diagnostics {
+    /// 局域网直连：一直是直连，没有另一条路可比
+    pub(crate) fn lan(address: SocketAddr) -> Self {
+        let diagnostics = Self::new(RoutePolicy::PreferDirect);
+        diagnostics.current.lock().unwrap().family = Some(if address.is_ipv4() { 4 } else { 6 });
+        diagnostics
+    }
+
     pub fn new(policy: RoutePolicy) -> Self {
         let state = if policy == RoutePolicy::RelayOnly {
             PathState::RelayOnly

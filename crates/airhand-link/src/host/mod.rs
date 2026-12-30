@@ -70,13 +70,16 @@ pub enum HostCmd {
     KickAll,
     /// 断开所有控制端并更换控制码（旧控制码立即失效）
     NewCode,
+    /// 停止局域网监听，通知已连接的控制端，然后服务结束。不换身份和配对码。
+    /// 经中转的注册不用它（直接丢掉服务）
+    Stop,
 }
 
 impl HostCmd {
     /// 告诉被断开的控制端的原因
     pub fn reason(self) -> ByeReason {
         match self {
-            HostCmd::KickAll => ByeReason::Kicked,
+            HostCmd::KickAll | HostCmd::Stop => ByeReason::Kicked,
             HostCmd::NewCode => ByeReason::CodeChanged,
         }
     }
@@ -84,6 +87,8 @@ impl HostCmd {
 
 /// 被控端服务发生的事（桌面版写进托盘的状态，Android 变成给 Kotlin 的事件）
 pub trait HostEvents: Send + Sync + 'static {
+    /// 局域网直连实际监听着的地址（网卡变化时更新，停下时是空的）
+    fn lan_addresses(&self, _addresses: Vec<std::net::SocketAddr>) {}
     /// 与服务器的连接状态（注册成功之后才算 `Connected`）
     fn server(&self, state: ServerState);
     /// 注册成功（每次连上服务器都会），或者服务器换了密钥（本机用户断开所有控制端之后）。
@@ -99,17 +104,28 @@ pub trait HostEvents: Send + Sync + 'static {
     fn kicked(&self, _cmd: HostCmd) {}
 }
 
+/// 控制端从哪里来：服务器连接上的一个会话，或者一条专用的、绑定到 TLS 导出密钥的局域网连接
+pub enum Origin {
+    Relay {
+        /// 这条服务器连接上的会话的通道、数据报从这里来
+        router: Arc<Router>,
+        /// 本机现在的控制码（配对时要用）
+        code: u32,
+    },
+    Lan {
+        config: Arc<LinkConfig>,
+        binding: crate::lan::Binding,
+    },
+}
+
 /// 有控制端要连进来（交给 `run` 的 `session`）
 pub struct Incoming {
     pub conn: Connection,
-    /// 这条服务器连接上的会话的通道、数据报从这里来
-    pub router: Arc<Router>,
+    pub origin: Origin,
     pub session_id: u64,
-    /// 控制端的端到端握手的第一条消息（`ServerMsg::Incoming::init`）
+    /// 控制端的端到端握手的第一条消息（`ServerMsg::Incoming::init`，或者局域网连接的第一条流）
     pub init: Vec<u8>,
-    /// 本机现在的控制码（配对时要用）
-    pub code: u32,
-    /// 服务器看到的控制端（名称是控制端自己报的，IP 是服务器看到的）
+    /// 服务器看到的控制端（名称是控制端自己报的，IP 是服务器看到的）。局域网直连在认证之前只知道来源 IP
     pub peer: Peer,
     /// 本机用户断开所有控制端时收到原因：会话应发 Bye 然后结束
     pub kick: watch::Receiver<ByeReason>,
@@ -136,6 +152,9 @@ pub async fn run<E, S, F>(
     S: Fn(Incoming) -> F + Send + Sync + 'static,
     F: Future<Output = ()> + Send + 'static,
 {
+    if let net::Trust::Lan { port } = link.trust {
+        return crate::lan::listen(link, port, events, session, cmds).await;
+    }
     let report: Report = {
         let e = events.clone();
         Arc::new(move |s| e.server(s))
@@ -250,10 +269,9 @@ where
                     info!(session_id, name = %peer.name, ip = %peer.ip, "controller wants to connect");
                     let run = session(Incoming {
                         conn: sig.conn.clone(),
-                        router: router.clone(),
+                        origin: Origin::Relay { router: router.clone(), code },
                         session_id,
                         init,
-                        code,
                         peer,
                         kick: kick_tx.subscribe(),
                         direct: direct.as_ref().map(|(hub, _)| HostLink {

@@ -25,7 +25,7 @@ use crate::wire::read_frame;
 use airhand_proto::framing;
 use airhand_proto::signal::{ClientHello, ClientMsg, ServerHello};
 use airhand_proto::{ALPN, MAX_SIGNAL_MSG, Role, SIGNAL_VERSION};
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use quinn::crypto::rustls::QuicClientConfig;
 use quinn::{
     ClientConfig, Connection, Endpoint, EndpointConfig, RecvStream, SendStream, TransportConfig,
@@ -70,6 +70,9 @@ impl std::fmt::Debug for LinkConfig {
 /// 怎样校验中转服务器的证书
 #[derive(Clone)]
 pub enum Trust {
+    /// 局域网直连：没有中转、域名解析、首次信任和信令。`port` 只有被控端用（监听的端口），
+    /// 控制端的目标地址来自每次连接
+    Lan { port: u16 },
     /// 配置了指纹：只认这一个
     Pinned([u8; 32]),
     /// 没有配置：第一次连上时记下服务器的指纹，之后只认它（Trust On First Use）
@@ -109,6 +112,20 @@ impl TrustStore for MemoryTrust {
 }
 
 impl LinkConfig {
+    /// 局域网直连（见 [`crate::lan`]）。`name` / `os` 只在接受了控制端之后告诉它
+    pub fn lan(port: u16, name: impl Into<String>, os: impl Into<String>) -> Self {
+        Self {
+            server: crate::lan::NAMESPACE.into(),
+            trust: Trust::Lan { port },
+            name: name.into(),
+            os: os.into(),
+        }
+    }
+
+    pub fn is_lan(&self) -> bool {
+        matches!(self.trust, Trust::Lan { .. })
+    }
+
     /// `fingerprint`：服务器日志里打印的 64 位十六进制指纹（允许用 `:` 或空白分隔）。
     /// 空字符串表示没有配置：第一次连上时记下服务器的指纹（先只记在内存里，用 [`LinkConfig::with_store`] 换成能保存下来的）。
     pub fn new(
@@ -117,12 +134,17 @@ impl LinkConfig {
         name: impl Into<String>,
         os: impl Into<String>,
     ) -> Result<Self> {
+        let server = server.into();
+        ensure!(
+            server.trim() != crate::lan::NAMESPACE,
+            "reserved LAN namespace"
+        );
         let trust = match parse_fingerprint(fingerprint)? {
             Some(fp) => Trust::Pinned(fp),
             None => Trust::FirstUse(Arc::new(MemoryTrust::default())),
         };
         Ok(Self {
-            server: server.into(),
+            server,
             trust,
             name: name.into(),
             os: os.into(),
@@ -145,6 +167,7 @@ impl LinkConfig {
     /// 这次连接认哪个指纹：配置的，或者之前记下的；`None` 表示第一次连接，记下对方的
     fn expected(&self) -> Option<[u8; 32]> {
         match &self.trust {
+            Trust::Lan { .. } => None,
             Trust::Pinned(fp) => Some(*fp),
             Trust::FirstUse(store) => store.load(&self.server),
         }
@@ -240,6 +263,21 @@ struct Seen {
 
 /// `expected`：只认这个指纹；`None` 表示第一次连接，什么证书都接受（指纹记在 `seen` 里）
 fn client_config(expected: Option<[u8; 32]>, seen: Arc<Seen>) -> Result<ClientConfig> {
+    client_tls(expected, seen, ALPN, transport_config())
+}
+
+/// 局域网直连：TLS 签名照样校验，但证书不当身份。对方是谁由绑定到这条 TLS 连接的 Noise 握手证明
+/// （见 [`crate::lan`]），不按证书记首次信任
+pub(crate) fn lan_client_config(transport: TransportConfig) -> Result<ClientConfig> {
+    client_tls(None, Arc::default(), airhand_proto::LAN_ALPN, transport)
+}
+
+fn client_tls(
+    expected: Option<[u8; 32]>,
+    seen: Arc<Seen>,
+    alpn: &[u8],
+    transport: TransportConfig,
+) -> Result<ClientConfig> {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut tls = rustls::ClientConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(&[&rustls::version::TLS13])?
@@ -250,9 +288,9 @@ fn client_config(expected: Option<[u8; 32]>, seen: Arc<Seen>) -> Result<ClientCo
             seen,
         }))
         .with_no_client_auth();
-    tls.alpn_protocols = vec![ALPN.to_vec()];
+    tls.alpn_protocols = vec![alpn.to_vec()];
     let mut cfg = ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
-    cfg.transport_config(Arc::new(transport_config()));
+    cfg.transport_config(Arc::new(transport));
     Ok(cfg)
 }
 
@@ -398,6 +436,9 @@ pub async fn connect_signal(
     role: Role,
     first: Option<&ClientMsg>,
 ) -> std::result::Result<Signal, Problem> {
+    if cfg.is_lan() {
+        return Err(Problem::failed("LAN has no relay signaling connection"));
+    }
     let mismatch = Arc::new(AtomicBool::new(false));
     handshake(cfg, role, first, mismatch.clone())
         .await

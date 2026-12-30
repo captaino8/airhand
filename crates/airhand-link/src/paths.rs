@@ -50,7 +50,10 @@ pub(crate) async fn send_datagram(
 pub struct Paths(Arc<Shared>);
 
 struct Shared {
+    /// 主路：中转连接；局域网直连时是唯一的那条连接
     relay: Connection,
+    /// 局域网直连：没有第二条路
+    lan: bool,
     /// 已接上的直连（控制、文件能用）。修改媒体选路时也持有这把锁，不能换到已被摘掉的连接上。
     direct: Mutex<Option<Direct>>,
     /// 媒体实际选中的直连，None 表示中转。发送端和界面读的是同一个值。
@@ -68,8 +71,14 @@ struct Direct {
 impl Paths {
     /// 只有中转（直连通了由直连任务接上，[`Paths::attach`]）
     pub fn new(relay: Connection) -> Self {
+        Self::primary(relay, false)
+    }
+
+    /// `lan`：`relay` 是局域网直连的连接，不会再有别的路
+    pub(crate) fn primary(relay: Connection, lan: bool) -> Self {
         Self(Arc::new(Shared {
             relay,
+            lan,
             direct: Mutex::default(),
             media: watch::Sender::new(None),
             broken: watch::Sender::new(0),
@@ -78,6 +87,10 @@ impl Paths {
 
     pub fn relay(&self) -> &Connection {
         &self.0.relay
+    }
+
+    pub fn is_lan(&self) -> bool {
+        self.0.lan
     }
 
     /// 通着的直连
@@ -189,6 +202,10 @@ struct Datagrams {
 }
 
 impl DatagramSender {
+    pub(crate) fn is_lan(&self) -> bool {
+        self.0.paths.is_lan()
+    }
+
     /// `sealer`：`Secured::datagrams` 的发送端
     pub fn new(session_id: u64, paths: Paths, sealer: Sealer) -> Self {
         Self(Arc::new(Datagrams {

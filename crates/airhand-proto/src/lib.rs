@@ -54,6 +54,9 @@ pub const SESSION_VERSION: u16 = 1;
 pub const ALPN: &[u8] = b"airhand/1";
 /// 会话内协商的直连 QUIC ALPN。
 pub const DIRECT_ALPN: &[u8] = b"airhand-direct/1";
+/// 局域网直连（不经服务器）的 QUIC ALPN：一条连接就是一个会话。控制端的第一条单向流是一个有长度上限、
+/// 以 FIN 结束的 HandshakeInit，之后的流和数据报与普通会话一样。
+pub const LAN_ALPN: &[u8] = b"airhand-lan/1";
 
 /// 控制码范围：6 位数字，首位不为 0。
 pub const CODE_MIN: u32 = 100_000;
