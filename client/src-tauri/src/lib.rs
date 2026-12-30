@@ -21,6 +21,9 @@
 mod i18n;
 #[cfg(target_os = "macos")]
 mod awdl;
+#[cfg(any(target_os = "linux", all(test, unix)))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod autostart;
 mod clipboard;
 mod clipfiles;
 mod config;
@@ -47,6 +50,9 @@ mod sysinfo;
 mod theme;
 mod toolbar;
 mod tray;
+#[cfg(any(target_os = "linux", all(test, unix)))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod tray_watch;
 #[cfg(target_os = "macos")]
 mod uninstall;
 mod update;
@@ -569,12 +575,12 @@ enum Action {
     SetPreventSleep {
         on: bool,
     },
-    /// 开机 / 登录时自动启动（Windows、macOS）
+    /// 开机 / 登录时自动启动
     SetAutostart {
         on: bool,
     },
-    /// macOS：打开“设置 → 本机”或从系统设置切回来时，重新读取登录项
-    #[cfg(target_os = "macos")]
+    /// macOS、Linux：打开“设置 → 本机”或从系统设置切回来时，重新读取登录项
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     RefreshAutostart,
     /// Windows 安装版：启动被控端服务
     StartService,
@@ -716,6 +722,12 @@ fn do_action(app: &AppHandle, action: Action) {
         Action::SetAutostart { on } => set_autostart(app, on),
         #[cfg(target_os = "macos")]
         Action::RefreshAutostart => refresh_login_item(state.hub.clone()),
+        #[cfg(target_os = "linux")]
+        Action::RefreshAutostart => {
+            if state.hub.borrow().linux_autostart.is_some() {
+                autostart::update(&state.hub, None);
+            }
+        }
         Action::StartService => {
             #[cfg(windows)]
             std::thread::spawn(|| {
@@ -754,8 +766,15 @@ fn do_action(app: &AppHandle, action: Action) {
 }
 
 /// 开机 / 登录时自动启动
-#[cfg_attr(target_os = "linux", allow(unused_variables))]
 fn set_autostart(app: &AppHandle, on: bool) {
+    #[cfg(target_os = "linux")]
+    {
+        let hub = &app.state::<AppState>().hub;
+        // 不是 deb 安装的、不能安全管理时没有这一项
+        if hub.borrow().linux_autostart.is_some_and(|v| v.enabled) {
+            autostart::update(hub, Some(on));
+        }
+    }
     #[cfg(windows)]
     {
         let state = app.state::<AppState>();
@@ -1316,6 +1335,10 @@ pub fn run() {
 
     let hub = status::new_hub();
     hub.send_modify(|s| s.update = update::initial(&update_target));
+    #[cfg(target_os = "linux")]
+    if matches!(update_target, update::Target::Deb(_)) {
+        autostart::update(&hub, None);
+    }
     #[cfg(windows)]
     hub.send_modify(|s| s.user_autostart = user_autostart);
     #[cfg(target_os = "macos")]
@@ -1412,9 +1435,23 @@ pub fn run() {
             #[cfg(windows)]
             app.wry_plugin(fullscreen::SeparateFullscreen);
             let handle = app.handle().clone();
-            if tray::available() {
+            let has_tray = tray::available();
+            if has_tray {
                 tray::create(&handle)?;
             }
+            #[cfg(target_os = "linux")]
+            let has_tray = has_tray && {
+                let h = handle.clone();
+                tray_watch::start(move || {
+                    let app = h.clone();
+                    let _ = h.run_on_main_thread(move || {
+                        // 已经开着的窗口不抢到前台
+                        if app.get_webview_window(CONSOLE).is_none() {
+                            open_console(&app);
+                        }
+                    });
+                })
+            };
             #[cfg(target_os = "linux")]
             exit_on_signals(handle.clone());
             // Windows：安装包升级、卸载这一份 Airhand 时让托盘退出（见 winsvc::watch_quit）
@@ -1475,7 +1512,8 @@ pub fn run() {
                 let _ = app.state::<AppState>().updater.set(u);
             }
             // 用户手动打开 Airhand 时始终弹出主窗口；仅带 `--background` 参数（登录自启）静默驻留托盘。
-            let show = !background;
+            // 没有托盘可驻留时也打开（桌面有没有显示托盘见 tray_watch）。
+            let show = !background || !has_tray;
             if dev_controller || show {
                 open_console(&handle);
             }

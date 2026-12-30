@@ -324,9 +324,9 @@ function HostPage({ host }: { host: HostState }) {
   const autostart = host.autostart;
   const waylandHint = useId();
   const running = host.runtime === "running";
-  // macOS 的登录项也能在系统设置里改。只在进入本页、切回本页时查，不在后台轮询。
+  // macOS 的登录项也能在系统设置里改，Linux 的是一个文件。只在进入本页、切回本页时查，不在后台轮询。
   useEffect(() => {
-    if (OS !== "mac") return;
+    if (OS === "win") return;
     const refresh = () => hostAction({ cmd: "refreshAutostart" });
     refresh();
     window.addEventListener("focus", refresh);
@@ -334,14 +334,13 @@ function HostPage({ host }: { host: HostState }) {
   }, []);
 
   const autostartTitle = OS === "win" && !host.userInstall ? t("autostart.service") : t("autostart.user");
-  const autostartHint =
-    autostart?.note === "notInstalled"
-      ? t("autostart.notInstalled")
-      : autostart?.note === "needsApproval"
-        ? t("autostart.needsApproval")
-        : OS === "mac"
-          ? t("autostart.macHint")
-          : t(host.userInstall ? "autostart.userHint" : "autostart.serviceHint");
+  const autostartHint = autostart?.note
+    ? t(`autostart.${autostart.note}`)
+    : OS === "mac"
+      ? t("autostart.macHint")
+      : OS === "linux"
+        ? t("autostart.linuxHint")
+        : t(host.userInstall ? "autostart.userHint" : "autostart.serviceHint");
   return (
     <>
       <h1 className="page-title">{t("settings.host")}</h1>

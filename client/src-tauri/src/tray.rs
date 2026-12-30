@@ -6,7 +6,7 @@
 //! * 有人在控制本机时：谁在控制、一键全部断开；
 //! * 有要处理的事（macOS 没给权限、被控端服务没运行、配对暂停了）：一项"打开 Airhand 处理"；
 //! * 找到了新版本：一项"更新"；
-//! * 结束远程后锁屏；macOS 还有不自动睡眠、远程控制时暂停隔空投送；
+//! * 结束远程后锁屏；Linux（deb 安装的）还有登录时自动启动；macOS 还有不自动睡眠、远程控制时暂停隔空投送；
 //! * 卸载 Airhand（macOS 的 App）、退出 Airhand。
 //!
 //! 被控端一直运行，打开主窗口也不停：菜单和图标显示的总是被控端的状态（主窗口的控制端自己显示它和服务器的连接）。
@@ -54,7 +54,7 @@ fn icon_offline() -> Image<'static> {
 /// 能否显示托盘图标。
 ///
 /// Linux 的托盘图标依赖 AppIndicator 库（运行时动态加载），没有安装时 tray-icon 会直接 panic
-/// （发布版 panic 即退出），所以先检查一下：没有的话不显示托盘，被控端照常工作，控制码写在日志里。
+/// （发布版 panic 即退出），所以先检查一下：没有的话不显示托盘，被控端照常工作，启动时打开主窗口。
 pub fn available() -> bool {
     #[cfg(target_os = "linux")]
     {
@@ -73,7 +73,7 @@ pub fn available() -> bool {
         });
         if !found {
             tracing::warn!(
-                "AppIndicator library not found, can't show the tray icon (install libayatana-appindicator3-1); the control code is logged below"
+                "AppIndicator library not found, can't show the tray icon (install libayatana-appindicator3-1); opening the main window instead"
             );
         }
         found
@@ -251,6 +251,17 @@ fn toggles(st: &AppStatus, awdl: Option<&AwdlView>) -> Vec<Toggle> {
             text: tr!("结束远程后锁屏", "Lock the screen when remote control ends"),
             checked: on,
             action: Some(Action::SetLockOnEnd { on: !on }),
+        });
+    }
+    #[cfg(any(target_os = "linux", test))]
+    if let Some(item) = st.linux_autostart {
+        items.push(Toggle {
+            id: "autostart",
+            text: tr!("登录时自动启动", "Start at login"),
+            checked: item.on,
+            action: item
+                .enabled
+                .then_some(Action::SetAutostart { on: !item.on }),
         });
     }
     #[cfg(target_os = "macos")]
@@ -471,6 +482,26 @@ mod tests {
         });
         assert!(toggles(&st, None).is_empty());
         assert!(toggle_action(&st, "lock_on_end").is_none());
+    }
+
+    #[test]
+    fn linux_login_item_can_only_be_toggled_when_airhand_owns_it() {
+        use crate::status::AutostartView;
+        let mut st = AppStatus::default();
+        assert!(toggle_action(&st, "autostart").is_none());
+        let view = |on, enabled| AutostartView {
+            on,
+            enabled,
+            note: None,
+        };
+        st.linux_autostart = Some(view(false, true));
+        assert!(matches!(
+            toggle_action(&st, "autostart"),
+            Some(Action::SetAutostart { on: true })
+        ));
+        st.linux_autostart = Some(view(true, false));
+        let items = toggles(&st, None);
+        assert!(items[0].checked && items[0].action.is_none());
     }
 
     #[test]

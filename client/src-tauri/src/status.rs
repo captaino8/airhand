@@ -25,6 +25,9 @@ pub struct AppStatus {
     /// Linux Wayland：最近一次共享请求的进展（见 `host::wayland`）
     #[cfg(target_os = "linux")]
     pub wayland_diagnostic: Option<Diagnostic>,
+    /// Linux：登录时自动启动（见 `crate::autostart`）。不是 deb 安装的、还没查到时为 `None`
+    #[cfg(any(target_os = "linux", test))]
+    pub linux_autostart: Option<AutostartView>,
     /// macOS：登录时自动启动（见 [`crate::login_item`]）。不是从 App 运行（开发时直接运行可执行文件）、
     /// 或者还没查到时为 `None`
     #[cfg(target_os = "macos")]
@@ -174,7 +177,7 @@ pub struct HostView {
     pub pairing_locked: bool,
     pub paired: usize,
     pub controllers: Vec<ControllerView>,
-    /// 开机 / 登录时自动启动。`None`：这里没有这一项（Linux、调试构建）
+    /// 开机 / 登录时自动启动。`None`：这里没有这一项（调试构建、不是安装的）
     pub autostart: Option<AutostartView>,
     pub lock_on_end: Option<bool>,
     pub remote_terminal: Option<bool>,
@@ -219,7 +222,8 @@ pub struct AutostartView {
     pub on: bool,
     /// 能不能切换（Windows 安装版没连上服务里的被控端时不能；macOS 不在"应用程序"文件夹里时不能）
     pub enabled: bool,
-    /// macOS：`notInstalled`（先拖进"应用程序"文件夹）、`needsApproval`（要在系统设置里允许）
+    /// macOS：`notInstalled`（先拖进"应用程序"文件夹）、`needsApproval`（要在系统设置里允许）；
+    /// Linux：`unavailable`（同名文件是用户自己的）、`systemLoginItem`（系统也放了一个）、`writeFailed`
     pub note: Option<&'static str>,
 }
 
@@ -375,7 +379,12 @@ fn autostart(st: &AppStatus) -> Option<AutostartView> {
     })
 }
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(target_os = "linux")]
+fn autostart(st: &AppStatus) -> Option<AutostartView> {
+    st.linux_autostart
+}
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 fn autostart(_: &AppStatus) -> Option<AutostartView> {
     None
 }

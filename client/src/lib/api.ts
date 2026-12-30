@@ -267,8 +267,9 @@ export interface HostState {
   /** 配对过的控制端有几个 */
   paired: number;
   controllers: HostController[];
-  /** 开机 / 登录时自动启动。note（macOS）：notInstalled = 先拖进"应用程序"文件夹，needsApproval = 要在系统设置里允许 */
-  autostart: { on: boolean; enabled: boolean; note: "notInstalled" | "needsApproval" | null } | null;
+  /** 开机 / 登录时自动启动。note（macOS）：notInstalled = 先拖进"应用程序"文件夹，needsApproval = 要在系统设置里允许；
+   * Linux：unavailable = 同名的登录项是用户自己的，systemLoginItem = 系统也放了一个，writeFailed = 没能改 */
+  autostart: { on: boolean; enabled: boolean; note: "notInstalled" | "needsApproval" | "unavailable" | "systemLoginItem" | "writeFailed" | null } | null;
   lockOnEnd: boolean | null;
   remoteTerminal: boolean | null;
   /** 本机强制仅观看；旧版服务未提供此设置。 */
