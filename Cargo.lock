@@ -90,6 +90,7 @@ dependencies = [
  "anyhow",
  "bytes",
  "quinn",
+ "rand 0.9.5",
  "riv-hybrid",
  "serde",
  "serde_json",

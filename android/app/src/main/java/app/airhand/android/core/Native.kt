@@ -57,6 +57,11 @@ object Native {
     @JvmStatic external fun hostTick(handle: Long): String?
     @JvmStatic external fun hostWaitWindow(handle: Long, timeoutMs: Int): Boolean
 
+    /** RIV 的精确画面（GL 从下往上的 RGBA）。返回 false：放不进这一帧的预算，改用硬件编码。 */
+    @JvmStatic external fun hostRivScreen(
+        handle: Long, pixels: ByteBuffer, width: Int, height: Int, captureUs: Long, key: Boolean, onlyCore: Boolean,
+    ): Boolean
+
     /** `flags`：bit0 关键帧，bit1 参数集；`codec`：[Codec.id] */
     @JvmStatic external fun hostVideo(
         handle: Long, buf: ByteBuffer, offset: Int, len: Int, flags: Int,

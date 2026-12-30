@@ -13,6 +13,15 @@ pub(crate) fn codec(v: Video) -> Codec {
     }
 }
 
+pub(crate) fn video(c: Codec) -> Option<Video> {
+    match c {
+        Codec::H264 => Some(Video::H264),
+        Codec::H265 => Some(Video::Hevc),
+        Codec::AV1 => Some(Video::Av1),
+        _ => None,
+    }
+}
+
 /// Native ABI, not a wire format. Desktop and video xywh, Airhand video ID
 /// (-1 if absent), reset, byte offset and length relative to the RIV payload.
 /// A video rectangle with zero length reuses the last hardware picture.

@@ -13,8 +13,11 @@
 //! 下次启动时带上（[`HostConfig::reclaim`]）取回同一个控制码。
 
 pub mod audio;
+mod riv;
 mod session;
 pub mod video;
+
+pub use riv::Pixels;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -262,7 +265,7 @@ impl Host {
                 os: cfg.link.os.clone(),
                 version: cfg.version,
                 displays: cfg.displays,
-                codecs: cfg.codecs,
+                codecs: cfg.codecs.clone(),
                 encoder: None,
                 input: cfg.input,
                 touch: cfg.touch,
@@ -270,7 +273,7 @@ impl Host {
                 capture_failure: None,
                 platform: cfg.platform,
             }),
-            video: video::VideoHub::new(events.clone()),
+            video: video::VideoHub::new(events.clone(), &cfg.codecs),
             audio: audio::AudioHub::new(events.clone()),
             events,
             broadcast,

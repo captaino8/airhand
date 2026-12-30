@@ -618,6 +618,39 @@ pub extern "system" fn Java_app_airhand_android_core_Native_hostVideo(
     });
 }
 
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_airhand_android_core_Native_hostRivScreen(
+    env: JNIEnv,
+    _: JClass,
+    h: jlong,
+    buf: JByteBuffer,
+    width: jint,
+    height: jint,
+    capture_us: jlong,
+    key: jboolean,
+    only_core: jboolean,
+) -> jboolean {
+    let Some(host) = host(h) else {
+        return JNI_FALSE;
+    };
+    if !(1..=4096).contains(&width) || !(1..=2304).contains(&height) {
+        return JNI_FALSE;
+    }
+    let Some(pixels) = direct_slice(&env, &buf, 0, width * height * 4) else {
+        return JNI_FALSE;
+    };
+    guard(JNI_FALSE, || {
+        host.video_hub().screen(
+            host::Pixels::Gl(pixels),
+            width as u16,
+            height as u16,
+            capture_us.max(0) as u64,
+            key != JNI_FALSE,
+            only_core != JNI_FALSE,
+        ) as jboolean
+    })
+}
+
 /// 一个 Opus 包
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_airhand_android_core_Native_hostAudio(
