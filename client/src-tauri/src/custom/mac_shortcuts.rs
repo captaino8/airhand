@@ -122,6 +122,26 @@ pub fn stop() {
     }
 }
 
+/// 窗口失焦或销毁时在原生层同步释放 CGEventTap（防 WKWebView blur 延迟），
+/// 并在确实释放时发送 `mac-shortcut-paused`（不标记逃生锁定，重新聚焦后可自动恢复）。
+pub fn release_on_unfocus(app: &AppHandle) {
+    use tauri::Manager;
+    if app
+        .webview_windows()
+        .values()
+        .any(|w| w.is_focused().unwrap_or(false))
+    {
+        return;
+    }
+    let stopped = STATE
+        .get()
+        .and_then(|m| m.lock().ok())
+        .is_some_and(|mut guard| guard.take().is_some());
+    if stopped {
+        let _ = app.emit("mac-shortcut-paused", ());
+    }
+}
+
 struct CallbackCtx {
     port: AtomicPtr<CFMachPort>,
     stop: std::sync::Arc<AtomicBool>,

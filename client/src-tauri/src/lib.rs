@@ -1674,6 +1674,10 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            #[cfg(target_os = "macos")]
+            if matches!(event, WindowEvent::Focused(false) | WindowEvent::Destroyed) {
+                custom::mac_shortcuts::release_on_unfocus(window.app_handle());
+            }
             if window.label() == CONSOLE {
                 match event {
                     WindowEvent::Resized(size) => window_size::resized(window, *size),

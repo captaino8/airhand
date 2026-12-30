@@ -83,6 +83,7 @@ export function bindLinuxShortcuts(
   screen.addEventListener("focusin", sync, { signal });
   screen.addEventListener("focusout", sync, { signal });
   win.addEventListener("focus", sync, { signal });
+  win.addEventListener("pageshow", () => { paused = false; sync(); }, { signal });
   win.addEventListener("blur", sync, { signal });
   doc.addEventListener("visibilitychange", sync, { signal });
   win.addEventListener("pagehide", () => { paused = true; sync(); }, { signal });

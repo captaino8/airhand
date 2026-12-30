@@ -199,6 +199,10 @@ class DesktopConsole extends ConsoleLink implements Backend {
   onMacShortcutReleased(cb: () => void) {
     return unlistenLater(listen<void>("mac-shortcut-released", () => cb()));
   }
+
+  onMacShortcutPaused(cb: () => void) {
+    return unlistenLater(listen<void>("mac-shortcut-paused", () => cb()));
+  }
 }
 
 export function tauriBackend(): Backend {

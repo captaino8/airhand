@@ -2458,6 +2458,17 @@ html.os-mac .stage .remote-canvas.metal-ready { opacity: 0; }
   pointer-events: none;
   overflow: hidden;
 }
+.annotation-cursor {
+  position: absolute;
+  pointer-events: none;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  box-shadow: 0 0 0 1.5px #242424;
+}
+.annotation-cursor.shape {
+  border: 2px solid;
+  box-shadow: 0 0 0 1.5px #242424, inset 0 0 0 1px #242424;
+}
 .annotation-tools {
   position: absolute;
   z-index: 3;

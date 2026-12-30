@@ -69,6 +69,13 @@ export function bindMacShortcuts(
   };
 
   const sync = () => apply(shouldCapture());
+  const refocus = () => {
+    // 重新聚焦时稍等一帧让 document.activeElement / hasFocus 稳定，避免失焦瞬态失败后不再恢复。
+    sync();
+    queueMicrotask(() => {
+      if (!signal.aborted && !active && shouldCapture()) sync();
+    });
+  };
   const blur = () => apply(false);
   const onPointerDown = () => {
     escaped = false;
@@ -91,14 +98,20 @@ export function bindMacShortcuts(
     desired = false;
     setStatus("off");
   });
+  const unlistenPaused = api.onMacShortcutPaused?.(() => {
+    if (signal.aborted) return;
+    active = false;
+    desired = false;
+    setStatus("off");
+  });
 
   screen.addEventListener("pointerdown", onPointerDown, { signal });
-  screen.addEventListener("focusin", sync, { signal });
+  screen.addEventListener("focusin", refocus, { signal });
   screen.addEventListener("focusout", blur, { signal });
-  win.addEventListener("focus", sync, { signal });
+  win.addEventListener("focus", refocus, { signal });
   win.addEventListener("blur", blur, { signal });
   win.addEventListener("pagehide", blur, { signal });
-  doc.addEventListener("visibilitychange", sync, { signal });
+  doc.addEventListener("visibilitychange", refocus, { signal });
 
   sync();
 
@@ -107,6 +120,7 @@ export function bindMacShortcuts(
     abort.abort();
     unlistenKey();
     unlistenReleased?.();
+    unlistenPaused?.();
     desired = false;
     if (active) {
       active = false;

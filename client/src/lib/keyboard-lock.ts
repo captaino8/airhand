@@ -143,6 +143,13 @@ class PageFullscreen {
       this.focused = !doc.hidden && doc.hasFocus() && screen.contains(doc.activeElement);
       this.syncLock();
     };
+    const refocus = () => {
+      sync();
+      // 窗口重新聚焦时 WebView 可能晚一微任务更新 activeElement，补同步一次避免保持失焦状态。
+      queueMicrotask(() => {
+        if (!signal.aborted) sync();
+      });
+    };
     // 画面会自动聚焦；只有用户真的点了它才能 requestFullscreen。鼠标在按下时、
     // 触摸在抬起时才有用户激活。RemoteInput 已经在按下时把焦点放到了画面上。
     const activate = (e: PointerEvent) => {
@@ -161,12 +168,12 @@ class PageFullscreen {
     };
     screen.addEventListener("pointerdown", activate, { signal });
     screen.addEventListener("pointerup", activate, { signal });
-    screen.addEventListener("focusin", sync, { signal });
+    screen.addEventListener("focusin", refocus, { signal });
     screen.addEventListener("focusout", blur, { signal });
-    win.addEventListener("focus", sync, { signal });
+    win.addEventListener("focus", refocus, { signal });
     win.addEventListener("blur", blur, { signal });
     win.addEventListener("pagehide", blur, { signal });
-    doc.addEventListener("visibilitychange", sync, { signal });
+    doc.addEventListener("visibilitychange", refocus, { signal });
     sync();
     this.unbind = () => {
       if (signal.aborted) return; // 旧标签晚到的清理不能释放另一个画面的锁

@@ -921,6 +921,7 @@ export interface Backend {
   setMacShortcutCapture?(enabled: boolean): Promise<boolean>;
   onMacShortcutKey?(cb: (ev: MacForwardedKey) => void): () => void;
   onMacShortcutReleased?(cb: () => void): () => void;
+  onMacShortcutPaused?(cb: () => void): () => void;
   /**
    * 把系统指针移到主窗口网页里的 (x, y)（CSS 像素），见 scroll-style.ts 的边缘模式。只有桌面版（网页不能移动系统指针）；
    * 系统不让移（Linux 的 Wayland）时 reject

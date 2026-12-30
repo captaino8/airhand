@@ -11,6 +11,7 @@ import { useToolbar } from "./useToolbar";
 const TOOLS = { pen: IconPencil, line: IconLine, arrow: IconArrow, rectangle: IconRectangle, ellipse: IconEllipse };
 const TOOL_LIST = Object.keys(TOOLS) as Tool[];
 const COLORS = { red: 0xff4254, yellow: 0xffd33d, green: 0x32da83, blue: 0x38baff };
+const hexColor = (c: number) => `#${c.toString(16).padStart(6, "0")}`;
 type Color = keyof typeof COLORS;
 type Props = { s: RemoteSession; screen: HTMLElement };
 let lastAnnotationPrefs: { tool: Tool; color: Color; thick: boolean; top: boolean } = {
@@ -82,7 +83,7 @@ export function AnnotationPanel({ s, screen }: Props) {
           {(Object.keys(COLORS) as Color[]).map((name) => (
             <button key={name} type="button" className="tb-btn icon" aria-pressed={color === name}
               aria-label={t(`annotation.${name}`)} title={t(`annotation.${name}`)} onClick={() => setColor(name)}>
-              <span className="ink-color" style={{ background: `#${COLORS[name].toString(16)}` }} />
+              <span className="ink-color" style={{ background: hexColor(COLORS[name]) }} />
             </button>
           ))}
           <button type="button" className="tb-btn icon" aria-pressed={thick} aria-label={t("annotation.thick")}
@@ -113,6 +114,7 @@ function DrawingSurface({ s, screen, generation, tool, color, thick, onSelectToo
 }) {
   const drag = useRef<{ id: number; canvas: HTMLCanvasElement; stroke: Stroke } | null>(null);
   const [preview, setPreview] = useState<React.ReactNode>(null);
+  const [hover, setHover] = useState<{ x: number; y: number; size: number } | null>(null);
   const cancel = () => {
     drag.current = null;
     setPreview(null);
@@ -165,9 +167,26 @@ function DrawingSurface({ s, screen, generation, tool, color, thick, onSelectToo
       <svg style={{ left, top, width, height }} viewBox={`0 0 ${stroke.display.width} ${stroke.display.height}`}
         preserveAspectRatio="none" fill="none" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
         <polyline points={points} stroke="#242424" strokeWidth={stroke.width + 2} />
-        <polyline points={points} stroke={`#${stroke.color.toString(16)}`} strokeWidth={stroke.width} />
+        <polyline points={points} stroke={hexColor(stroke.color)} strokeWidth={stroke.width} />
       </svg>,
     );
+  };
+  const updateHover = (e: PointerEvent) => {
+    if (drag.current || e.pointerType === "touch") {
+      if (hover) setHover(null);
+      return;
+    }
+    const target = s.annotationTarget(screen, e.clientX, e.clientY);
+    if (!target) {
+      if (hover) setHover(null);
+      return;
+    }
+    const hostRect = e.currentTarget.getBoundingClientRect();
+    const canvasRect = target.canvas.getBoundingClientRect();
+    const strokeW = new Stroke(target.display, tool, color, thick).width;
+    const cssScale = canvasRect.width > 0 ? canvasRect.width / Math.max(1, target.display.width) : 1;
+    const size = Math.max(6, Math.min(28, Math.round(strokeW * cssScale) + 2));
+    setHover({ x: e.clientX - hostRect.left, y: e.clientY - hostRect.top, size });
   };
   return (
     <div className="annotation-surface"
@@ -178,14 +197,33 @@ function DrawingSurface({ s, screen, generation, tool, color, thick, onSelectToo
         if (!target) return;
         e.currentTarget.setPointerCapture(e.pointerId);
         screen.focus({ preventScroll: true });
+        setHover(null);
         drag.current = { id: e.pointerId, canvas: target.canvas, stroke: new Stroke(target.display, tool, color, thick) };
         sample(e);
       }}
-      onPointerMove={(e) => sample(e)}
+      onPointerMove={(e) => {
+        if (drag.current) sample(e);
+        else updateHover(e);
+      }}
+      onPointerLeave={() => setHover(null)}
       onPointerUp={(e) => sample(e, true)}
       onPointerCancel={(e) => { if (drag.current?.id === e.pointerId) cancel(); }}
       onLostPointerCapture={(e) => { if (drag.current?.id === e.pointerId) cancel(); }}>
       {preview}
+      {hover && !drag.current && (
+        <span
+          className={`annotation-cursor ${tool === "pen" ? "pen" : "shape"}`}
+          style={{
+            left: `${hover.x}px`,
+            top: `${hover.y}px`,
+            width: `${hover.size}px`,
+            height: `${hover.size}px`,
+            background: tool === "pen" ? hexColor(color) : "transparent",
+            borderColor: hexColor(color),
+          }}
+          aria-hidden
+        />
+      )}
     </div>
   );
 }
