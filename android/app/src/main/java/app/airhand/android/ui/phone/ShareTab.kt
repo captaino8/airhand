@@ -83,6 +83,7 @@ import app.airhand.android.core.ServerState
 import app.airhand.android.host.HostService
 import app.airhand.android.host.HostState
 import app.airhand.android.host.InputService
+import app.airhand.android.host.Viewer
 import app.airhand.android.ui.ConfirmDialog
 import app.airhand.android.ui.Messages
 import app.airhand.android.ui.SectionTitle
@@ -97,6 +98,7 @@ import kotlinx.coroutines.launch
  * 没开始时：说明 + 一个大按钮"开始共享"（系统会弹出录屏确认）。
  * 共享中：大字显示控制码（复制 / 分享），配对码（第一次连接本机的设备要输入；可以换一个、忘掉配对过的），
  * 谁在看（可以全部断开），更换控制码，停止共享。
+ * 局域网共享（[LanSharing]）有自己的开关、地址、配对码和连接列表，默认关闭。
  * 下面始终是需要的权限，每一项说明用途、状态和"去开启"。
  */
 @Composable
@@ -227,47 +229,9 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
             )
 
             SectionTitle(stringResource(R.string.share_viewers))
-            Card(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp),
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-            ) {
-                if (st.viewers.isEmpty()) {
-                    Text(
-                        stringResource(R.string.share_no_viewers),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.padding(20.dp),
-                    )
-                } else {
-                    Column(Modifier.padding(vertical = 8.dp)) {
-                        st.viewers.forEach { v ->
-                            Row(Modifier.padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Box(Modifier.size(8.dp).clip(CircleShape).background(Brand.good))
-                                Spacer(Modifier.width(12.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text(v.name.ifBlank { stringResource(R.string.unknown_device) }, style = MaterialTheme.typography.bodyLarge)
-                                    // 安全码：对方显示的是同一个，不一样就是中间有人
-                                    Text(
-                                        (if (v.viewOnly) stringResource(R.string.view_only) + " · " else "") +
-                                            "${v.ip} · " + stringResource(R.string.session_safety, v.safety),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            }
-                        }
-                        HorizontalDivider(Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outlineVariant)
-                        TextButton(onClick = { confirmKick = true }, modifier = Modifier.padding(horizontal = 8.dp)) {
-                            Text(stringResource(R.string.share_kick_all), color = MaterialTheme.colorScheme.error)
-                        }
-                    }
-                }
-            }
-
+            ViewersCard(st.relayViewers, if (st.lan == null) R.string.share_kick_all else R.string.share_kick_relay) { confirmKick = true }
         }
+        LanSharing(settings, st, snackbar)
 
         Card(
             Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp),
@@ -359,14 +323,14 @@ fun ShareTab(modifier: Modifier, snackbar: SnackbarHostState) {
     }
     if (confirmKick) {
         ConfirmDialog(
-            title = stringResource(R.string.share_kick_all),
-            text = stringResource(R.string.share_kick_text),
+            title = stringResource(if (st.lan == null) R.string.share_kick_all else R.string.share_kick_relay),
+            text = stringResource(if (st.lan == null) R.string.share_kick_text else R.string.share_kick_relay_text),
             confirm = stringResource(R.string.disconnect),
             destructive = true,
             onDismiss = { confirmKick = false },
             onConfirm = {
                 confirmKick = false
-                HostService.kickAll()
+                HostService.kickAll(lan = false)
             },
         )
     }
@@ -416,13 +380,15 @@ private fun SharePage(modifier: Modifier, running: Boolean, onStop: () -> Unit, 
  * 有人多次输错时配对暂停，换一个配对码才恢复（规则在 Rust 的 airhand_link::host::pairing）
  */
 @Composable
-private fun PairingCard(
+internal fun PairingCard(
     code: String?,
     locked: Boolean,
     paired: Int,
     onCopy: () -> Unit,
     onNewCode: () -> Unit,
     onForget: () -> Unit,
+    title: Int = R.string.share_pairing,
+    description: Int = R.string.share_pairing_desc,
 ) {
     Card(
         Modifier
@@ -434,7 +400,7 @@ private fun PairingCard(
         Column(Modifier.padding(start = 20.dp, end = 12.dp, top = 16.dp, bottom = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(stringResource(R.string.share_pairing), style = MaterialTheme.typography.labelLarge)
+                    Text(stringResource(title), style = MaterialTheme.typography.labelLarge)
                     Text(
                         code?.let { Code.format(it) } ?: "––– –––",
                         style = MaterialTheme.typography.headlineSmall,
@@ -450,7 +416,7 @@ private fun PairingCard(
                 Text(stringResource(R.string.share_pairing_locked), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             } else {
                 Text(
-                    stringResource(R.string.share_pairing_desc),
+                    stringResource(description),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -464,6 +430,50 @@ private fun PairingCard(
                     TextButton(onClick = onForget) {
                         Text(pluralStringResource(R.plurals.share_forget_paired, paired, paired), color = MaterialTheme.colorScheme.error)
                     }
+                }
+            }
+        }
+    }
+}
+
+/** 一个入口（中转或局域网）连上来的设备，只断开这个入口的 */
+@Composable
+internal fun ViewersCard(viewers: List<Viewer>, kickLabel: Int, modifier: Modifier = Modifier, onKick: () -> Unit) {
+    Card(
+        modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+    ) {
+        if (viewers.isEmpty()) {
+            Text(
+                stringResource(R.string.share_no_viewers),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.padding(20.dp),
+            )
+        } else {
+            Column(Modifier.padding(vertical = 8.dp)) {
+                viewers.forEach { v ->
+                    Row(Modifier.padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(8.dp).clip(CircleShape).background(Brand.good))
+                        Spacer(Modifier.width(12.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(v.name.ifBlank { stringResource(R.string.unknown_device) }, style = MaterialTheme.typography.bodyLarge)
+                            // 安全码：对方显示的是同一个，不一样就是中间有人
+                            Text(
+                                (if (v.viewOnly) stringResource(R.string.view_only) + " · " else "") +
+                                    "${v.ip} · " + stringResource(R.string.session_safety, v.safety),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(Modifier.padding(vertical = 4.dp), color = MaterialTheme.colorScheme.outlineVariant)
+                TextButton(onClick = onKick, modifier = Modifier.padding(horizontal = 8.dp)) {
+                    Text(stringResource(kickLabel), color = MaterialTheme.colorScheme.error)
                 }
             }
         }

@@ -39,6 +39,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
 /**
@@ -129,11 +130,12 @@ class HostService : Service() {
             .put("identity", app.settings.identity())
             // 配对码、配对过的控制端（没有的话 Rust 生成配对码，用 pairing 事件交回来保存）
             .put("pairing", app.pairing.value?.toJson() ?: JSONObject.NULL)
+            .put("lan", openLan() ?: JSONObject.NULL)
         val h = try {
             Native.hostStart(cfg.toString())
         } catch (e: IllegalArgumentException) {
             Log.w(TAG, "can't start the host: ${e.message}")
-            HostState.update { it.copy(server = ServerState.Disconnected(Problem("failed", e.message))) }
+            HostState.update { it.copy(server = ServerState.Disconnected(Problem("failed", e.message)), lan = null) }
             return
         }
         handle = h
@@ -148,13 +150,45 @@ class HostService : Service() {
         audio?.release()
         audio = null
         releaseWakeLock()
-        HostState.update { it.copy(viewers = emptyList(), streaming = false, server = ServerState.Connecting) }
+        HostState.update { it.copy(relayViewers = emptyList(), lan = null, streaming = false, server = ServerState.Connecting) }
     }
 
     /** 服务器设置变了：用新设置重新连接（屏幕录制授权保留） */
     private fun restartNative() {
         stopNative()
         startNative()
+    }
+
+    /** 局域网监听的配置，同时换上它的新状态。没打开时返回 null */
+    private fun openLan(): JSONObject? {
+        val s = app.settings.value
+        val status = if (s.lanEnabled) LanStatus(lanGeneration.incrementAndGet(), s.lanPort) else null
+        HostState.update { it.copy(lan = status) }
+        if (status == null) return null
+        return JSONObject()
+            .put("port", status.port)
+            .put("generation", status.generation)
+            .put("identity", app.lan.identity())
+            .put("pairing", app.lan.pairing.value?.toJson() ?: JSONObject.NULL)
+    }
+
+    /** 打开、关掉局域网共享或换了端口：只重新开始局域网的监听，录屏和经中转的会话不受影响 */
+    private fun applyLan() {
+        val h = handle
+        if (h == 0L) return
+        val before = HostState.value.viewers
+        Native.hostCall(h, JSONObject().put("op", "lan").put("config", openLan() ?: JSONObject.NULL).toString())
+        viewersChanged(before)
+    }
+
+    /** 两个入口的设备一起算：还有人在看就保持屏幕亮着，有新连上来的就提醒 */
+    private fun viewersChanged(before: List<Viewer>) {
+        val viewers = HostState.value.viewers
+        if (viewers.isEmpty()) releaseWakeLock() else acquireWakeLock()
+        updateNotification()
+        // 有设备连上来了：提醒手机前的人（配对过的连上来不用谁点允许，所以要让人知道）
+        val known = before.associate { it.id to it.viewOnly }
+        for (v in viewers) if (known[v.id] != v.viewOnly) notifyConnected(v)
     }
 
     private fun pump(h: Long) {
@@ -169,7 +203,23 @@ class HostService : Service() {
         }
     }
 
+    /** 局域网入口的事件：身份、配对和状态都是它自己的，不能当成中转的 */
+    private fun onLanEvent(e: JSONObject) {
+        val status = HostState.value.lanFor(e) ?: return
+        if (e.optString("type") == "pairing") {
+            val pairing = e.optJSONObject("state")?.let { Pairing.parse(it) } ?: return
+            val next = status.accept(pairing) ?: return
+            HostState.update { it.copy(lan = next) }
+            app.lan.save(pairing)
+            return
+        }
+        val before = HostState.value.viewers
+        HostState.update { it.copy(lan = status.apply(e)) }
+        if (e.optString("type") == "controllers") viewersChanged(before) else updateNotification()
+    }
+
     private fun onEvent(e: JSONObject) {
+        if (e.has("lan")) return onLanEvent(e)
         when (e.optString("type")) {
             "server" -> {
                 val s = ServerState.parse(e.getJSONObject("state"))
@@ -187,24 +237,9 @@ class HostService : Service() {
                 HostState.update { it.copy(code = null) }
             }
             "controllers" -> {
-                val list = e.optJSONArray("list") ?: JSONArray()
-                val viewers = (0 until list.length()).map { list.getJSONObject(it) }.map {
-                    Viewer(
-                        it.optString("id"),
-                        it.optString("key"),
-                        it.optString("name"),
-                        it.optString("ip"),
-                        it.optString("safety"),
-                        it.optBoolean("justPaired"),
-                        it.optBoolean("viewOnly"),
-                    )
-                }
-                val before = HostState.value.viewers.associate { it.id to it.viewOnly }
-                HostState.update { it.copy(viewers = viewers) }
-                if (viewers.isEmpty()) releaseWakeLock() else acquireWakeLock()
-                updateNotification()
-                // 有设备连上来了：提醒手机前的人（配对过的连上来不用谁点允许，所以要让人知道）
-                for (v in viewers) if (before[v.id] != v.viewOnly) notifyConnected(v)
+                val before = HostState.value.viewers
+                HostState.update { it.copy(relayViewers = parseViewers(e.optJSONArray("list"))) }
+                viewersChanged(before)
             }
             "pairing" -> e.optJSONObject("state")?.let { app.pairing.save(Pairing.parse(it)) }
             "video" -> {
@@ -236,9 +271,10 @@ class HostService : Service() {
         }
     }
 
-    private fun kickAll() {
+    /** `lan`：只断开局域网的 / 经中转的，null 是全部 */
+    private fun kickAll(lan: Boolean? = null) {
         val h = handle
-        if (h != 0L) Native.hostCall(h, JSONObject().put("op", "kickAll").toString())
+        if (h != 0L) Native.hostCall(h, JSONObject().put("op", "kickAll").put("lan", lan).toString())
     }
 
     private fun connectionNotificationId(key: String) = CONNECTION_NOTIFICATION + (key.hashCode() and 0xffff)
@@ -375,7 +411,11 @@ class HostService : Service() {
             viewers > 0 -> resources.getQuantityString(R.plurals.notification_viewers, viewers, viewers)
             else -> getString(R.string.notification_sharing)
         }
-        val text = code?.let { getString(R.string.notification_code, Code.format(it)) } ?: getString(R.string.notification_connecting)
+        val text = when {
+            code != null -> getString(R.string.notification_code, Code.format(code))
+            HostState.value.lan?.server == ServerState.Connected -> getString(R.string.lan_notification)
+            else -> getString(R.string.notification_connecting)
+        }
         val b = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) Notification.Builder(this, CHANNEL) else
             @Suppress("DEPRECATION") Notification.Builder(this)
         return b.setSmallIcon(R.drawable.ic_stat_airhand)
@@ -400,6 +440,8 @@ class HostService : Service() {
         private const val CHANNEL = "sharing"
         private const val NOTIFICATION_ID = 1
 
+        private val lanGeneration = AtomicInteger()
+
         @Volatile
         private var instance: HostService? = null
 
@@ -418,8 +460,32 @@ class HostService : Service() {
             }
         }
 
-        fun kickAll() {
-            instance?.kickAll()
+        fun kickAll(lan: Boolean) {
+            instance?.kickAll(lan)
+        }
+
+        /** 局域网共享的设置变了。没在共享时不用做什么，下次开始时按新的来 */
+        fun updateLan() {
+            instance?.applyLan()
+        }
+
+        /** 换一个局域网的配对码。旧的马上作废，不等 Rust 发回新的 */
+        fun newLanPairingCode() {
+            val s = instance ?: return
+            val h = s.handle
+            if (h == 0L || HostState.value.lan == null) return
+            val old = s.app.lan.pairing.value?.code
+            HostState.update { it.copy(lan = it.lan?.run { copy(replacing = replacing ?: old) }) }
+            s.app.lan.clearCode()
+            Native.hostCall(h, JSONObject().put("op", "newPairingCode").put("lan", true).toString())
+        }
+
+        /** 忘掉局域网配对过的控制端（保存的由 [AirhandApp.forgetLanPaired] 改） */
+        fun forgetLanPaired() {
+            val h = instance?.handle ?: return
+            if (h == 0L || HostState.value.lan == null) return
+            HostState.update { it.copy(lan = it.lan?.copy(forgetting = true)) }
+            Native.hostCall(h, JSONObject().put("op", "forgetPaired").put("lan", true).toString())
         }
 
         fun setViewOnly(on: Boolean) {
@@ -455,15 +521,15 @@ class HostService : Service() {
         }
 
         /** 现在能不能把手机上的文件放进正在控制本机的设备的剪贴板（在共享、有人连着） */
-        fun canOfferFiles() = (instance?.handle ?: 0L) != 0L && HostState.value.viewers.any { !it.viewOnly }
+        fun canOfferFiles() = (instance?.handle ?: 0L) != 0L && HostState.value.canOfferFiles
 
         /**
          * 手机上分享给 Airhand 的文件（[ClipFiles.offer]）：放进正在控制本机的设备的剪贴板。文件描述符不管成不成都归这里：
-         * 交给 Rust 就由 Rust 关（没人连着时也是），没在共享时在这里关
+         * 交给 Rust 就由 Rust 关，没在共享、没有能收的设备时在这里关
          */
         fun offerFiles(files: JSONArray): Boolean {
             val h = instance?.handle ?: 0L
-            if (h == 0L) {
+            if (h == 0L || !canOfferFiles()) {
                 ClipFiles.closeFds(files)
                 return false
             }

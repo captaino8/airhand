@@ -209,6 +209,12 @@ class AirhandApp : Application() {
         devices.delete(d.id)
     }
 
+    /** 忘掉局域网配对过的控制端（中转的见 [forgetPaired]） */
+    fun forgetLanPaired() {
+        lan.forget()
+        HostService.forgetLanPaired()
+    }
+
     /** 忘掉配对过的控制端：在共享就交给 Rust（它改完发回来再保存），没在共享就直接改保存的 */
     fun forgetPaired() {
         if (!HostService.forgetPaired()) pairing.forget()
@@ -240,6 +246,8 @@ class AirhandApp : Application() {
         }
         if (renamed || old.primaryRelay.needsRestart(now.primaryRelay)) {
             HostService.restartIfRunning(this)
+        } else if (old.lanEnabled != now.lanEnabled || old.lanPort != now.lanPort) {
+            HostService.updateLan()
         }
         if (!renamed && old.lanControl == now.lanControl && old.primaryRelay == now.primaryRelay && old.relays == now.relays && old.selectedServer == now.selectedServer) return
         for ((address, client) in controllers.toMap()) {
