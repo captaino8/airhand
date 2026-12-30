@@ -61,7 +61,7 @@ airhand-headless wayland 1600x900
 
 `--check` only tests the display and shares nothing. The default size is 1920×1080. The host uses your normal settings, pairings and account. The terminal reports pairing attempts and connections, and takes these commands:
 
-- `codes` shows the control code and pairing code; `new-pairing` changes the pairing code
+- `codes` shows the control code and pairing code; `new-pairing` changes the pairing code. With LAN sharing on, `codes` also shows the LAN addresses and their separate pairing code, and `new-lan-pairing` changes it
 - `disconnect` disconnects all controllers
 - `quit` or Ctrl+C ends the whole virtual desktop, so save your work first. Closing the terminal ends it too
 - `allow-wlr` (Wayland) turns on native wlr for this run only, without changing the saved mode. The minimal Sway desktop has no portal, so sharing needs this. **Authenticated controllers can then see all screens and use the keyboard and mouse without a local prompt**

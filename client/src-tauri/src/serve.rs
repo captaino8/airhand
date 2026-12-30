@@ -11,6 +11,7 @@ use airhand_link::ServerState;
 enum Command {
     Codes,
     NewPairing,
+    NewLanPairing,
     Disconnect,
     AllowWlr,
     Quit,
@@ -21,6 +22,7 @@ fn parse(line: &str) -> Command {
     match line.trim() {
         "codes" => Command::Codes,
         "new-pairing" => Command::NewPairing,
+        "new-lan-pairing" => Command::NewLanPairing,
         "disconnect" => Command::Disconnect,
         "allow-wlr" => Command::AllowWlr,
         "quit" | "exit" => Command::Quit,
@@ -30,8 +32,8 @@ fn parse(line: &str) -> Command {
 
 fn help() -> String {
     tr!(
-        "命令：codes 显示控制码和配对码，new-pairing 更换配对码，disconnect 断开所有控制端，quit（或 Ctrl+C）退出",
-        "Commands: codes (show the control and pairing codes), new-pairing (change the pairing code), disconnect (disconnect all controllers), quit (or Ctrl+C)"
+        "命令：codes 显示控制码和配对码，new-pairing 更换配对码，new-lan-pairing 更换局域网共享的配对码，disconnect 断开所有控制端，quit（或 Ctrl+C）退出",
+        "Commands: codes (show the control and pairing codes), new-pairing (change the pairing code), new-lan-pairing (change the LAN sharing pairing code), disconnect (disconnect all controllers), quit (or Ctrl+C)"
     )
 }
 
@@ -52,10 +54,32 @@ fn codes(h: &HostStatus) -> String {
         Some(p) => p.clone(),
         None => "—".into(),
     };
-    tr!(
+    let mut text = tr!(
         "控制码：{code}   配对码：{pairing}",
         "Control code: {code}   Pairing code: {pairing}"
-    )
+    );
+    // 局域网共享的配对码是另一个（见 host::lan）。在图形界面或 config.toml 里打开
+    if let Some(lan) = h.lan.as_ref().filter(|l| l.settings.enabled) {
+        let addresses = if lan.addresses.is_empty() {
+            tr!("没有在监听", "not listening")
+        } else {
+            let list: Vec<_> = lan.addresses.iter().map(ToString::to_string).collect();
+            list.join("  ")
+        };
+        let pairing = match &lan.pairing {
+            Some(_) if lan.pairing_locked => {
+                tr!("已暂停，输入 new-lan-pairing 更换", "paused, type new-lan-pairing")
+            }
+            Some(p) => p.clone(),
+            None => "—".into(),
+        };
+        text.push('\n');
+        text.push_str(&tr!(
+            "局域网地址：{addresses}   局域网配对码：{pairing}",
+            "LAN address: {addresses}   LAN pairing code: {pairing}"
+        ));
+    }
+    text
 }
 
 /// 状态变了之后要告诉本机用户的。不含控制码和配对码
@@ -77,6 +101,13 @@ fn changes(before: &HostStatus, now: &HostStatus) -> Vec<String> {
         lines.push(tr!(
             "配对码连续输错，配对已暂停。输入 new-pairing 更换配对码后恢复",
             "Pairing is paused after several failed attempts. Type new-pairing to change the code and resume"
+        ));
+    }
+    let lan_locked = |h: &HostStatus| h.lan.as_ref().is_some_and(|l| l.pairing_locked);
+    if lan_locked(now) && !lan_locked(before) {
+        lines.push(tr!(
+            "局域网配对码连续输错，局域网配对已暂停。输入 new-lan-pairing 更换后恢复",
+            "LAN pairing is paused after several failed attempts. Type new-lan-pairing to change the code and resume"
         ));
     }
     if now.paired > before.paired {
@@ -239,6 +270,13 @@ mod foreground {
                             let _ = tokio::task::spawn_blocking(move || gate.new_pairing_code()).await;
                             println!("{}", codes(&hub.borrow().host));
                         }
+                        Command::NewLanPairing => {
+                            let _ = host.lan().send(host::LanCmd::NewPairing);
+                            println!("{}", tr!(
+                                "局域网共享打开着时配对码会更换，输入 codes 查看",
+                                "The LAN pairing code changes if LAN sharing is on. Type codes to see it"
+                            ));
+                        }
                         Command::AllowWlr if wayland => {
                             config::wayland::allow_wlr_for_this_run();
                             println!("{}", tr!(
@@ -273,6 +311,7 @@ mod tests {
             application: false,
             extension: false,
             view_only: false,
+            lan: false,
         }
     }
 
@@ -281,6 +320,7 @@ mod tests {
         assert_eq!(parse(" quit \n"), Command::Quit);
         assert_eq!(parse("codes"), Command::Codes);
         assert_eq!(parse("new-pairing"), Command::NewPairing);
+        assert_eq!(parse("new-lan-pairing"), Command::NewLanPairing);
         assert_eq!(parse("disconnect"), Command::Disconnect);
         assert_eq!(parse("allow-wlr"), Command::AllowWlr);
         for line in ["", "QUIT", "allow-wlr please", "allow", "quit now"] {
@@ -305,6 +345,28 @@ mod tests {
         now.pairing_locked = true;
         assert!(!codes(&now).contains("654321") && codes(&now).contains("new-pairing"));
         assert!(!codes(&before).contains(&airhand_proto::format_code(0)));
+    }
+
+    #[test]
+    fn lan_codes_are_shown_only_while_sharing_and_on_request() {
+        let mut lan = crate::status::LanStatus {
+            addresses: vec!["192.168.1.20:4434".parse().unwrap()],
+            pairing: Some("112233".into()),
+            ..Default::default()
+        };
+        let before = HostStatus::default();
+        let with = |lan: &crate::status::LanStatus| HostStatus {
+            lan: Some(lan.clone()),
+            ..Default::default()
+        };
+        assert!(!codes(&with(&lan)).contains("112233"));
+        lan.settings.enabled = true;
+        let text = codes(&with(&lan));
+        assert!(text.contains("112233") && text.contains("192.168.1.20:4434"));
+        assert!(!changes(&before, &with(&lan)).concat().contains("112233"));
+        lan.pairing_locked = true;
+        assert!(!codes(&with(&lan)).contains("112233"));
+        assert!(changes(&before, &with(&lan)).concat().contains("new-lan-pairing"));
     }
 
     #[test]
