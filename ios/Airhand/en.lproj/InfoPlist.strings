@@ -1,0 +1,5 @@
+"NSCameraUsageDescription" = "Airhand uses the camera only when you scan a LAN address.";
+"NSLocalNetworkUsageDescription" = "Airhand connects directly to devices on your local network for lower latency, and shares this screen and its sound with paired devices when you turn on LAN sharing and start a broadcast.";
+"NSMicrophoneUsageDescription" = "Airhand forwards audio to the remote computer for calls or voice input only when you turn on the microphone.";
+"NSFaceIDUsageDescription" = "Confirms it is you before reading a saved unlock password for a remote computer from the keychain.";
+"NSPhotoLibraryAddUsageDescription" = "Saves pictures and videos sent from the remote computer to your photo library.";

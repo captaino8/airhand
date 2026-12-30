@@ -44,10 +44,16 @@ struct ConnectView: View {
     enum HomeSection: String, CaseIterable {
         case devices = "我的设备"
         case assist = "远程协助"
+        case lan = "局域网"
+
+        var title: String { self == .lan ? L.t("lan_tab") : rawValue }
+        var symbol: String { self == .devices ? "desktopcomputer" : self == .assist ? "number.square" : "network" }
     }
 
     @Bindable var app: AppModel
-    @State private var section: HomeSection = .devices
+    @State private var section: HomeSection = AppModel.shared.settings.useLAN ? .lan : .devices
+    @State private var scanning = false
+    @FocusState private var addressFocused: Bool
     @State private var cloudOnlineOnly = false
     @State private var showingProfile = false
     @State private var digits = ""
@@ -70,7 +76,7 @@ struct ConnectView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     header
-                    if app.settings.server.trimmingCharacters(in: .whitespaces).isEmpty {
+                    if section != .lan, app.settings.server.trimmingCharacters(in: .whitespaces).isEmpty {
                         setupCard
                     }
                     if let s = app.session, s.phase == .live, !app.showingSession {
@@ -80,11 +86,11 @@ struct ConnectView: View {
                         if Self.showsCard(t), !app.showingTerminal { terminalCard(t) }
                     }
                     sectionPicker
-                    if !app.settings.relays.isEmpty { serverPicker }
-                    if section == .devices {
-                        devicesHomeContent
-                    } else {
-                        assistHomeContent
+                    if section != .lan, !app.settings.relays.isEmpty { serverPicker }
+                    switch section {
+                    case .devices: devicesHomeContent
+                    case .assist: assistHomeContent
+                    case .lan: lanHomeContent
                     }
                 }
                 .padding(.horizontal, 18)
@@ -111,6 +117,13 @@ struct ConnectView: View {
             AccountProfileSheet(app: app)
                 .presentationDetents([.medium, .large])
         }
+        .sheet(isPresented: $scanning) {
+            LANScanner { app.prepareLAN($0) }
+        }
+        // 链接、扫码切到局域网，或者点了账号里的设备、控制码链接切回服务器：页面跟着换
+        .onChange(of: app.settings.useLAN) { _, lan in
+            if lan { section = .lan } else if section == .lan { section = .devices }
+        }
         .onChange(of: app.controller.address) { digits = ""; focused = false; sizeError = false }
         .alert(L.t("rename"), isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField(L.t("device_name_placeholder"), text: $newName)
@@ -124,7 +137,7 @@ struct ConnectView: View {
                             titleVisibility: .visible, presenting: deleting) { d in
             Button(L.t("delete"), role: .destructive) { delete(d) }
         } message: { d in
-            Text(L.t("device_delete_text", d.title))
+            Text(L.t(d.server == LANEndpoint.server ? "lan_delete_text" : "device_delete_text", d.title))
         }
         .confirmationDialog(L.t("disconnect_title"),
                             isPresented: Binding(get: { closingTerminal != nil }, set: { if !$0 { closingTerminal = nil } }),
@@ -209,13 +222,20 @@ struct ConnectView: View {
                 let active = section == tab
                 Button {
                     withAnimation(.spring(duration: 0.25)) { section = tab }
-                    if tab == .devices { focused = false }
+                    if tab != .assist { focused = false }
+                    if tab != .lan { addressFocused = false }
+                    // 每一页用各自的连接：局域网，或者选中的服务器
+                    if app.settings.useLAN != (tab == .lan) {
+                        app.connectError = nil
+                        app.selectServer(tab == .lan ? LANEndpoint.server : app.settings.selectedRelay.server)
+                    }
                 } label: {
                     HStack(spacing: 6) {
-                        Image(systemName: tab == .devices ? "desktopcomputer" : "number.square")
+                        Image(systemName: tab.symbol)
                             .font(.subheadline.weight(.semibold))
-                        Text(tab.rawValue)
+                        Text(tab.title)
                             .font(.subheadline.weight(.semibold))
+                            .lineLimit(1).minimumScaleFactor(0.8)
                     }
                     .foregroundStyle(active ? .white : Theme.sub)
                     .frame(maxWidth: .infinity)
@@ -461,7 +481,8 @@ struct ConnectView: View {
     }
 
     private func cardName(_ name: String, server: String) -> String {
-        app.settings.relays.isEmpty ? name : "\(name) · \(app.settings.relay(server)?.label ?? server)"
+        if server == LANEndpoint.server { return "\(name) · \(L.t("lan_title"))" }
+        return app.settings.relays.isEmpty ? name : "\(name) · \(app.settings.relay(server)?.label ?? server)"
     }
 
     private func liveCard(_ s: RemoteSession) -> some View {
@@ -596,6 +617,126 @@ struct ConnectView: View {
         }
     }
 
+    /// 连接方式（远程控制 / 仅观看 / 扩展屏 / 终端）和它要填的
+    @ViewBuilder private var modeFields: some View {
+        HStack(spacing: 8) {
+            compactModeChip("control")
+            compactModeChip("view_only", viewOnly: true)
+            compactModeChip("extension_mode", extend: true)
+            compactModeChip("terminal", terminal: true)
+        }
+        if app.settings.preferExtension {
+            resolutionFields
+        } else if app.settings.preferViewOnly || app.settings.preferTerminal {
+            Text(L.t(app.settings.preferViewOnly ? "view_only_hint" : "terminal_connect_hint"))
+                .font(.footnote).foregroundStyle(Theme.sub).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    // ── 局域网直连 ──
+
+    private var lanTarget: String? { LANEndpoint.pasted(app.lanInput)?.address }
+
+    @ViewBuilder private var lanHomeContent: some View {
+        lanCard
+        let saved = app.devices.devices(on: LANEndpoint.server)
+        if !saved.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                SectionTitle(text: L.t("my_devices"))
+                ForEach(saved) { d in
+                    DeviceRow(app: app, device: d, openDevice: { openDevice($0) }, openTerminal: { openTerminal($0) })
+                        .contextMenu {
+                            Button { openTerminal(d.code) } label: { Label(L.t("terminal_open"), systemImage: "terminal") }
+                            Button { newName = d.title; renaming = d } label: { Label(L.t("rename"), systemImage: "pencil") }
+                            Button {
+                                UIPasteboard.general.string = d.code
+                                app.show(L.t("copied"))
+                            } label: { Label(L.t("lan_copy"), systemImage: "doc.on.doc") }
+                            Button(role: .destructive) { deleting = d } label: { Label(L.t("delete"), systemImage: "trash") }
+                        }
+                }
+            }
+        }
+    }
+
+    private var lanCard: some View {
+        let target = lanTarget
+        let desktop = target != nil && app.connectingCode == target
+        let terminal = target.map { app.connectingTerminal($0) } ?? false
+        return Card(padding: 20) {
+            VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(L.t("lan_title")).font(.title3.weight(.bold)).foregroundStyle(Theme.text)
+                    Text(L.t("lan_hint")).font(.subheadline).foregroundStyle(Theme.sub).fixedSize(horizontal: false, vertical: true)
+                }
+                TextField(L.t("lan_address"), text: $app.lanInput, prompt: Text(verbatim: "192.168.1.2:4434"))
+                    .keyboardType(.numbersAndPunctuation).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .font(.body.monospaced()).padding(12)
+                    .background(Theme.cardHi, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .focused($addressFocused).submitLabel(.go)
+                    .onSubmit { submitLAN() }
+                    .onChange(of: app.lanInput) { app.connectError = nil }
+                modeFields
+                if let e = app.connectError {
+                    Label(e, systemImage: "exclamationmark.circle.fill")
+                        .font(.footnote).foregroundStyle(Theme.bad)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if app.lanAccess.denied { LANPermissionNote() }
+                HStack(spacing: 10) {
+                    PasteButton(payloadType: String.self) { strings in
+                        let pasted = strings.lazy.compactMap { LANEndpoint.pasted($0) }.first
+                        DispatchQueue.main.async {
+                            if let pasted { app.prepareLAN(pasted) } else { app.connectError = L.t("lan_invalid") }
+                        }
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonBorderShape(.roundedRectangle(radius: 12))
+                    .tint(Theme.cardHi)
+                    Button {
+                        addressFocused = false
+                        scanning = true
+                    } label: { Label(L.t("lan_scan"), systemImage: "qrcode.viewfinder").lineLimit(1).minimumScaleFactor(0.8) }
+                        .buttonStyle(SecondaryButtonStyle())
+                    Spacer(minLength: 0)
+                    Button {
+                        if terminal, let target, let t = app.terminal(onSelectedServer: target) {
+                            app.closeTerminal(t)
+                        } else if desktop {
+                            app.closeSession()
+                        } else {
+                            submitLAN()
+                        }
+                    } label: {
+                        if desktop || terminal {
+                            ProgressView().tint(.white)
+                        } else {
+                            Text(L.t("connect")).font(.subheadline.weight(.semibold))
+                        }
+                    }
+                    .accessibilityLabel(L.t(desktop || terminal ? "cancel" : "connect"))
+                    .padding(.horizontal, 20)
+                    .frame(height: 38)
+                    .background(Theme.gradient, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .foregroundStyle(.white)
+                    .opacity(app.lanInput.isEmpty ? 0.5 : 1)
+                    .disabled(app.lanInput.isEmpty)
+                }
+            }
+        }
+    }
+
+    private func submitLAN() {
+        guard let target = lanTarget else {
+            app.connectError = L.t("lan_invalid")
+            return
+        }
+        addressFocused = false
+        app.lanInput = target
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        if app.settings.preferTerminal { openTerminal(target) } else { openDevice(target) }
+    }
+
     private var codeCard: some View {
         Card(padding: 20) {
             VStack(alignment: .leading, spacing: 16) {
@@ -614,18 +755,7 @@ struct ConnectView: View {
                             .opacity(0.01)
                             .onChange(of: digits) { _, v in onDigits(v) }
                     }
-                HStack(spacing: 8) {
-                    compactModeChip("control")
-                    compactModeChip("view_only", viewOnly: true)
-                    compactModeChip("extension_mode", extend: true)
-                    compactModeChip("terminal", terminal: true)
-                }
-                if app.settings.preferExtension {
-                    resolutionFields
-                } else if app.settings.preferViewOnly || app.settings.preferTerminal {
-                    Text(L.t(app.settings.preferViewOnly ? "view_only_hint" : "terminal_connect_hint"))
-                        .font(.footnote).foregroundStyle(Theme.sub).fixedSize(horizontal: false, vertical: true)
-                }
+                modeFields
                 if let e = app.connectError {
                     Label(e, systemImage: "exclamationmark.circle.fill")
                         .font(.footnote).foregroundStyle(Theme.bad)
@@ -634,7 +764,13 @@ struct ConnectView: View {
                 }
                 HStack(spacing: 10) {
                     PasteButton(payloadType: String.self) { strings in
-                        guard let code = strings.lazy.compactMap({ Code.find($0) }).first else {
+                        // 局域网地址只切过去填好，不从里面挑数字当控制码
+                        if let endpoint = strings.lazy.compactMap({ LANEndpoint.pasted($0) }).first {
+                            DispatchQueue.main.async { app.prepareLAN(endpoint) }
+                            return
+                        }
+                        guard !strings.contains(where: LANEndpoint.resembles),
+                               let code = strings.lazy.compactMap({ Code.find($0) }).first else {
                             DispatchQueue.main.async { app.show(L.t("connect_no_code_in_clipboard")) }
                             return
                         }
@@ -699,9 +835,15 @@ struct ConnectView: View {
     }
 
     private func onDigits(_ v: String) {
+        if LANEndpoint.resembles(v) {
+            digits = ""
+            if let endpoint = LANEndpoint.pasted(v) { app.prepareLAN(endpoint) } else { app.connectError = L.t("lan_invalid") }
+            return
+        }
         let clean = String(v.filter { $0.isASCII && $0.isNumber }.prefix(6))
         if clean != v { digits = clean; return }
-        if app.connectError != nil { app.connectError = nil }
+        // 上面清空输入框时留着刚给出的原因
+        if !clean.isEmpty, app.connectError != nil { app.connectError = nil }
         if clean.count == 6 && !app.settings.preferExtension { submit() }
     }
 
@@ -995,6 +1137,14 @@ struct ServerPill: View {
     var compact: Bool = false
 
     var body: some View {
+        if app.controller.lan {
+            StatusPill(color: Theme.c3, text: L.t("lan_tab"))
+        } else {
+            server
+        }
+    }
+
+    @ViewBuilder private var server: some View {
         switch app.controller.server {
         case .connected: StatusPill(color: Theme.good, text: compact ? "在线" : L.t("server_online"))
         case .connecting: StatusPill(color: Theme.warn, text: compact ? "连接中" : L.t("server_connecting"), spinning: true)
@@ -1102,7 +1252,7 @@ struct PairingSheet: View {
                 Spacer()
                 Button { dismiss() } label: { Image(systemName: "xmark.circle.fill").font(.title2).foregroundStyle(Theme.faint) }
             }
-            Label(Messages.problem(request.problem), systemImage: request.problem.kind == "hostKeyChanged" ? "exclamationmark.shield.fill" : "lock.shield.fill")
+            Label(Messages.problem(request.problem, lan: request.server == LANEndpoint.server), systemImage: request.problem.kind == "hostKeyChanged" ? "exclamationmark.shield.fill" : "lock.shield.fill")
                 .font(.subheadline)
                 .foregroundStyle(request.problem.kind == "pairingRequired" ? Theme.sub : Theme.warn)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1116,7 +1266,7 @@ struct PairingSheet: View {
                             if c != v { code = c } else if c.count == 6 { submit() }
                         }
                 }
-            Text(L.t("pairing_hint")).font(.footnote).foregroundStyle(Theme.sub)
+            Text(L.t(request.server == LANEndpoint.server ? "lan_pairing_hint" : "pairing_hint")).font(.footnote).foregroundStyle(Theme.sub)
             Button(L.t("connect")) { submit() }
                 .buttonStyle(PrimaryButtonStyle(enabled: code.count == 6))
                 .disabled(code.count != 6)

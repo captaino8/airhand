@@ -104,7 +104,7 @@ struct SessionMenu: View {
                                 Circle()
                                     .fill(s.direct ? Theme.good : Theme.c3)
                                     .frame(width: 7, height: 7)
-                                Text(s.direct ? "P2P 直连" : "中继 Relay")
+                                Text(session.server == LANEndpoint.server ? L.t("lan_title") : s.direct ? "P2P 直连" : "中继 Relay")
                                     .font(.caption2.weight(.semibold))
                                     .foregroundStyle(.white)
                             }

@@ -166,6 +166,7 @@ final class TerminalSession {
             if s.isConnected, was?.isConnected != true { self?.signal() }
             was = s
         })
+        if client.lan { handlerIds.append(client.onNetwork { [weak self] in self?.signal() }) }
         let t = Thread { [weak self] in self?.run() }
         t.name = "airhand-terminal"
         t.qualityOfService = .userInteractive
@@ -257,6 +258,10 @@ final class TerminalSession {
                 if retryPlain { continue }
                 setPhase(connectedOnce ? .ended(p) : .failed(p))
                 return
+            // 局域网没有“等它上线”：断了之后隔一会儿重拨，直到用户断开。第一次就连不上的直接说明
+            case "hostUnresponsive" where client.lan && connectedOnce:
+                setPhase(.reconnecting(p))
+                sleep(LANEndpoint.redial(attempts))
             case "notConnected", "serverTimeout", "serverLost":
                 if !connectedOnce && attempts >= 3 {
                     setPhase(.failed(p))
@@ -319,7 +324,7 @@ final class TerminalSession {
             }
         }
         setPhase(.live)
-        Log.info("terminal session connected to \(code) (\(name), \(os))")
+        Log.info("terminal session connected to \(client.lan ? "a LAN address" : code) (\(name), \(os))")
     }
 
     /// 读会话数据直到会话结束。返回 (原因, 是否重连)；用户关闭时返回 nil

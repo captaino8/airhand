@@ -79,9 +79,11 @@ enum Commands {
     static func connect(code: String, resume: String?, settings: Quality, hostKey: String?, pairing: String?, audio: Bool,
                         privacy: Bool = false, terminal: Bool = false, viewOnly: Bool = false, extensionSize: ExtensionResolution? = nil,
                         route: RoutePolicy = .auto) -> JSON {
-        var c: JSON = ["cmd": "connect", "code": code, "resume": Resume.toJson(resume), "hostKey": hostKey ?? NSNull(),
+        // 局域网直连（code 是地址）没有重连凭证，也没有路线可选
+        let lan = LANEndpoint(code) != nil
+        var c: JSON = ["cmd": "connect", "code": code, "resume": lan ? NSNull() : Resume.toJson(resume), "hostKey": hostKey ?? NSNull(),
                        "pairing": pairing ?? NSNull(), "settings": settings.json, "audio": audio, "privacy": privacy]
-        if route != .auto { c["route"] = route.rawValue }
+        if route != .auto, !lan { c["route"] = route.rawValue }
         if terminal { c["terminal"] = true }
         if viewOnly { c["viewOnly"] = true }
         if let size = extensionSize {

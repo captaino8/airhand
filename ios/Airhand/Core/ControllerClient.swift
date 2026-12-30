@@ -4,10 +4,12 @@ import Observation
 import UIKit
 
 /// 控制端与中转服务器的连接（Rust 的 `ControllerService`）：应用在前台、或者有会话时保持连接，
-/// 掉线后 Rust 那边自动重连。应用退到后台、也没有会话一段时间后断开，省电。
+/// 掉线后 Rust 那边自动重连。`address` 是 `lan` 时是局域网直连：没有要连的服务器，随时可以按地址拨号。
+/// 应用退到后台、也没有会话一段时间后断开，省电。
 @Observable
 final class ControllerClient {
     let address: String
+    var lan: Bool { address == LANEndpoint.server }
     private(set) var server: ServerState = .connecting
     private(set) var deviceWatch: DeviceWatch
     /// 设置不完整（没有服务器地址）等启动失败的原因
@@ -23,6 +25,7 @@ final class ControllerClient {
     @ObservationIgnored private let learnTrust: (String, String) -> Void
     @ObservationIgnored private var hostOnlineHandlers: [UUID: (String) -> Void] = [:]
     @ObservationIgnored private var serverHandlers: [UUID: (ServerState) -> Void] = [:]
+    @ObservationIgnored private var networkHandlers: [UUID: () -> Void] = [:]
     @ObservationIgnored private let pathMonitor = NWPathMonitor()
     @ObservationIgnored private let pathQueue = DispatchQueue(label: "app.airhand.netpath")
     @ObservationIgnored private var lastInterfaceSignature: String?
@@ -36,9 +39,16 @@ final class ControllerClient {
     }
 
     /// 监听 Wi-Fi ↔ 4G/5G 切网：主接口切换时立刻重建控制端连接，避免等 10-20s QUIC 空闲超时。
+    /// 局域网直连不重建：没有服务器连接可换，重建反而会断开还能用的会话（例如同一个网里 Wi-Fi 换成网线）。
+    /// 真断了的由会话自己重拨，网络一变就马上试，不等下一次。
     private func startNetworkMonitor() {
         pathMonitor.pathUpdateHandler = { [weak self] path in
             guard let self, path.status == .satisfied else { return }
+            if self.lan {
+                self.lock.lock(); let handlers = Array(self.networkHandlers.values); self.lock.unlock()
+                handlers.forEach { $0() }
+                return
+            }
             let types: [String] = [
                 path.usesInterfaceType(.wifi) ? "wifi" : nil,
                 path.usesInterfaceType(.cellular) ? "cell" : nil,
@@ -91,8 +101,15 @@ final class ControllerClient {
         return id
     }
 
+    /// 网络变了（只有局域网直连用）
+    func onNetwork(_ f: @escaping () -> Void) -> UUID {
+        let id = UUID()
+        lock.lock(); networkHandlers[id] = f; lock.unlock()
+        return id
+    }
+
     func removeHandler(_ id: UUID) {
-        lock.lock(); hostOnlineHandlers[id] = nil; serverHandlers[id] = nil; lock.unlock()
+        lock.lock(); hostOnlineHandlers[id] = nil; serverHandlers[id] = nil; networkHandlers[id] = nil; lock.unlock()
     }
 
     func setForeground(_ fg: Bool) {
@@ -151,16 +168,15 @@ final class ControllerClient {
         lock.lock()
         if disposed || _handle != 0 { lock.unlock(); return }
         let s = settings()
-        guard let relay = s.relay(address), !address.isEmpty else {
+        // 局域网用自己的身份：经服务器的那个公钥登记在账号里
+        guard lan || (s.relay(address) != nil && !address.isEmpty) else {
             lock.unlock()
             setState(.disconnected(Problem(kind: "failed", detail: L.t("server_not_set"))), error: L.t("server_not_set"))
             return
         }
-        let cfg: JSON = [
-            "server": relay.server, "fingerprint": relay.fingerprint, "trust": relay.trustJson,
-            "name": AppModel.deviceName(s), "os": AppModel.osName, "identity": IdentityStore.ensurePrivateKeyHex(),
-        ]
         do {
+            let identity = try lan ? LANStore.shared.identity() : IdentityStore.ensurePrivateKeyHex()
+            let cfg = s.controllerConfig(address, identity: identity, name: AppModel.deviceName(s), os: AppModel.osName) ?? [:]
             let h = try Native.ctlStart(Json.string(cfg))
             _handle = h
             _state = .connecting
@@ -229,7 +245,7 @@ final class ControllerClient {
                     }
                 }
             case "identity":
-                if let k = e.str("key") { IdentityStore.save(k) }
+                if !lan, let k = e.str("key") { IdentityStore.save(k) }
             default: break
             }
         }

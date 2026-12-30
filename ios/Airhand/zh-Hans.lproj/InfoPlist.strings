@@ -1,0 +1,5 @@
+"NSCameraUsageDescription" = "仅在你扫码填写局域网地址时使用相机。";
+"NSLocalNetworkUsageDescription" = "Airhand 会在局域网里和对方设备直连，画面和声音不绕道服务器，延迟更低；你打开局域网共享并开始屏幕直播时，也用来向配对过的设备共享屏幕和声音。";
+"NSMicrophoneUsageDescription" = "只在你打开“麦克风”时把声音转发给正在控制的电脑，供那里的会议软件和语音输入使用。";
+"NSFaceIDUsageDescription" = "用于验证机主身份，安全读取本机钥匙串中保存的远端电脑锁屏解锁密码。";
+"NSPhotoLibraryAddUsageDescription" = "用于把远端电脑传送过来的图片和视频保存到本机相册。";

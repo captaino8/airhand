@@ -328,7 +328,7 @@ private struct AdvancedServerSettingsView: View {
                     }
                 }
             } footer: {
-                Text(L.t("route_\(app.settings.route.rawValue)_hint"))
+                Text(L.t("route_\(app.settings.route.rawValue)_hint") + "\n" + L.t("lan_route_hint"))
             }
 
             if dirty {

@@ -14,7 +14,7 @@ final class AppModel {
             if oldValue.primaryRelay.needsRestart(settings.primaryRelay) { SharedStore.remove(SharedStore.hostTrustFile) }
             settings.save()
             if oldValue.deviceName != settings.deviceName || oldValue.primaryRelay != settings.primaryRelay ||
-                oldValue.relays != settings.relays || oldValue.selectedServer != settings.selectedServer {
+                oldValue.relays != settings.relays || oldValue.controllerServer != settings.controllerServer {
                 updateControllers(from: oldValue)
             }
             // 同步检查 suppressPrefPush，防止前台下拉云端偏好时触发多余回声 PUT，同时始终携带 shortcuts 避免丢失。
@@ -75,6 +75,9 @@ final class AppModel {
         terminals.first { $0.server == controller.address && $0.code == code }
     }
     var connectError: String?
+    /// 局域网页里填的地址
+    var lanInput = ""
+    let lanAccess = LocalNetworkAccess()
     /// 对方要求配对码：弹出对话框
     var pairingFor: PairingRequest?
     /// 广播扩展的实时状态
@@ -111,7 +114,7 @@ final class AppModel {
         settings = initial
         devices = DeviceStore(primary: initial.server)
         games = GameStore(primary: initial.server)
-        controller = Self.makeController(initial.selectedRelay.server)
+        controller = Self.makeController(initial.controllerServer)
         controllers[controller.address] = controller
         hostLive = HostLive.load()
         devices.onChange = { [weak self] list in
@@ -138,18 +141,22 @@ final class AppModel {
 
     func setForeground(_ active: Bool) {
         foreground = active
-        if active { settings.readHostTrust() }
+        if active {
+            settings.readHostTrust()
+            // 可能刚从系统设置里允许了“本地网络”回来
+            if lanAccess.denied { lanAccess.request() }
+        }
         controller.setForeground(active)
         controller.watchDevices(active ? devices.list : [])
     }
 
     func serverInUse(_ address: String) -> Bool {
-        (address == settings.server && sharing) || session?.server == address || terminals.contains { $0.server == address }
+        (address == settings.server && sharingRelay) || session?.server == address || terminals.contains { $0.server == address }
     }
 
     /// 云端设备都登记在主服务器上：别的服务器上相同的控制码不是同一台，只能按对方公钥认。
     func cloudDevice(on server: String, hostKey: String? = nil, code: String) -> CloudAccountDevice? {
-        guard account.isSignedIn else { return nil }
+        guard account.isSignedIn, server != LANEndpoint.server else { return nil }
         if server == settings.server { return account.matchesCloudDevice(hostKey: hostKey, code: code) }
         guard let hk = hostKey?.lowercased(), !hk.isEmpty else { return nil }
         return account.devices.first { $0.hostKey.lowercased() == hk }
@@ -157,19 +164,22 @@ final class AppModel {
 
     /// 切到这台服务器（连接云端设备、从会话里重新连接之前）
     func selectServer(_ address: String) {
-        let next = address == settings.server ? "" : address
-        if settings.selectedServer != next { settings.selectedServer = next }
+        var next = settings
+        next.selectController(address)
+        if next != settings { settings = next }
     }
 
     private func updateControllers(from old: AppSettings) {
         for (address, client) in controllers {
-            if old.deviceName == settings.deviceName, old.relay(address)?.needsRestart(settings.relay(address)) == false { continue }
+            // 局域网直连和服务器的设置无关
+            if old.deviceName == settings.deviceName,
+               address == LANEndpoint.server || old.relay(address)?.needsRestart(settings.relay(address)) == false { continue }
             if session?.server == address { closeSession() }
             for t in terminals where t.server == address { closeTerminal(t) }
             controllers[address] = nil
             client.dispose()
         }
-        let address = settings.selectedRelay.server
+        let address = settings.controllerServer
         let next = controllers[address] ?? Self.makeController(address)
         guard controller !== next else { return }
         controllers[address] = next
@@ -214,9 +224,10 @@ final class AppModel {
     // ───────────────────────────── 远程会话 ─────────────────────────────
 
     /// 连接一台设备（首页输入的控制码、我的设备、协助码对话框）。连接过程留在首页，连上了才进入远程画面
-    func connect(code: String, pairing: String? = nil, forgetKey: Bool = false, viewOnly: Bool? = nil,
+    func connect(code input: String, pairing: String? = nil, forgetKey: Bool = false, viewOnly: Bool? = nil,
                  extensionSize: ExtensionResolution? = nil, hostKey: String? = nil, sameAccount: Bool = false) {
         cancelRetry()
+        guard let code = target(input) else { return }
         let only = extensionSize == nil && (viewOnly ?? settings.preferViewOnly)
         if let s = session {
             if s.server == controller.address, s.code == code, s.requestedViewOnly == only, s.extensionSize == extensionSize,
@@ -245,10 +256,21 @@ final class AppModel {
         s.start()
     }
 
+    /// 用户点了连接：局域网的换成规范写法的地址（不合法就提示），顺便触发系统的“本地网络”询问；控制码原样
+    private func target(_ input: String) -> String? {
+        guard controller.lan else { return input }
+        guard let endpoint = LANEndpoint.pasted(input) else {
+            connectError = L.t("lan_invalid")
+            return nil
+        }
+        lanAccess.request(to: endpoint)
+        return endpoint.address
+    }
+
     func syncRelayFromCloud(server: String, fingerprint: String) {
         let cleanServer = server.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanFp = fingerprint.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanServer.isEmpty else { return }
+        guard !cleanServer.isEmpty, !Relay.reserved(cleanServer) else { return }
         guard settings.server != cleanServer || (!cleanFp.isEmpty && settings.fingerprint != cleanFp) else { return }
         // 一次改完：didSet 会断开受影响的会话并换上新的连接
         var s = settings
@@ -302,12 +324,12 @@ final class AppModel {
                 pairingFor = PairingRequest(server: s.server, code: s.code, problem: p, viewOnly: s.requestedViewOnly,
                                             extensionSize: s.extensionSize, hostKey: s.activeHostKey)
             } else {
-                connectError = Messages.problem(p)
+                connectError = Messages.problem(p, lan: s.server == LANEndpoint.server)
             }
         case .ended(let p):
             if !showingSession {
                 session = nil
-                if s.server == controller.address { connectError = Messages.problem(p) }
+                if s.server == controller.address { connectError = Messages.problem(p, lan: s.server == LANEndpoint.server) }
             }
         case .closed:
             if session === s { session = nil }
@@ -344,8 +366,9 @@ final class AppModel {
         showingTerminal = true
     }
 
-    func openTerminal(code: String, pairing: String? = nil, hostKey: String? = nil) {
+    func openTerminal(code input: String, pairing: String? = nil, hostKey: String? = nil) {
         cancelTerminalRetry()
+        guard let code = target(input) else { return }
         if let t = terminal(onSelectedServer: code) {
             if pairing == nil, t.phase.isActive {
                 if t.phase == .live || t.presented { showTerminal(t) }
@@ -398,12 +421,12 @@ final class AppModel {
             if p.needsPairing {
                 pairingFor = PairingRequest(server: s.server, code: code, problem: p, terminal: true)
             } else {
-                connectError = Messages.problem(p)
+                connectError = Messages.problem(p, lan: s.server == LANEndpoint.server)
             }
         case .ended(let p):
             if !showingTerminal || terminal !== s {
                 closeTerminal(s)
-                if s.server == controller.address { connectError = Messages.problem(p) }
+                if s.server == controller.address { connectError = Messages.problem(p, lan: s.server == LANEndpoint.server) }
             }
         case .closed:
             closeTerminal(s)
@@ -425,24 +448,41 @@ final class AppModel {
         for t in terminals { closeTerminal(t) }
     }
 
-    /// 链接：`airhand://connect/123456?pairing=654321`（分享控制码时可以发这样的链接，点一下就连）
+    /// 扫到、粘贴了一个局域网地址：只切到局域网页填好，连不连由用户核对之后决定
+    func prepareLAN(_ endpoint: LANEndpoint) {
+        tab = .connect
+        selectServer(LANEndpoint.server)
+        lanInput = endpoint.address
+        connectError = nil
+    }
+
+    /// 链接：`airhand://lan/192.168.1.2:4434` 只填好地址；
+    /// `airhand://connect/123456?pairing=654321`（分享控制码时可以发这样的链接，点一下就连）
     func open(_ url: URL) {
+        if let endpoint = LANEndpoint.opened(url) {
+            prepareLAN(endpoint)
+            return
+        }
         guard url.scheme == "airhand", url.host == "connect" || url.host == "c" else { return }
         let code = Code.parse(url.lastPathComponent) ?? Code.find(url.absoluteString)
         guard let code else { return }
         let pairing = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "pairing" }?.value
             .flatMap { $0.count == 6 && $0.allSatisfy(\.isNumber) ? $0 : nil }
         tab = .connect
+        // 控制码总是经服务器的
+        if settings.useLAN { selectServer(settings.selectedRelay.server) }
         connect(code: code, pairing: pairing)
     }
 
     // ───────────────────────────── 共享本机 ─────────────────────────────
 
     var sharing: Bool { hostLive?.isLive == true }
+    /// 正在经服务器共享（不只是局域网）
+    var sharingRelay: Bool { sharing && hostLive?.usesRelay == true }
 
     /// 更换控制码（没在共享时：下次共享时分配新的；配对码也换一个、配对过的全部忘掉）
     func newHostCode() {
-        if sharing {
+        if sharingRelay {
             HostCommand.send("newCode")
         } else {
             SavedHostCode.clear()
@@ -452,6 +492,36 @@ final class AppModel {
     }
 
     func forgetPaired() {
-        if sharing { HostCommand.send("forgetPaired") } else { PairingFile.forgetPaired() }
+        if sharingRelay { HostCommand.send("forgetPaired") } else { PairingFile.forgetPaired() }
+    }
+
+    /// 打开、关掉局域网共享或换端口。`seen`：用户确认时看到的状态，变了就不改
+    func setLANSharing(_ enabled: Bool, port: Int, seen: LANStore.Snapshot) {
+        do {
+            guard let next = try LANStore.shared.setSharing(settings, seen: seen, enabled: enabled, port: port) else {
+                show(L.t("share_changed"))
+                return
+            }
+            settings = next
+        } catch {
+            show(L.t("problem_failed", error.localizedDescription))
+            return
+        }
+        IPC.post(IPC.hostCommand)
+        // 广播扩展在后台，弹不出“本地网络”的询问
+        if enabled { lanAccess.request() }
+    }
+
+    /// 只对局域网共享的：断开（kickAll）、换协助码（newPairingCode）、忘掉配对过的（forgetPaired）
+    func lanCommand(_ op: String) {
+        if op == "kickAll" {
+            LANStore.shared.enqueue(HostCommand(op: op, lan: settings.lanRevision))
+        } else {
+            do { _ = try LANStore.shared.revoke(op, generation: settings.lanRevision) } catch {
+                show(L.t("problem_failed", error.localizedDescription))
+                return
+            }
+        }
+        IPC.post(IPC.hostCommand)
     }
 }

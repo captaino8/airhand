@@ -327,7 +327,8 @@ final class AccountStore {
     @MainActor
     func schedulePushDeviceMobilePref(hostKey: String?, code: String, patch: CloudDeviceSlotPref) {
         DeviceSessionPrefStore.merge(patch, code: code, hostKey: hostKey)
-        guard isSignedIn, let dev = matchesCloudDevice(hostKey: hostKey, code: code) else { return }
+        // 局域网设备的只留在本机
+        guard !LANEndpoint.ownsKey(code), isSignedIn, let dev = matchesCloudDevice(hostKey: hostKey, code: code) else { return }
         let devId = dev.id
         deviceSyncTasks[devId]?.cancel()
         let client = makeClient()

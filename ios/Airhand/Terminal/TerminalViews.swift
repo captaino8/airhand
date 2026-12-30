@@ -341,7 +341,7 @@ struct TerminalOverlay: View {
                 Button(L.t("close"), action: disconnect).buttonStyle(SecondaryButtonStyle())
             case .reconnecting(let p):
                 spinner(L.t("session_reconnecting"))
-                Text(Messages.problem(p)).font(.footnote).foregroundStyle(Theme.sub).multilineTextAlignment(.center)
+                Text(Messages.problem(p, lan: session.server == LANEndpoint.server)).font(.footnote).foregroundStyle(Theme.sub).multilineTextAlignment(.center)
                 HStack(spacing: 12) {
                     Button("立即重试") { session.retryNow() }.buttonStyle(SecondaryButtonStyle())
                     Button(L.t("close"), action: disconnect).buttonStyle(SecondaryButtonStyle())
@@ -357,7 +357,7 @@ struct TerminalOverlay: View {
             case .ended(let p), .failed(let p):
                 Image(systemName: "bolt.horizontal.circle").font(.system(size: 48)).foregroundStyle(Theme.sub)
                 Text(L.t("session_ended")).font(.title3.weight(.semibold)).foregroundStyle(.white)
-                Text(Messages.problem(p)).font(.subheadline).foregroundStyle(Theme.sub).multilineTextAlignment(.center)
+                Text(Messages.problem(p, lan: session.server == LANEndpoint.server)).font(.subheadline).foregroundStyle(Theme.sub).multilineTextAlignment(.center)
                 Button(L.t("close"), action: disconnect).buttonStyle(SecondaryButtonStyle())
             case .live, .closed:
                 EmptyView()

@@ -31,7 +31,7 @@ struct SessionOverlay: View {
                     }
                 case .reconnecting(let p):
                     spinner(L.t("session_reconnecting"))
-                    Text(Messages.problem(p)).font(.footnote).foregroundStyle(Theme.sub).multilineTextAlignment(.center)
+                    Text(Messages.problem(p, lan: session.server == LANEndpoint.server)).font(.footnote).foregroundStyle(Theme.sub).multilineTextAlignment(.center)
                     HStack(spacing: 12) {
                         button("立即重试") { session.retryNow() }
                         button(L.t("disconnect"), close)
@@ -47,7 +47,7 @@ struct SessionOverlay: View {
                 case .ended(let p), .failed(let p):
                     Image(systemName: "bolt.horizontal.circle").font(.system(size: 48)).foregroundStyle(Theme.sub)
                     Text(L.t("session_ended")).font(.title3.weight(.semibold)).foregroundStyle(.white)
-                    Text(Messages.problem(p)).font(.subheadline).foregroundStyle(Theme.sub).multilineTextAlignment(.center)
+                    Text(Messages.problem(p, lan: session.server == LANEndpoint.server)).font(.subheadline).foregroundStyle(Theme.sub).multilineTextAlignment(.center)
                     HStack(spacing: 12) {
                         if let reconnect {
                             Button("重新连接", action: reconnect).buttonStyle(PrimaryButtonStyle(enabled: true))

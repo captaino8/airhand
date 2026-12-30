@@ -236,6 +236,7 @@ final class RemoteSession {
             if s.isConnected, was?.isConnected != true { self?.signal() }
             was = s
         })
+        if client.lan { handlerIds.append(client.onNetwork { [weak self] in self?.signal() }) }
         let t = Thread { [weak self] in self?.run() }
         t.name = "airhand-session"
         t.qualityOfService = .userInteractive
@@ -344,6 +345,10 @@ final class RemoteSession {
                 if retryPlain { continue }
                 setPhase(connectedOnce ? .ended(p) : .failed(p))
                 return
+            // 局域网没有“等它上线”：断了之后隔一会儿重拨，直到用户断开。第一次就连不上的直接说明
+            case "hostUnresponsive" where client.lan && connectedOnce:
+                setPhase(.reconnecting(p))
+                sleep(LANEndpoint.redial(attempts))
             case "notConnected", "serverTimeout", "serverLost":
                 if !connectedOnce && attempts >= 3 {
                     setPhase(.failed(p))
@@ -410,7 +415,7 @@ final class RemoteSession {
         }
         if audioOn && !background { startAudio(tell: !sentAudio) } else if sentAudio { command { Commands.audio($0, false) } }
         if background { applyBackground() }
-        Log.info("connected to \(code) (\(grantName), \(grantOs))")
+        Log.info("connected to \(client.lan ? "a LAN address" : code) (\(grantName), \(grantOs))")
     }
 
     private func onHello() {

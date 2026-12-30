@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-/// 只在本机存储用，协议里仍然传六位码。
+/// 只在本机存储用，协议里仍然传六位码（局域网设备是地址）。
 func deviceKey(_ server: String, _ code: String) -> String { "\(server.lowercased())/\(code)" }
 
 /// “我的设备”里的一台设备：连接成功时自动保存，下次点一下就连
@@ -45,7 +45,8 @@ struct DeviceWatch {
         var next: [Target] = []
         var seen = Set<Int>()
         for d in devices {
-            guard !server.isEmpty, d.server?.lowercased() == server,
+            // 局域网没有服务器替我们看着设备在不在线
+            guard !server.isEmpty, server != LANEndpoint.server, d.server?.lowercased() == server,
                   Code.parse(d.code) == d.code, let code = Int(d.code),
                   d.resume.allSatisfy({ $0.isASCII && $0.isHexDigit }),
                   let resume = Resume.toJson(d.resume) as? [Int],
@@ -105,10 +106,13 @@ final class DeviceStore {
 
     /// 开始会话时记下（名称、系统、凭证、对方公钥）
     func connected(server: String, code: String, name: String, os: String, resume: String, hostKey: String?) {
+        let lan = server == LANEndpoint.server
+        // 局域网设备按规范写法的地址记，没有重连凭证
+        guard !lan || LANEndpoint(code)?.address == code else { return }
         var d = get(deviceKey(server, code)) ?? SavedDevice(code: code, name: name, server: server)
         if !name.isEmpty { d.name = name }
         if !os.isEmpty { d.hostOs = os }
-        if !resume.isEmpty { d.resume = resume }
+        if !resume.isEmpty, !lan { d.resume = resume }
         if let hostKey, !hostKey.isEmpty { d.hostKey = hostKey }
         d.lastConnected = Date().timeIntervalSince1970
         restore(d)
