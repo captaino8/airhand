@@ -180,6 +180,14 @@ class DesktopConsole extends ConsoleLink implements Backend {
     );
   }
 
+  captureShortcuts(label: string, token: number) {
+    return invoke<"captured" | "requested" | "busy" | "unavailable">("capture_shortcuts", { label, token });
+  }
+
+  releaseShortcuts(token: number) {
+    return invoke<void>("release_shortcuts", { token });
+  }
+
   setMacShortcutCapture(enabled: boolean) {
     return invoke<boolean>("set_mac_shortcut_capture", { enabled });
   }

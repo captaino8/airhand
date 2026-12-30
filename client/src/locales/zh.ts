@@ -587,6 +587,8 @@ export default {
   "shortcuts.focus": "画面有焦点时（含窗口模式）",
   "shortcuts.hint": "窗口模式下，点击画面接管 Win、Alt+Tab 等快捷键，长按 Esc 放开。仅对本次连接生效。",
   "shortcuts.hintMac": "点击画面即可原生接管 ⌘+Tab、⌘+Space、⌘+Q、Ctrl+←/→ 等系统快捷键（需辅助功能权限），按 Ctrl+Option+Esc 立即释放。",
+  "shortcuts.hintLinux": "窗口模式下，点击画面接管 Super、Alt+Tab 等快捷键，长按 Esc 放开。Wayland 上桌面可能先询问，也可能保留部分快捷键。仅对本次连接生效。",
+  "shortcuts.requested": "已请求接管 · 长按 Esc 放开",
   "shortcuts.locked": "长按 Esc 放开",
   "shortcuts.lockedMac": "Ctrl+Option+Esc 释放",
   "shortcuts.paused": "点击画面接管快捷键",

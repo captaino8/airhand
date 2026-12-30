@@ -3,7 +3,6 @@ import { setSessionOverrides } from "../lib/actions";
 import { api } from "../lib/api";
 import { useT } from "../lib/i18n";
 import { SHORTCUT_MODES } from "../lib/keyboard-lock";
-import { OS } from "../lib/platform";
 import { parseSessionOverrides, type SessionDefaults, type SessionOverrides } from "../lib/session-defaults";
 import { lookupDevicePref, store, useStore } from "../lib/store";
 
@@ -12,7 +11,7 @@ type Item = { [K in keyof SessionDefaults]: { key: K; values: readonly SessionDe
 const ITEMS: Item[] = [
   { key: "clipboard", values: [true, false] },
   ...(DESKTOP ? [{ key: "autoFullscreen", values: [true, false] } as const] : []),
-  ...(DESKTOP && (OS === "win" || OS === "mac") ? [{ key: "shortcuts", values: SHORTCUT_MODES } as const] : []),
+  ...(DESKTOP ? [{ key: "shortcuts", values: SHORTCUT_MODES } as const] : []),
 ];
 
 function useValueText() {

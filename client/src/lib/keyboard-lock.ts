@@ -3,7 +3,10 @@
 // 每个窗口一份：同一网页的不同会话共用 navigator.keyboard，弹出窗口有自己的。
 export const SHORTCUT_MODES = ["local", "fullscreen", "focus"] as const;
 export type ShortcutMode = (typeof SHORTCUT_MODES)[number];
-export type ShortcutStatus = "off" | "locked" | "failed";
+/** requested：Wayland 上向桌面请求了，桌面答不答应不知道 */
+export type ShortcutStatus = "off" | "locked" | "requested" | "failed";
+/** 不靠网页键盘锁的接管（Linux，见 linux-shortcuts.ts）。长按 Esc 时一样要放开。 */
+export type NativeHold = { held(): boolean; release(): void };
 
 type Keyboard = { lock(): Promise<void>; unlock(): void };
 const pages = new WeakMap<Document, PageFullscreen>();
@@ -29,6 +32,7 @@ class PageFullscreen {
   private status: ShortcutStatus = "off";
   private notify?: (status: ShortcutStatus) => void;
   private unbind?: () => void;
+  private native?: NativeHold;
 
   constructor(doc: Document) {
     this.doc = doc;
@@ -94,17 +98,29 @@ class PageFullscreen {
     }, () => {
       if (this.request !== request) return;
       this.request = undefined;
-      if (!this.immersive) this.releaseWindowed();
+      if (!this.immersive) this.dropWindowed();
       this.report("failed");
     });
   }
 
+  holdNative(hold: NativeHold) {
+    this.native = hold;
+    return () => { if (this.native === hold) this.native = undefined; };
+  }
+
   get windowedLocked() {
+    if (this.native?.held()) return true;
     return !this.immersive && this.windowed && this.status === "locked";
   }
 
   /** 长按 Esc 放开，到下次点击前不会再锁。 */
   releaseWindowed() {
+    this.native?.release();
+    this.dropWindowed();
+  }
+
+  /** 只管网页键盘锁的那一份：终端解绑时不能动远程画面的 native */
+  private dropWindowed() {
     if (!this.windowed) return;
     this.windowed = false;
     if (!this.immersive) void this.leave();
@@ -158,7 +174,7 @@ class PageFullscreen {
       this.unbind = undefined;
       this.notify = undefined;
       blur();
-      this.releaseWindowed();
+      this.dropWindowed();
     };
     return this.unbind;
   }

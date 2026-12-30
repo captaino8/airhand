@@ -574,6 +574,8 @@ const en: Record<MsgKey, Msg> = {
   "shortcuts.focus": "When the remote screen has focus",
   "shortcuts.hint": "In a window, click the picture to capture Win, Alt+Tab and other shortcuts. Hold Esc to release. Applies to this connection only.",
   "shortcuts.hintMac": "Click the picture to capture ⌘+Tab, ⌘+Space, ⌘+Q, Ctrl+←/→ and other macOS shortcuts (requires Accessibility permission). Press Ctrl+Option+Esc to release.",
+  "shortcuts.hintLinux": "In a window, click the picture to capture Super, Alt+Tab and other shortcuts. Hold Esc to release. On Wayland your desktop may ask first or keep some shortcuts. Applies to this connection only.",
+  "shortcuts.requested": "Shortcuts requested · hold Esc to release",
   "shortcuts.locked": "Hold Esc to release",
   "shortcuts.lockedMac": "Ctrl+Option+Esc to release",
   "shortcuts.paused": "Click the picture to capture shortcuts",

@@ -914,6 +914,9 @@ export interface Backend {
   setWindowFullscreen(on: boolean): Promise<void>;
   /** 窗口退出了全屏（例如按了系统快捷键） */
   onWindowFullscreenExit(cb: () => void): () => void;
+  /** Linux 桌面版：窗口 `label` 接管系统快捷键（见 src-tauri/src/shortcuts.rs）。`token` 区分是哪一次绑定 */
+  captureShortcuts?(label: string, token: number): Promise<"captured" | "requested" | "busy" | "unavailable">;
+  releaseShortcuts?(token: number): Promise<void>;
   /** macOS 桌面版原生 CGEventTap 系统快捷键捕获（见 src-tauri/src/custom/mac_shortcuts.rs） */
   setMacShortcutCapture?(enabled: boolean): Promise<boolean>;
   onMacShortcutKey?(cb: (ev: MacForwardedKey) => void): () => void;

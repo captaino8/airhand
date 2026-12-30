@@ -45,6 +45,8 @@ mod single_instance;
 #[cfg(any(target_os = "linux", test))]
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod serve;
+#[cfg(target_os = "linux")]
+mod shortcuts;
 pub mod status;
 mod sysinfo;
 mod theme;
@@ -1190,6 +1192,26 @@ fn clipboard_text() -> Result<String, Problem> {
     clipboard::get_text().map_err(|_| Problem::NoClipboardText)
 }
 
+/// Linux：窗口 `label` 接管系统快捷键（见 [`shortcuts`]）。别的系统不用它
+#[tauri::command]
+fn capture_shortcuts(app: AppHandle, label: String, token: u32) -> serde_json::Value {
+    #[cfg(target_os = "linux")]
+    return serde_json::json!(shortcuts::acquire(&app, &label, token));
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (app, label, token);
+        serde_json::json!("unavailable")
+    }
+}
+
+#[tauri::command]
+fn release_shortcuts(token: u32) {
+    #[cfg(target_os = "linux")]
+    shortcuts::release(token);
+    #[cfg(not(target_os = "linux"))]
+    let _ = token;
+}
+
 /// macOS 原生系统快捷键捕获（CGEventTap，见 `custom::mac_shortcuts`）
 #[tauri::command]
 fn set_mac_shortcut_capture(app: AppHandle, enabled: bool) -> Result<bool, Problem> {
@@ -1456,6 +1478,8 @@ pub fn run() {
             app_action,
             clipboard_text,
             set_fullscreen,
+            capture_shortcuts,
+            release_shortcuts,
             set_mac_shortcut_capture,
             custom::commands::custom_account_status,
             custom::commands::custom_account_login,

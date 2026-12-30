@@ -68,7 +68,7 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
         </span>
         <div className="tb-right">
           {live && st.direct !== null && <RouteIndicator direct={st.direct} route={st.route} target={p} popout lan={s.server === LAN} />}
-          <SystemShortcuts s={s} screen={p.screen} fullscreen={fullscreen} />
+          <SystemShortcuts s={s} screen={p.screen} fullscreen={fullscreen} label={p.label} />
           <AnnotationToggle s={s} screen={p.screen} />
         </div>
         <ToolbarControls fullscreen={fullscreen} target={p} onToggle={() => void p.setFullscreen(!fullscreen)}>

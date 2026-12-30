@@ -153,6 +153,9 @@ libaom-sys = { version = "0.18.1", default-features = false, features = ["av1_en
 libc = "0.2"
 # 和 Tauri（gtk 0.18）用同一个版本：全屏时暂停 webview 上的信号处理函数（见 fullscreen.rs）
 glib = "0.18"
+# 控制端接管系统快捷键（见 shortcuts.rs）：同样和 Tauri 用一个版本
+gtk = "0.18"
+gdkwayland-sys = "0.18"
 # Wayland 被控端：通过桌面门户（GDBus）申请共享屏幕和键鼠权限；管线用 GStreamer 的 pipewiresrc
 gio = "0.18"
 # 通过 RemoteDesktop.ConnectToEIS 返回的套接字发送输入，不依赖系统 libei
@@ -230,6 +233,9 @@ objc2-video-toolbox = { version = "0.3", default-features = false, features = [
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dev-dependencies]
 tempfile = "3"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+gdkx11 = "0.18"
 
 [profile.release]
 opt-level = 3
