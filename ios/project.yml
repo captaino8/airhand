@@ -68,6 +68,7 @@ targets:
           UIColorName: LaunchBackground
         UIApplicationSupportsIndirectInputEvents: true
         CADisableMinimumFrameDurationOnPhone: true
+        UIBackgroundModes: [audio]
         UIRequiresFullScreen: false
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: false

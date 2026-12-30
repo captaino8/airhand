@@ -163,6 +163,8 @@ final class RemoteSession {
     @ObservationIgnored private var background = false
     /// 远程画面不在屏幕上（回到了首页）：降到 5 fps，声音照常
     @ObservationIgnored private var hidden = false
+    /// 系统画中画（PiP）小窗正在运行：退后台时继续保持流畅视频流
+    private(set) var pipActive = false
     @ObservationIgnored private var connectedOnce = false
     @ObservationIgnored private var handle: Int64 = 0
     @ObservationIgnored private var sid: Int64 = -1
@@ -717,7 +719,13 @@ final class RemoteSession {
         var q = quality
         q.maxShort = decodableMaxShort(q)
         q.autoResolution = false
-        if background { q.fps = 2 } else if hidden { q.fps = min(q.fps, 5) }
+        if background && pipActive {
+            q.fps = min(q.fps, 30)
+        } else if background {
+            q.fps = 2
+        } else if hidden {
+            q.fps = min(q.fps, 5)
+        }
         return q
     }
 
@@ -1192,7 +1200,13 @@ final class RemoteSession {
         sendSettings()
     }
 
-    /// 画面不在屏幕上（应用切到后台）：降到很低的帧率，回来时恢复
+    func setPiPActive(_ active: Bool) {
+        if pipActive == active { return }
+        pipActive = active
+        applyBackground()
+    }
+
+    /// 画面不在屏幕上（应用切到后台）：降到很低的帧率（画中画小窗期间保持流式更新），回来时极速恢复并立即唤醒重连
     func setBackground(_ bg: Bool) {
         if background == bg { return }
         background = bg
@@ -1202,13 +1216,19 @@ final class RemoteSession {
     private func applyBackground() {
         sendSettings()
         if background {
-            stopAudio()
             stopMic()
+            if !pipActive { stopAudio() }
         } else if audioOn {
             startAudio()
         }
-        // 回到前台：系统可能已经让解码器失效了，从关键帧重新开始
-        if !background { decoder.restart() }
+        // 回到前台：若断线等待中则立即唤醒重连；若仍在会话中则重建解码器并强制立刻要关键帧，避免黑屏干等
+        if !background {
+            if case .reconnecting = phase { signal() }
+            else if case .waitingHost = phase { signal() }
+            else if phase == .live {
+                decoder.restart()
+            }
+        }
     }
 
     func close() {

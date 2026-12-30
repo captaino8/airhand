@@ -170,6 +170,28 @@ final class SessionTests: XCTestCase {
         XCTAssertEqual(collapsed.videoRect.midX, iphone16Pro.midX, accuracy: 0.5)
     }
 
+    @MainActor
+    func testPrecisionLoupeStaysInsideBoundsAndPersistsSettings() throws {
+        var settings = try JSONDecoder().decode(AppSettings.self, from: Data("{}".utf8))
+        XCTAssertFalse(settings.autoPiP)
+        XCTAssertTrue(settings.precisionLoupe)
+        settings.autoPiP = true
+        settings.precisionLoupe = false
+        let decoded = try JSONDecoder().decode(AppSettings.self, from: JSONEncoder().encode(settings))
+        XCTAssertTrue(decoded.autoPiP)
+        XCTAssertFalse(decoded.precisionLoupe)
+
+        let loupe = PrecisionLoupeView()
+        let bounds = CGRect(x: 0, y: 0, width: 852, height: 393)
+        let content = CGRect(x: 100, y: 0, width: 698, height: 393)
+        // 手指贴近顶部边缘时，放大镜应自动翻到下方并保持在屏幕内
+        loupe.update(at: CGPoint(x: 120, y: 20), contentRect: content, in: bounds)
+        XCTAssertFalse(loupe.isHidden)
+        XCTAssertGreaterThan(loupe.center.y, 20)
+        XCTAssertGreaterThanOrEqual(loupe.frame.minY, bounds.minY)
+        XCTAssertLessThanOrEqual(loupe.frame.maxY, bounds.maxY)
+    }
+
     /// 回到首页只撤下显示层；再打开同一会话时，新画面也要能撤掉等待遮罩。
     @MainActor
     func testFirstFrameAfterReturningHome() throws {

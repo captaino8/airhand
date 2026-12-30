@@ -50,6 +50,8 @@ final class VideoDecoder {
     private let onTooLarge: (Codec, Int, Int) -> Void
 
     private var layer: AVSampleBufferDisplayLayer?
+    private var loupeLayer: AVSampleBufferDisplayLayer?
+    private var lastSampleBuffer: CMSampleBuffer?
     private var session: VTDecompressionSession?
     private var format: CMVideoFormatDescription?
     private var config: (codec: Codec, w: Int, h: Int, params: [Data])?
@@ -87,10 +89,24 @@ final class VideoDecoder {
             if self.released || self.layer === l { return }
             self.layer = l
             self.onFirstFrame = onFirstFrame
+            self.lastSampleBuffer = nil
             self.dropPending()
             self.releaseSession()
             self.needKey = true
             if l != nil { self.askKeyframe(force: true) }
+        }
+    }
+
+    /// 绑定或解绑精准放大镜使用的副显示层（零拷贝共享解码帧；挂上时立即补一帧缓存，静止画面也能秒出）
+    func setLoupeLayer(_ l: AVSampleBufferDisplayLayer?) {
+        queue.async {
+            if self.released || self.loupeLayer === l { return }
+            self.loupeLayer = l
+            if let l, let sb = self.lastSampleBuffer {
+                let r = l.sampleBufferRenderer
+                if r.status == .failed { r.flush() }
+                r.enqueue(sb)
+            }
         }
     }
 
@@ -124,6 +140,8 @@ final class VideoDecoder {
         queue.async {
             self.released = true
             self.layer = nil
+            self.loupeLayer = nil
+            self.lastSampleBuffer = nil
             self.onFirstFrame = nil
             self.dropPending()
             self.releaseSession()
@@ -350,9 +368,15 @@ final class VideoDecoder {
             // 声音停了或时钟调整后，新帧可能先到显示时间，不能再倒退到旧帧。
             guard serial > self.lastDisplayed, self.layer === layer else { return }
             self.lastDisplayed = serial
+            self.lastSampleBuffer = sb
             let r = layer.sampleBufferRenderer
             if r.status == .failed { r.flush() }
             r.enqueue(sb)
+            if let ll = self.loupeLayer {
+                let lr = ll.sampleBufferRenderer
+                if lr.status == .failed { lr.flush() }
+                lr.enqueue(sb)
+            }
             if let notify = self.onFirstFrame {
                 self.onFirstFrame = nil
                 DispatchQueue.main.async(execute: notify)

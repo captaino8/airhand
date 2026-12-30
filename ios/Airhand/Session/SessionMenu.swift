@@ -7,6 +7,9 @@ struct SessionMenuActions {
     var unlock: (() -> Void)? = nil
     var toggleVirtualMouse: (() -> Void)? = nil
     var toggleScrollBar: (() -> Void)? = nil
+    var togglePiP: (() -> Void)? = nil
+    var toggleLoupe: (() -> Void)? = nil
+    var setZoom: ((CGFloat) -> Void)? = nil
     var fit: () -> Void
     var rotate: (() -> Void)?
     var files: () -> Void
@@ -46,6 +49,34 @@ struct SessionMenu: View {
                         .disabled(locked || session.viewOnlyPending || session.phase != .live)
                     }
                     tiles
+                    if let setZoom = actions.setZoom {
+                        HStack(spacing: 8) {
+                            Text("快速缩放")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(Theme.sub)
+                            Spacer(minLength: 4)
+                            ForEach([(CGFloat(1.0), "适应"), (CGFloat(1.5), "150%"), (CGFloat(2.2), "220%")], id: \.1) { scale, title in
+                                let active = abs(ui.zoomScale - scale) < 0.15
+                                Button {
+                                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                    setZoom(scale)
+                                } label: {
+                                    Text(title)
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(active ? .white : Theme.text)
+                                        .padding(.horizontal, 11)
+                                        .padding(.vertical, 6)
+                                        .background(active ? Theme.c2 : Theme.card, in: Capsule())
+                                        .overlay(Capsule().stroke(active ? Theme.c3.opacity(0.6) : Theme.stroke, lineWidth: 1))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Theme.stroke, lineWidth: 1))
+                    }
                     if computer && !session.viewOnly {
                         scrollQuickCard
                     }
@@ -231,6 +262,12 @@ struct SessionMenu: View {
             }
             if let toggleScroll = actions.toggleScrollBar {
                 tile("arrow.up.arrow.down.circle.fill", "单指滚轮条", on: ui.edgeScrollBarOn) { toggleScroll() }
+            }
+            if let togglePiP = actions.togglePiP {
+                tile("pip.enter", session.pipActive ? "退出小窗" : "小窗监看", on: session.pipActive) { togglePiP() }
+            }
+            if let toggleLoupe = actions.toggleLoupe {
+                tile("scope", "精准放大镜", on: app.settings.precisionLoupe) { toggleLoupe() }
             }
             tile(session.audioOn ? "speaker.wave.2.fill" : "speaker.slash", L.t("menu_sound"), on: session.audioOn) {
                 session.setAudio(!session.audioOn)

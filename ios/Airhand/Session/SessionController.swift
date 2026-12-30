@@ -225,6 +225,9 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private var shortcutsInputView: UIInputView!
     private let clipboardSync = IOSClipboardCoordinator()
     private let photoPickerSender = PhotoPickerSender()
+    private var pipController: SessionPiPController?
+    private let precisionLoupe = PrecisionLoupeView()
+    private var loupeActive = false
 
     private var zoom: CGFloat = 1
     private var wasExtending = false
@@ -317,6 +320,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     override func viewDidLoad() {
         super.viewDidLoad()
         view.addSubview(video)
+        view.addSubview(precisionLoupe)
         cursorLayer.zPosition = 10
         cursorLayer.isHidden = true
         cursorLayer.magnificationFilter = .nearest
@@ -506,6 +510,23 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         gamepads.onRefused = { [weak self] in self?.gamepadRefused() }
         gamepads.onScreenIdle = { [weak self] in self?.screenPadIdle() }
 
+        if SessionPiPController.isSupported {
+            let pip = SessionPiPController(displayLayer: video.displayLayer)
+            pip.autoStartFromInline = app.settings.autoPiP
+            pip.onStateChanged = { [weak self] active in
+                DispatchQueue.main.async {
+                    self?.session.setPiPActive(active)
+                }
+            }
+            pip.onRestore = { [weak self] done in
+                DispatchQueue.main.async {
+                    self?.app.showingSession = true
+                    done(true)
+                }
+            }
+            pipController = pip
+        }
+
         observe { [weak self] in self?.sessionChanged() }
         observe { [weak self] in self?.gameChanged() }
         observe { [weak self] in self?.gamepadsChanged() }
@@ -566,6 +587,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             self?.ui.hasVideo = true
             self?.updateOverlay()
         }
+        view.bringSubviewToFront(precisionLoupe)
         becomeFirstResponder()
         onScreen = true
         updateIdleTimer()
@@ -638,7 +660,10 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         if UIDevice.current.userInterfaceIdiom == .phone {
             UIDevice.current.endGeneratingDeviceOrientationNotifications()
         }
-        session.decoder.setLayer(nil)
+        hidePrecisionLoupe()
+        if pipController?.isActive != true {
+            session.decoder.setLayer(nil)
+        }
     }
 
     /// 观察 RemoteSession / AppModel 的变化（UIKit 里用 Observation）
@@ -1176,6 +1201,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             doubleTapKeyboard: doubleTapKb,
             onKeyboard: { [weak self] in self?.toggleKeyboard() },
             onMenu: { [weak self] in self?.openMenu() },
+            onCycleZoom: { [weak self] in self?.cycleQuickZoom() },
             onRotate: { [weak self] in self?.rotate() },
             onWheel: { [weak self] dx, dy in self?.wheel(dx, dy) },
             onLayoutChange: { [weak self] in
@@ -1283,6 +1309,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     /// 取消拖动、长按、惯性滚动和仍按着的鼠标键。这之后才到的移动和松手不再属于画面。
     private func cancelInput() {
+        hidePrecisionLoupe()
         gestures.cancel()
         activeTouches.removeAll()
         touchIds.removeAll()
@@ -1324,8 +1351,18 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
                     gestures.pointerDown(p(t), activeTouches.values.map(p), ms)
                 }
             }
+            if activeTouches.count == 1, let only = activeTouches.values.first {
+                updatePrecisionLoupeIfNeeded(at: only.location(in: view))
+            } else {
+                hidePrecisionLoupe()
+            }
         case .moved:
             gestures.move(activeTouches.values.map(p), ms)
+            if activeTouches.count == 1, let only = activeTouches.values.first {
+                updatePrecisionLoupeIfNeeded(at: only.location(in: view))
+            } else {
+                hidePrecisionLoupe()
+            }
         case .ended:
             for t in fingers {
                 activeTouches[ObjectIdentifier(t)] = nil
@@ -1333,14 +1370,72 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
                 if remaining == 0 { gestures.up(p(t), ms) } else { gestures.pointerUp(p(t), remaining: remaining, ms) }
                 touchIds[ObjectIdentifier(t)] = nil
             }
+            if activeTouches.isEmpty { hidePrecisionLoupe() }
         default:
             for t in fingers {
                 activeTouches[ObjectIdentifier(t)] = nil
                 touchIds[ObjectIdentifier(t)] = nil
             }
             if activeTouches.isEmpty { gestures.cancel() }
+            hidePrecisionLoupe()
         }
         if activeTouches.isEmpty { touchIds.removeAll() }
+    }
+
+    private func updatePrecisionLoupeIfNeeded(at point: CGPoint) {
+        let shouldShow = app.settings.precisionLoupe
+            && !session.viewOnly
+            && !session.os.isPhone
+            && session.phase == .live
+            && (wingLeftButtonHeld || ui.effectiveMode == "touch")
+        guard shouldShow else {
+            hidePrecisionLoupe()
+            return
+        }
+        if !loupeActive {
+            loupeActive = true
+            session.decoder.setLoupeLayer(precisionLoupe.displayLayer)
+        }
+        view.bringSubviewToFront(precisionLoupe)
+        precisionLoupe.update(at: point, contentRect: contentRect, in: view.bounds)
+    }
+
+    private func hidePrecisionLoupe() {
+        guard loupeActive || !precisionLoupe.isHidden else { return }
+        loupeActive = false
+        precisionLoupe.isHidden = true
+        session.decoder.setLoupeLayer(nil)
+    }
+
+    /// 快捷缩放循环：适应 (1.0×) → 1.6× → 2.4× → 适应
+    private func cycleQuickZoom() {
+        let target: CGFloat = zoom < 1.3 ? 1.6 : (zoom < 2.1 ? 2.4 : 1.0)
+        setZoomLevel(target)
+    }
+
+    /// 一步切到目标缩放倍率（1.0 为 1:1 适应屏幕）
+    private func setZoomLevel(_ target: CGFloat) {
+        if target <= 1.05 {
+            fitScreen()
+            return
+        }
+        if keyboardHeight > 0 { userAdjustedDuringKeyboard = true }
+        zoom = min(max(target, 1), 6)
+        offset = .zero
+        layoutVideo()
+        zoomChanged()
+    }
+
+    private func togglePiP() {
+        guard let pip = pipController else {
+            app.show("当前设备不支持画中画小窗")
+            return
+        }
+        if pip.isActive {
+            pip.stop()
+        } else if !pip.start() {
+            app.show("画中画暂未就绪，请待画面加载完成后重试")
+        }
     }
 
     // ── Gestures.Out ──
@@ -1766,6 +1861,13 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             unlock: !session.os.isPhone && !session.viewOnly ? { [weak self] in self?.dismissThen { self?.openUnlockSheet() } } : nil,
             toggleVirtualMouse: !session.os.isPhone && !session.viewOnly ? { [weak self] in self?.dismissThen { self?.toggleVirtualMouse() } } : nil,
             toggleScrollBar: !session.os.isPhone && !session.viewOnly && !isLandscape ? { [weak self] in self?.dismissThen { self?.toggleEdgeScrollBar() } } : nil,
+            togglePiP: SessionPiPController.isSupported ? { [weak self] in self?.dismissThen { self?.togglePiP() } } : nil,
+            toggleLoupe: !session.os.isPhone && !session.viewOnly ? { [weak self] in
+                guard let self else { return }
+                self.app.settings.precisionLoupe.toggle()
+                self.app.show(self.app.settings.precisionLoupe ? "已开启精准放大镜" : "已关闭精准放大镜")
+            } : nil,
+            setZoom: { [weak self] scale in self?.dismissThen { self?.setZoomLevel(scale) } },
             fit: { [weak self] in self?.dismissThen { self?.fitScreen() } },
             rotate: UIDevice.current.userInterfaceIdiom == .phone ? { [weak self] in self?.dismissThen { self?.rotate() } } : nil,
             files: { [weak self] in self?.dismissThen { self?.pickFiles() } },

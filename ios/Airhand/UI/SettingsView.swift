@@ -111,6 +111,22 @@ struct SettingsView: View {
                                 .font(.caption).foregroundStyle(Theme.sub)
                         }
                     }
+                    Toggle(isOn: $app.settings.precisionLoupe) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("精准放大镜")
+                            Text("按住左键拖拽或直触精点时在手指上方弹出 2.4× 局部放大镜")
+                                .font(.caption).foregroundStyle(Theme.sub)
+                        }
+                    }
+                    if SessionPiPController.isSupported {
+                        Toggle(isOn: $app.settings.autoPiP) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("退后台自动画中画（PiP）")
+                                Text("切回桌面或其他 App 时自动缩成悬浮小窗持续监看远端画面")
+                                    .font(.caption).foregroundStyle(Theme.sub)
+                            }
+                        }
+                    }
                     Picker(L.t("codec"), selection: $app.settings.codec) {
                         Text(L.t("codec_auto")).tag("")
                         ForEach(VideoDecoder.decodable) { c in Text(c.label).tag(c.wire) }

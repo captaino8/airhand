@@ -501,6 +501,7 @@ struct LandscapeRightWing: View {
     let doubleTapKeyboard: Bool
     let onKeyboard: () -> Void
     let onMenu: () -> Void
+    let onCycleZoom: () -> Void
     let onRotate: () -> Void
     let onWheel: (Int, Int) -> Void
     var onLayoutChange: (() -> Void)? = nil
@@ -587,6 +588,24 @@ struct LandscapeRightWing: View {
                         .fill(Color.white.opacity(0.16))
                         .frame(width: 22, height: 1)
                         .padding(.vertical, 1)
+
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        ping()
+                        onCycleZoom()
+                    } label: {
+                        VStack(spacing: 1) {
+                            Image(systemName: ui.zoomScale > 1.05 ? "minus.magnifyingglass" : "plus.magnifyingglass")
+                                .font(.system(size: 12, weight: .semibold))
+                            Text(ui.zoomScale > 1.05 ? String(format: "%.1f×", ui.zoomScale) : "缩放")
+                                .font(.system(size: 8.5, weight: .bold))
+                                .fixedSize(horizontal: true, vertical: false)
+                        }
+                        .foregroundStyle(ui.zoomScale > 1.05 ? .white : Theme.text)
+                        .frame(width: 34, height: 32)
+                        .background(ui.zoomScale > 1.05 ? Theme.c2.opacity(0.92) : Color.white.opacity(0.10), in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
 
                     if showRotate {
                         Button {

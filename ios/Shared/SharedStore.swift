@@ -131,6 +131,10 @@ struct AppSettings: Codable, Equatable {
     var twoFingerDoubleTapZoom: Bool = false
     /// 三指左右滑切换远端桌面空间
     var threeFingerSwipeDesktop: Bool = false
+    /// 切到后台时自动开启系统画中画（PiP）小窗监看
+    var autoPiP: Bool = false
+    /// 精准放大镜：按住左键拖拽或直触精点时在手指上方弹出 2.4× 局部放大镜
+    var precisionLoupe: Bool = true
     var audio: Bool = true
     var avSync: Bool = false
     var navKeys: Bool = true
@@ -181,6 +185,8 @@ struct AppSettings: Codable, Equatable {
         doubleTapDrag = (try? c.decode(Bool.self, forKey: .doubleTapDrag)) ?? d.doubleTapDrag
         twoFingerDoubleTapZoom = (try? c.decode(Bool.self, forKey: .twoFingerDoubleTapZoom)) ?? d.twoFingerDoubleTapZoom
         threeFingerSwipeDesktop = (try? c.decode(Bool.self, forKey: .threeFingerSwipeDesktop)) ?? d.threeFingerSwipeDesktop
+        autoPiP = (try? c.decode(Bool.self, forKey: .autoPiP)) ?? d.autoPiP
+        precisionLoupe = (try? c.decode(Bool.self, forKey: .precisionLoupe)) ?? d.precisionLoupe
         audio = (try? c.decode(Bool.self, forKey: .audio)) ?? d.audio
         avSync = (try? c.decode(Bool.self, forKey: .avSync)) ?? d.avSync
         navKeys = (try? c.decode(Bool.self, forKey: .navKeys)) ?? d.navKeys
