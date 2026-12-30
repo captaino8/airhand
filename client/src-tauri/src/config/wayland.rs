@@ -64,6 +64,13 @@ pub fn current() -> Mode {
     *MODE.lock().unwrap()
 }
 
+/// 本机用户在前台被控端的终端里明确允许（见 `crate::serve`）。只改这次运行，不写配置文件：
+/// 临时的虚拟桌面不能改变下次登录实体桌面时的授权方式。
+#[cfg(target_os = "linux")]
+pub(crate) fn allow_wlr_for_this_run() {
+    *MODE.lock().unwrap() = Mode::Wlr;
+}
+
 pub fn set(mode: Mode) -> Result<()> {
     let mut current = MODE.lock().unwrap();
     if *current != mode {

@@ -39,6 +39,9 @@ mod metal;
 mod pointer;
 mod popout;
 mod single_instance;
+#[cfg(any(target_os = "linux", test))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod serve;
 pub mod status;
 mod sysinfo;
 mod theme;
@@ -1230,7 +1233,16 @@ pub fn run() {
     if let Some(code) = host::virtual_display::cli() {
         std::process::exit(code);
     }
-    init_logging();
+    // Linux：只在终端里运行被控端，不碰 GTK / WebView（见 serve）
+    #[cfg(target_os = "linux")]
+    if std::env::args_os().skip(1).eq(["--serve"]) {
+        if let Err(e) = serve::run() {
+            eprintln!("airhand: {e:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    init_logging("info,quinn=warn,quinn_proto=warn");
     // Windows：为所有用户安装的 Airhand 由系统服务运行被控端；仅为当前用户安装的（没有系统服务）和调试构建直接运行时
     // 一样，被控端在本进程里运行。发布版没有安装时不能运行，提示运行安装程序
     #[cfg(windows)]
@@ -1795,9 +1807,9 @@ fn record_login_item(s: login_item::State) {
     }
 }
 
-fn init_logging() {
+fn init_logging(default: &str) {
     let filter = tracing_subscriber::EnvFilter::try_from_env("AIRHAND_LOG")
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info,quinn=warn,quinn_proto=warn"));
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(default));
     // 只输出到 stderr，绝不写日志文件
     let _ = tracing_subscriber::fmt()
         .with_env_filter(filter)

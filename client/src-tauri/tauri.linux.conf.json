@@ -2,12 +2,14 @@
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
     "targets": ["deb"],
+    "longDescription": "Airhand is a high-performance, low-latency remote desktop built on QUIC. The screen is encoded on the GPU (AV1 / HEVC / H.264) at up to 120 fps, playback skips to the latest frame when the network slows down instead of letting lag pile up, and the mouse pointer is drawn locally. One program is both the host and the controller: control several computers at once, with audio and clipboard sync. Run airhand-headless to share a private virtual desktop on a computer without a monitor. It needs optional packages: xvfb, xauth, x11-utils, openbox, xterm, dbus-daemon and util-linux for X11, or sway, foot, jq and dbus-daemon for Wayland.",
     "resources": {
       "licenses/libaom.txt": "licenses/libaom.txt"
     },
     "linux": {
       "deb": {
         "preRemoveScript": "linux/prerm",
+        "files": { "/usr/bin/airhand-headless": "linux/airhand-headless.sh" },
         "depends": [
           "libpulse0",
           "libxkbcommon0",

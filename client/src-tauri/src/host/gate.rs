@@ -19,6 +19,19 @@ use crate::status::StatusHub;
 static VIEW_ONLY: LazyLock<watch::Sender<bool>> =
     LazyLock::new(|| watch::Sender::new(config::settings().host_view_only));
 
+/// 前台被控端（`airhand --serve`）在终端里显示有人请求配对。图形界面不用它
+#[cfg(target_os = "linux")]
+static PAIRING_WATCH: std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<()>> =
+    std::sync::OnceLock::new();
+
+/// 只能调用一次
+#[cfg(target_os = "linux")]
+pub(crate) fn watch_pairing() -> tokio::sync::mpsc::UnboundedReceiver<()> {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let _ = PAIRING_WATCH.set(tx);
+    rx
+}
+
 pub struct DesktopGate {
     identity: Identity,
     pairing: Pairing,
@@ -156,7 +169,12 @@ impl Gate for DesktopGate {
     }
 
     fn begin_pairing(&self) -> Option<Box<dyn PairingAttempt + '_>> {
-        self.pairing.begin()
+        let attempt = self.pairing.begin()?;
+        #[cfg(target_os = "linux")]
+        if let Some(watch) = PAIRING_WATCH.get() {
+            let _ = watch.send(());
+        }
+        Some(attempt)
     }
 
     fn is_known(&self, key: &PublicKey) -> bool {
