@@ -85,6 +85,7 @@ struct AppSettings: Codable, Equatable {
     var scrollSpeed: Double = 1.0
     /// 画面右侧单指专用滚轮条
     var edgeScrollBar: Bool = false
+    var doubleTapKeyboard: Bool = false
     /// 触控板双击不松手拖拽
     var doubleTapDrag: Bool = true
     /// 双指双击快速缩放（关闭时双指右键零延迟）
@@ -128,6 +129,7 @@ struct AppSettings: Codable, Equatable {
         followPhoneOrientation = (try? c.decode(Bool.self, forKey: .followPhoneOrientation)) ?? d.followPhoneOrientation
         naturalScroll = (try? c.decode(Bool.self, forKey: .naturalScroll)) ?? d.naturalScroll
         scrollSpeed = (try? c.decode(Double.self, forKey: .scrollSpeed)).flatMap { (0.4...2.5).contains($0) ? $0 : nil } ?? d.scrollSpeed
+        doubleTapKeyboard = (try? c.decode(Bool.self, forKey: .doubleTapKeyboard)) ?? d.doubleTapKeyboard
         edgeScrollBar = (try? c.decode(Bool.self, forKey: .edgeScrollBar)) ?? d.edgeScrollBar
         doubleTapDrag = (try? c.decode(Bool.self, forKey: .doubleTapDrag)) ?? d.doubleTapDrag
         twoFingerDoubleTapZoom = (try? c.decode(Bool.self, forKey: .twoFingerDoubleTapZoom)) ?? d.twoFingerDoubleTapZoom

@@ -77,6 +77,12 @@ struct SettingsView: View {
                         Text("标准 (1.0×)").tag(1.0)
                         Text("快速 (1.6×)").tag(1.6)
                     }
+                    Toggle(isOn: $app.settings.doubleTapKeyboard) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(L.t("double_tap_keyboard"))
+                            Text(L.t("double_tap_keyboard_desc")).font(.caption).foregroundStyle(Theme.sub)
+                        }
+                    }
                     Toggle(isOn: $app.settings.edgeScrollBar) {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("右侧单指滚轮条（竖屏）")

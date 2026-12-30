@@ -511,6 +511,7 @@ const en: Record<MsgKey, Msg> = {
   "shortcuts.hintMac": "Click the picture to capture ⌘+Tab, ⌘+Space, ⌘+Q, Ctrl+←/→ and other macOS shortcuts (requires Accessibility permission). Press Ctrl+Option+Esc to release.",
   "shortcuts.locked": "Hold Esc to release",
   "shortcuts.lockedMac": "Ctrl+Option+Esc to release",
+  "shortcuts.paused": "Click the picture to capture shortcuts",
   "shortcuts.failed": "Can't capture system shortcuts",
   "session.swapCtrlCommand": "Swap Ctrl and ⌘ Command",
   "session.swapCtrlCommandWindowsHint": "When on, ⌘C sends Ctrl+C and Control acts as the Win key.",

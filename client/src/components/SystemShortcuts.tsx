@@ -48,9 +48,11 @@ export function SystemShortcuts({ s, screen, fullscreen }: {
     return pageFullscreen(screen.ownerDocument).bind(screen, mode, setStatus);
   }, [s, screen, mode, fullscreen]);
 
-  if (fullscreen || mode !== "focus" || status === "off") return null;
+  // 接管失败在全屏时也要说；窗口模式暂停后，说清楚怎么恢复。
+  if (mode === "local" || (status !== "failed" && (fullscreen || mode !== "focus"))) return null;
   const lockedKey = NATIVE_MAC ? "shortcuts.lockedMac" : "shortcuts.locked";
   const hintKey = NATIVE_MAC ? "shortcuts.hintMac" : "shortcuts.hint";
+  if (status === "off") return <span className="badge muted" role="status" title={t(hintKey)}><IconKeyboard size={15} />{t("shortcuts.paused")}</span>;
   return status === "locked" ? (
     <span className="badge" role="status" title={t(hintKey)}><IconKeyboard size={15} />{t(lockedKey)}</span>
   ) : (

@@ -393,7 +393,14 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         keyField.inputAccessoryView = accessoryContainer
         view.addSubview(keyField)
 
-        menuButton.onTap = { [weak self] in self?.openMenu() }
+        menuButton.onTap = { [weak self] in
+            guard let self, !self.menuOpen else { return }
+            self.openMenu()
+        }
+        menuButton.onKeyboard = { [weak self] in
+            guard let self, self.session.phase == .live, !self.session.viewOnly, !self.menuOpen else { return }
+            self.toggleKeyboard()
+        }
         view.addSubview(menuButton)
 
         bannerHost = UIHostingController(rootView: SessionBanner(
@@ -664,6 +671,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         edgeScrollStrip.isHidden = !showStrip
         if !showStrip { edgeScrollStrip.stopFling() }
         ui.edgeScrollBarOn = app.settings.edgeScrollBar
+        menuButton.doubleTapEnabled = app.settings.doubleTapKeyboard && !session.viewOnly
         updateMode()
         updateOrientation()
         updateNavBar()
@@ -2061,6 +2069,14 @@ final class FilePickerDelegate: NSObject, UIDocumentPickerDelegate {
 /// 松手后贴到左 / 右边，闲置后收成一条线。细线也可以直接点按、拖动。
 final class FloatingMenuButton: UIView {
     var onTap: () -> Void = {}
+    var onKeyboard: () -> Void = {}
+    /// 双击开关键盘。打开时单击要等一会儿，确认不是双击。
+    var doubleTapEnabled = false
+    private var pendingTap: Task<Void, Never>?
+    /// 这次触摸从细线（而不是展开的圆钮）开始：横着往里滑是打开菜单，不是搬动
+    private var fromLine = false
+    /// 细线到屏幕物理边缘的距离（横屏的刘海、圆角）。这一段也算热区，不会点到远程画面。
+    private var edgeInset: CGFloat = 0
     var menuOpen = false { didSet { resetIdleTimer() } }
     var capturesMouse: Bool { hovered || grab != nil || menuOpen }
     private let icon = UIImageView(image: UIImage(systemName: "circle.grid.2x2.fill"))
@@ -2094,6 +2110,16 @@ final class FloatingMenuButton: UIView {
         accessibilityLabel = L.t("menu_more")
         isAccessibilityElement = true
         accessibilityTraits = .button
+        accessibilityCustomActions = [
+            UIAccessibilityCustomAction(name: L.t("menu_swap_edge")) { [weak self] _ in
+                guard let self else { return false }
+                self.right.toggle()
+                UserDefaults.standard.set(self.right, forKey: "menu.right")
+                self.layoutIn(self.area)
+                self.setNeedsLayout()
+                return true
+            }
+        ]
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -2102,6 +2128,7 @@ final class FloatingMenuButton: UIView {
         didSet {
             guard oldValue != isHidden else { return }
             hovered = false
+            if isHidden { pendingTap?.cancel(); pendingTap = nil }
             resetIdleTimer()
         }
     }
@@ -2144,7 +2171,7 @@ final class FloatingMenuButton: UIView {
         super.layoutSubviews()
         let width: CGFloat = collapsed ? 6 : Self.size
         let gap = collapsed ? 0 : Self.gap
-        let x = right ? bounds.width - gap - width : gap
+        let x = right ? bounds.width - edgeInset - gap - width : edgeInset + gap
         gradient.frame = CGRect(x: x, y: 0, width: width, height: Self.size)
         gradient.cornerRadius = width / 2
         icon.frame = CGRect(x: gradient.frame.midX - 10, y: bounds.midY - 10, width: 20, height: 20)
@@ -2155,8 +2182,10 @@ final class FloatingMenuButton: UIView {
         area = a
         guard !dragging else { return }
         // 展开时热区仍覆盖原来的细线，指针停在屏幕边缘不会反复开合。
-        let width = collapsed ? 24 : Self.size + Self.gap
-        let x = right ? a.maxX - width : a.minX
+        let screen = superview?.bounds ?? a
+        edgeInset = max(0, right ? screen.maxX - a.maxX : a.minX - screen.minX)
+        let width = edgeInset + (collapsed ? 24 : Self.size + Self.gap)
+        let x = right ? a.maxX + edgeInset - width : a.minX - edgeInset
         let y = a.minY + max(a.height - Self.size, 0) * min(max(yFraction, 0), 1)
         frame = CGRect(x: x, y: y, width: width, height: Self.size)
     }
@@ -2168,6 +2197,7 @@ final class FloatingMenuButton: UIView {
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
         idleTask?.cancel()
+        fromLine = collapsed
         setCollapsed(false)
         grab = touches.first?.location(in: self)
         dragging = false
@@ -2177,13 +2207,39 @@ final class FloatingMenuButton: UIView {
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
         guard let t = touches.first, let sv = superview, let grab else { return }
         let local = t.location(in: self)
-        if !dragging, hypot(local.x - grab.x, local.y - grab.y) < 10 { return }
+        let dx = local.x - grab.x, dy = local.y - grab.y
+        if !dragging, hypot(dx, dy) < 10 { return }
+        if !dragging, fromLine, abs(dx) > abs(dy) {
+            // 起手横着往里滑：打开菜单。先竖着拖再换边仍是搬动。
+            guard (right ? -dx : dx) >= 16 else { return }
+            self.grab = nil
+            alpha = 0.85
+            tapped(now: true)
+            resetIdleTimer()
+            return
+        }
         let p = t.location(in: sv)
         dragging = true
         frame.origin = CGPoint(x: p.x - grab.x, y: p.y - grab.y)
     }
 
+    private func tapped(now: Bool = false) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        let second = pendingTap != nil
+        pendingTap?.cancel()
+        pendingTap = nil
+        if now || !doubleTapEnabled { return onTap() }
+        if second { return onKeyboard() }
+        pendingTap = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(280))
+            guard !Task.isCancelled, let self else { return }
+            self.pendingTap = nil
+            self.onTap()
+        }
+    }
+
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard grab != nil else { return }
         grab = nil
         alpha = 0.85
         if dragging {
@@ -2195,8 +2251,7 @@ final class FloatingMenuButton: UIView {
             setNeedsLayout()
             UIView.animate(withDuration: 0.3, delay: 0, usingSpringWithDamping: 0.75, initialSpringVelocity: 0.5) { self.layoutIn(self.area) }
         } else {
-            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            onTap()
+            tapped()
         }
         resetIdleTimer()
     }
