@@ -6,9 +6,9 @@
 // * 服务器：连接状态、地址和证书指纹（桌面版可以改）；
 // * 更新（桌面版，有更新源的构建才有）；
 // * 关于：版本、配置文件、快捷键、卸载（macOS）、退出 Airhand。
-import { LAN } from "../lib/lan";
+import { LAN, lanAddresses, lanNetwork } from "../lib/lan";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { api, toProblem, type HostState, type LanSettings, type LanSharing, type PrivacyChange, type Problem, type Relay, type ServerConfig, type UpdateChannel, type UpdateStatus } from "../lib/api";
+import { api, toProblem, type HostState, type LanNetwork, type LanSettings, type LanSharing, type PrivacyChange, type Problem, type Relay, type ServerConfig, type UpdateChannel, type UpdateStatus } from "../lib/api";
 import { hostAction } from "../lib/actions";
 import { setLang, t, useLang, useT, type Lang, type MsgKey } from "../lib/i18n";
 import { problemText, updateProblemText } from "../lib/messages";
@@ -526,6 +526,17 @@ function LanGroup({ lan, busy }: { lan: LanSharing; busy: boolean }) {
       setSaving(false);
     }
   };
+  const allow = async (network: LanNetwork, on: boolean) => {
+    setSaving(true);
+    setError(null);
+    try {
+      await api.host?.setLanFirewall(network, lan.port, on);
+    } catch (e) {
+      setError(toProblem(e));
+    } finally {
+      setSaving(false);
+    }
+  };
   const toggle = () => {
     const replacement = { ...current, enabled: !lan.enabled };
     const run = () => void apply(replacement);
@@ -548,6 +559,7 @@ function LanGroup({ lan, busy }: { lan: LanSharing; busy: boolean }) {
           <label className="row-title" htmlFor={id}>{t("lan.share")}</label>
           <div className="row-desc" id={`${id}-hint`}>{t("lan.shareHint")}</div>
           {error && <div className="field-error" role="alert">{problemText(error)}</div>}
+          {lan.firewall?.failed && <div className="field-error" role="alert">{t("lan.firewallFailed")}</div>}
         </div>
         <div className="row-control">
           {saving && <span className="spinner tiny" />}
@@ -575,10 +587,13 @@ function LanGroup({ lan, busy }: { lan: LanSharing; busy: boolean }) {
               : t(lan.addresses.length ? "lan.addressesHint" : "lan.starting")}>
             {lan.addresses.length > 0 && (
               <div className="lan-addresses">
-                {lan.addresses.map((address) => (
-                  <div className="lan-address" key={address}>
-                    <span className="mono">{address}</span>
-                    <CopyButton text={address} />
+                {lanAddresses(lan).map((address) => (
+                  <div key={address}>
+                    <div className="lan-address">
+                      <span className="mono">{address}</span>
+                      <CopyButton text={address} />
+                    </div>
+                    <LanFirewallRow lan={lan} address={address} disabled={saving || port !== null} onChange={allow} />
                   </div>
                 ))}
               </div>
@@ -601,6 +616,34 @@ function LanGroup({ lan, busy }: { lan: LanSharing; busy: boolean }) {
         </>
       )}
     </Group>
+  );
+}
+
+/** 地址所在的 Windows 网络，可以为它放行。一次只放行一个 */
+function LanFirewallRow({ lan, address, disabled, onChange }: {
+  lan: LanSharing;
+  address: string;
+  disabled: boolean;
+  onChange: (network: LanNetwork, on: boolean) => Promise<void>;
+}) {
+  const t = useT();
+  const network = lanNetwork(lan, address);
+  if (!network) return null;
+  const allowed = lan.firewall?.allowed === address;
+  const label = `${network.interface} · ${network.name} · ${t(`lan.profile.${network.profile}`)}`;
+  const state = network.policy !== "Enabled" ? t(`lan.policy.${network.policy}`) : allowed ? t("lan.allowed") : null;
+  const ask = () => store.setConfirm({
+    kind: "lanAllow", network: label, subnet: network.subnet, address, apply: () => void onChange(network, true),
+  });
+  return (
+    <div className="lan-address">
+      <span className="row-desc">{label}{state && <><br />{state}</>}</span>
+      {allowed ? (
+        <button className="ghost-btn small" disabled={disabled} onClick={() => void onChange(network, false)}>{t("lan.disallow")}</button>
+      ) : network.policy === "Enabled" && !lan.firewall?.allowed && (
+        <button className="ghost-btn small" disabled={disabled} onClick={ask}>{t("lan.allow")}</button>
+      )}
+    </div>
   );
 }
 

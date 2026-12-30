@@ -1,3 +1,5 @@
+import type { LanNetwork, LanSharing } from "./api";
+
 /** 局域网直连在"服务器"里的名字（见 Rust 的 airhand_link::lan::NAMESPACE）。真的服务器地址都带端口，不会和它重名 */
 export const LAN = "lan";
 export const LAN_PORT = 4434;
@@ -26,4 +28,17 @@ export function lanAddress(text: string): string | null {
   } catch {
     return null;
   }
+}
+
+const ipOf = (address: string) => address.slice(0, address.lastIndexOf(":")).replace(/^\[|\]$/g, "");
+
+/** 这个地址所在的网络（Windows 为所有用户安装时才知道） */
+export function lanNetwork(lan: LanSharing, address: string): LanNetwork | undefined {
+  return lan.firewall?.networks.find((n) => n.ip === ipOf(address));
+}
+
+/** 放行了的排在最前，然后是系统认得的网络上的（WSL 之类的虚拟网卡不是），其余顺序不变 */
+export function lanAddresses(lan: LanSharing): string[] {
+  const rank = (a: string) => (lan.firewall?.allowed === a ? 0 : lanNetwork(lan, a) ? 1 : 2);
+  return [...lan.addresses].sort((a, b) => rank(a) - rank(b));
 }

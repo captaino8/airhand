@@ -1859,6 +1859,9 @@ label.row-title {
   gap: 8px;
   width: 100%;
 }
+.lan-address + .lan-address {
+  margin-top: 6px;
+}
 .lan-address .mono {
   min-width: 0;
   font-family: var(--mono);

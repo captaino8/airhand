@@ -45,6 +45,9 @@ pub fn run(args: &[String]) -> i32 {
         }
     };
 
+    // 上次没来得及撤掉的局域网防火墙规则
+    super::firewall::cleanup();
+
     // 服务给的退出事件、服务进程本身：任何一个有信号就退出。HANDLE 不能跨线程，传值给等待线程。
     let mut handles = Vec::new();
     if let Some(h) = arg(args, "--stop-event").and_then(|v| v.parse::<usize>().ok()) {
@@ -79,6 +82,8 @@ pub fn run(args: &[String]) -> i32 {
     crate::host::ending::shutdown();
     // 虚拟显示器恢复原样：停用它，防窥撤下的本机显示器放回去（服务最多等 5 秒，这里最多等 5 秒）
     crate::host::virtual_display::shutdown();
+    // 放在显示器之后：来不及做的话服务还会再撤一次
+    super::firewall::cleanup();
     std::thread::sleep(Duration::from_millis(300));
     code
 }

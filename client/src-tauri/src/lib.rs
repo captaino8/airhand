@@ -209,6 +209,7 @@ impl Hosting {
             #[cfg(windows)]
             Hosting::Service(link) => link.send(match cmd {
                 host::LanCmd::Change(change) => winsvc::ipc::ToAgent::SetLan { change },
+                host::LanCmd::Firewall(change) => winsvc::ipc::ToAgent::SetLanFirewall { change },
                 host::LanCmd::NewPairing => winsvc::ipc::ToAgent::NewLanPairing,
                 host::LanCmd::ForgetPaired => winsvc::ipc::ToAgent::ForgetLanPaired,
                 // 和经中转的一起断开
@@ -1070,6 +1071,33 @@ async fn set_lan(
     }
 }
 
+/// Windows 为所有用户安装：为局域网共享放行一个网络、撤销放行。等服务做完了才返回
+#[tauri::command]
+async fn set_lan_firewall(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, AppState>,
+    change: host::lan::firewall::Change,
+) -> Result<(), Problem> {
+    if window.label() != CONSOLE {
+        return Err(Problem::NoSession);
+    }
+    let allow = change.allow;
+    let address = std::net::SocketAddr::new(change.expected.ip, change.port);
+    let mut status = state.hub.subscribe();
+    match &state.services.lock().unwrap().host {
+        Some(h) => h.lan(host::LanCmd::Firewall(change)),
+        None => return Err(Problem::failed("this computer isn't being shared")),
+    }
+    let done = status.wait_for(|s| {
+        let firewall = s.host.lan.as_ref().and_then(|l| l.firewall.as_ref());
+        firewall.is_some_and(|f| !f.failed && (f.allowed == Some(address)) == allow)
+    });
+    match tokio::time::timeout(Duration::from_secs(10), done).await {
+        Ok(Ok(_)) => Ok(()),
+        _ => Err(Problem::failed("the network changed or Windows refused the firewall rule")),
+    }
+}
+
 /// 主窗口切换界面语言
 #[tauri::command]
 fn set_language(app: AppHandle, lang: Lang) {
@@ -1481,6 +1509,7 @@ pub fn run() {
             set_server_config,
             set_relays,
             set_lan,
+            set_lan_firewall,
             update_status,
             update_check,
             update_install,

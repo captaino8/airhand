@@ -222,6 +222,26 @@ export interface LanSharing extends LanSettings {
   pairing: string | null;
   pairingLocked: boolean;
   paired: number;
+  /** Windows 为所有用户安装时：防火墙放行（见 Rust 的 host::lan::firewall）。其他情况为 null */
+  firewall: LanFirewall | null;
+}
+
+/** 整个交回去：和服务重新读到的有一项不同就不放行 */
+export interface LanNetwork {
+  identity: string;
+  name: string;
+  interface: string;
+  ip: string;
+  subnet: string;
+  profile: "Public" | "Private" | "Domain";
+  policy: "Enabled" | "Disabled" | "Restricted";
+}
+
+export interface LanFirewall {
+  networks: LanNetwork[];
+  /** 放行了的地址和端口 */
+  allowed: string | null;
+  failed: boolean;
 }
 
 export type PrivacyPolicy = "disabled" | "manual" | "automatic";
@@ -356,6 +376,8 @@ export interface LocalHost {
   run(action: HostAction): Promise<void>;
   /** 打开、关掉局域网共享，换端口。expected 是改之前看到的，已经变了就不改。存好了才返回 */
   setLan(expected: LanSettings, replacement: LanSettings): Promise<void>;
+  /** 为一个网络放行、撤销放行。做完了才返回 */
+  setLanFirewall(expected: LanNetwork, port: number, allow: boolean): Promise<void>;
 }
 
 /** 桌面版：在控制台里改中转服务器的设置（网页版的服务器由部署时的环境变量决定，不能在页面里改） */

@@ -102,6 +102,7 @@ const host: LocalHost = {
   onChanged: (cb) => unlistenLater(listen<HostState>("host-changed", (e) => cb(e.payload))),
   run: (action) => invoke<void>("app_action", { action }),
   setLan: (expected, replacement) => invoke<void>("set_lan", { change: { expected, replacement } }),
+  setLanFirewall: (expected, port, allow) => invoke<void>("set_lan_firewall", { change: { expected, port, allow } }),
 };
 
 class DesktopConsole extends ConsoleLink implements Backend {

@@ -124,6 +124,8 @@ export type Confirm =
   | { kind: "forgetPaired"; n: number; lan?: boolean }
   /** 局域网共享（n 是端口）：打开；关掉、换端口会断开正在用的连接 */
   | { kind: "lanOn" | "lanOff" | "lanPort"; n: number; apply: () => void }
+  /** 在 Windows 防火墙里为一个网络放行 */
+  | { kind: "lanAllow"; network: string; subnet: string; address: string; apply: () => void }
   | { kind: "endTerminal"; n: number; session?: TerminalSession }
   | { kind: "quit" };
 

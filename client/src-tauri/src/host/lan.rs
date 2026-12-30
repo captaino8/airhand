@@ -3,13 +3,16 @@
 //! 和经中转的被控端各跑各的。身份、配对都是单独的一份（[`Realm::Lan`]），第一次打开时才生成；
 //! 关掉再打开、换端口时沿用同一个 [`DesktopGate`]，输错配对码的次数不会清零。
 
+pub(crate) mod firewall;
+
 use std::net::SocketAddr;
 use std::sync::Arc;
 
 use airhand_link::host::{HostCmd, HostEvents};
 use airhand_link::{LinkConfig, ServerState};
 use airhand_proto::signal::Reclaim;
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
+use tokio::task::JoinSet;
 use tracing::{info, warn};
 
 use super::gate::DesktopGate;
@@ -18,16 +21,19 @@ use crate::config::Realm;
 use crate::config::lan::{self, LanChange, LanSettings};
 use crate::status::{LanStatus, StatusHub};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum LanCmd {
     /// 打开、关掉、换端口。写进配置文件之后才生效，状态里的设置跟着变
     Change(LanChange),
+    /// 为一个网络放行、撤销放行（只有 Windows 服务里的被控端理它）
+    Firewall(firewall::Change),
     KickAll,
     NewPairing,
     ForgetPaired,
 }
 
-struct Events(StatusHub);
+/// 第二项：监听的地址变了，防火墙规则要核对
+struct Events(StatusHub, Arc<Notify>);
 
 impl Events {
     fn update(&self, f: impl FnOnce(&mut LanStatus)) {
@@ -39,6 +45,7 @@ impl Events {
 impl HostEvents for Events {
     fn lan_addresses(&self, addresses: Vec<SocketAddr>) {
         self.update(|l| l.addresses = addresses);
+        self.1.notify_one();
     }
 
     fn server(&self, state: ServerState) {
@@ -62,7 +69,18 @@ impl HostEvents for Events {
 }
 
 pub(super) async fn run(hub: StatusHub, cmds: mpsc::UnboundedReceiver<LanCmd>) {
-    run_with(hub, cmds, listen).await;
+    let changed = Arc::new(Notify::new());
+    #[cfg(windows)]
+    let (rules, _subscription) = if crate::winsvc::is_agent() {
+        use crate::winsvc::firewall::{Firewall, subscribe};
+        let rules: Box<dyn firewall::Rules> = Box::new(Firewall);
+        (Some(rules), subscribe(changed.clone()))
+    } else {
+        (None, None)
+    };
+    #[cfg(not(windows))]
+    let rules = None;
+    run_with(hub, cmds, rules, changed, listen).await;
 }
 
 async fn listen(
@@ -83,12 +101,18 @@ async fn listen(
 }
 
 /// `listen`：开始监听，收到 [`HostCmd::Stop`] 后结束（测试里换掉，不在真的网络上开端口）
-async fn run_with<L, F>(hub: StatusHub, mut cmds: mpsc::UnboundedReceiver<LanCmd>, listen: L)
-where
+async fn run_with<L, F>(
+    hub: StatusHub,
+    mut cmds: mpsc::UnboundedReceiver<LanCmd>,
+    rules: Option<Box<dyn firewall::Rules>>,
+    changed: Arc<Notify>,
+    listen: L,
+) where
     L: Fn(u16, Arc<DesktopGate>, Arc<Events>, mpsc::UnboundedReceiver<HostCmd>) -> F,
-    F: Future<Output = ()>,
+    F: Future<Output = ()> + Send + 'static,
 {
-    let events = Arc::new(Events(hub.clone()));
+    let events = Arc::new(Events(hub.clone(), changed.clone()));
+    let mut firewall = firewall::Firewall::new(rules, changed);
     let mut settings = tokio::task::spawn_blocking(lan::load)
         .await
         .unwrap_or_default();
@@ -96,9 +120,15 @@ where
     let mut gate: Option<Arc<DesktopGate>> = None;
     loop {
         if !settings.enabled {
-            let Some(cmd) = cmds.recv().await else { return };
-            if let Some(next) = handle(cmd, settings, gate.as_ref(), &events).await {
-                settings = next;
+            tokio::select! {
+                cmd = cmds.recv() => {
+                    let Some(cmd) = cmd else { return };
+                    if let Some(next) = handle(cmd, settings, gate.as_ref(), &events).await {
+                        settings = next;
+                    }
+                }
+                // 上次没撤掉的规则再试
+                () = firewall.changed() => firewall.refresh(&hub, None).await,
             }
             continue;
         }
@@ -115,26 +145,37 @@ where
         };
         info!(port = settings.port, "sharing this computer on the LAN");
         let (tx, rx) = mpsc::unbounded_channel();
-        let host = listen(settings.port, gate.clone(), events.clone(), rx);
-        tokio::pin!(host);
-        let mut listening = true;
+        // 单独的任务：核对防火墙规则时监听不停下来等
+        let mut host = JoinSet::new();
+        host.spawn(listen(settings.port, gate.clone(), events.clone(), rx));
         settings = loop {
             tokio::select! {
                 // 监听不起来（网卡、端口的问题它自己会再试）：等用户改设置
-                () = &mut host, if listening => {
+                Some(_) = host.join_next() => {
                     warn!("the LAN listener stopped");
-                    listening = false;
+                    // 出错退出时地址还留着：清掉，防火墙规则马上撤掉
+                    events.lan_addresses(Vec::new());
+                    events.offline();
+                    firewall.refresh(&hub, None).await;
                 }
+                () = firewall.changed() => firewall.refresh(&hub, None).await,
                 cmd = cmds.recv() => {
                     let Some(cmd) = cmd else { return };
-                    if cmd == LanCmd::KickAll {
-                        let _ = tx.send(HostCmd::KickAll);
-                    } else if let Some(next) = handle(cmd, settings, Some(&gate), &events).await {
-                        let _ = tx.send(HostCmd::Stop);
-                        if listening {
-                            host.await;
+                    match cmd {
+                        LanCmd::KickAll => {
+                            let _ = tx.send(HostCmd::KickAll);
                         }
-                        break next;
+                        LanCmd::Firewall(change) => firewall.refresh(&hub, Some(change)).await,
+                        cmd => {
+                            let next = handle(cmd, settings, Some(&gate), &events).await;
+                            if let Some(next) = next {
+                                let _ = tx.send(HostCmd::Stop);
+                                while host.join_next().await.is_some() {}
+                                // 不监听了：规则撤掉。换端口时等新端口监听起来再加
+                                firewall.refresh(&hub, None).await;
+                                break next;
+                            }
+                        }
                     }
                 }
             }
@@ -166,22 +207,169 @@ async fn handle(
         }
         LanCmd::NewPairing | LanCmd::ForgetPaired => {
             if let Some(gate) = gate.cloned() {
-                let _ = tokio::task::spawn_blocking(move || match cmd {
-                    LanCmd::NewPairing => gate.new_pairing_code(),
-                    _ => gate.forget_paired(),
+                let new_code = cmd == LanCmd::NewPairing;
+                let _ = tokio::task::spawn_blocking(move || {
+                    if new_code {
+                        gate.new_pairing_code();
+                    } else {
+                        gate.forget_paired();
+                    }
                 })
                 .await;
             }
         }
-        LanCmd::KickAll => {}
+        LanCmd::Firewall(_) | LanCmd::KickAll => {}
     }
     None
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    use super::firewall::tests::{Fake, wifi};
+    use super::firewall::{Change, Network, Rules};
     use super::*;
     use crate::status::{Controller, new_hub};
+
+    struct Shared(Arc<Mutex<Fake>>);
+
+    impl Rules for Shared {
+        fn networks(&self) -> anyhow::Result<Vec<Network>> {
+            self.0.lock().unwrap().networks()
+        }
+        fn remove(&mut self) -> anyhow::Result<()> {
+            self.0.lock().unwrap().remove()
+        }
+        fn install(&mut self, network: &Network, port: u16) -> anyhow::Result<()> {
+            self.0.lock().unwrap().install(network, port)
+        }
+        fn present(&self, network: &Network, port: u16) -> anyhow::Result<bool> {
+            self.0.lock().unwrap().present(network, port)
+        }
+    }
+
+    /// 不同意就没有规则；同意后跟着监听的端口，停止监听之后、网络变了就撤掉，不会自己加回来
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_firewall_rule_follows_the_listener_and_the_network() {
+        let hub = new_hub();
+        let (tx, rx) = mpsc::unbounded_channel();
+        let changed = Arc::new(Notify::new());
+        let fake = Arc::new(Mutex::new(Fake {
+            network: Some(wifi()),
+            ..Default::default()
+        }));
+        let rules = fake.clone();
+        let task = tokio::spawn(run_with(
+            hub.clone(),
+            rx,
+            Some(Box::new(Shared(fake.clone()))),
+            changed.clone(),
+            move |port, _, events: Arc<Events>, mut cmds| {
+                let rules = rules.clone();
+                async move {
+                    // 换端口：旧端口的规则在新的监听之前就撤掉了
+                    assert!(rules.lock().unwrap().installed.is_none());
+                    events.lan_addresses(vec![SocketAddr::new(wifi().ip, port)]);
+                    loop {
+                        match cmds.recv().await {
+                            Some(HostCmd::Stop) => break,
+                            Some(HostCmd::KickAll) => panic!("the listener crashes"),
+                            _ => {}
+                        }
+                    }
+                    events.lan_addresses(Vec::new());
+                }
+            },
+        ));
+        let wait = async |what: &str, wanted: &dyn Fn(&LanStatus) -> bool| {
+            let mut seen = hub.subscribe();
+            let wait = seen.wait_for(|s| s.host.lan.as_ref().is_some_and(wanted));
+            tokio::time::timeout(Duration::from_secs(10), wait)
+                .await
+                .unwrap_or_else(|_| panic!("{what}"))
+                .unwrap()
+                .host
+                .lan
+                .clone()
+                .unwrap()
+        };
+        let set = |expected, replacement| {
+            tx.send(LanCmd::Change(LanChange {
+                expected,
+                replacement,
+            }))
+            .unwrap()
+        };
+        let allowed = |port: u16| {
+            move |l: &LanStatus| {
+                let want = Some(SocketAddr::new(wifi().ip, port));
+                l.firewall.as_ref().is_some_and(|f| f.allowed == want)
+            }
+        };
+        let refused = |l: &LanStatus| {
+            l.firewall.as_ref().is_some_and(|f| !f.networks.is_empty() && f.allowed.is_none())
+        };
+        let installed = || fake.lock().unwrap().installed.clone();
+
+        let first = wait("loaded", &|_| true).await.settings;
+        let on = LanSettings {
+            enabled: true,
+            port: 6000,
+        };
+        set(first, on);
+        wait("networks listed", &refused).await;
+        assert!(installed().is_none());
+
+        let grant = |port| Change {
+            expected: wifi(),
+            port,
+            allow: true,
+        };
+        tx.send(LanCmd::Firewall(grant(6000))).unwrap();
+        wait("allowed", &allowed(6000)).await;
+        assert_eq!(installed(), Some((wifi(), 6000)));
+
+        let moved = LanSettings { port: 6001, ..on };
+        set(on, moved);
+        wait("moved", &allowed(6001)).await;
+        assert_eq!(installed(), Some((wifi(), 6001)));
+
+        // 换了网络：撤掉；换回来也不自己加回去
+        fake.lock().unwrap().network = None;
+        changed.notify_one();
+        wait("revoked", &|l| l.firewall.as_ref().is_some_and(|f| f.networks.is_empty())).await;
+        assert!(installed().is_none());
+        fake.lock().unwrap().network = Some(wifi());
+        changed.notify_one();
+        wait("back", &refused).await;
+        assert!(installed().is_none());
+
+        // 监听意外退出，没来得及清掉地址
+        tx.send(LanCmd::Firewall(grant(6001))).unwrap();
+        wait("allowed again", &allowed(6001)).await;
+        tx.send(LanCmd::KickAll).unwrap();
+        wait("crashed", &|l| l.addresses.is_empty() && refused(l)).await;
+        assert!(installed().is_none());
+
+        // 关掉，再打开、放行，再关掉：撤掉，状态里也没有了
+        let off = LanSettings {
+            enabled: false,
+            ..moved
+        };
+        set(moved, off);
+        wait("off after the crash", &|l| l.settings == off && l.firewall.is_none()).await;
+        set(off, moved);
+        wait("listening again", &refused).await;
+        tx.send(LanCmd::Firewall(grant(6001))).unwrap();
+        wait("allowed after the crash", &allowed(6001)).await;
+        set(moved, LanSettings::default());
+        wait("off", &|l| !l.settings.enabled && l.firewall.is_none()).await;
+        assert!(installed().is_none());
+        drop(tx);
+        task.await.unwrap();
+    }
 
     /// 默认关闭，不监听、不生成身份；打开、换端口、关掉时监听和状态跟着变，配对码一直是同一个
     #[tokio::test(flavor = "multi_thread")]
@@ -190,7 +378,7 @@ mod tests {
         let (tx, rx) = mpsc::unbounded_channel();
         let log = Arc::new(std::sync::Mutex::new(Vec::new()));
         let ports = log.clone();
-        let task = tokio::spawn(run_with(hub.clone(), rx, move |port, _, _, mut cmds| {
+        let task = tokio::spawn(run_with(hub.clone(), rx, None, Default::default(), move |port, _, _, mut cmds| {
             let ports = ports.clone();
             async move {
                 ports.lock().unwrap().push((port, true));

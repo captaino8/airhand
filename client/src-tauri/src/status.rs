@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use crate::config::lan::LanSettings;
+use crate::host::lan::firewall;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AppStatus {
@@ -99,6 +100,9 @@ pub struct LanStatus {
     pub pairing: Option<String>,
     pub pairing_locked: bool,
     pub paired: usize,
+    /// Windows 服务里的被控端：防火墙放行（见 `host::lan::firewall`）
+    #[serde(default)]
+    pub firewall: Option<firewall::Status>,
 }
 
 impl Default for LanStatus {
@@ -110,6 +114,7 @@ impl Default for LanStatus {
             pairing: None,
             pairing_locked: false,
             paired: 0,
+            firewall: None,
         }
     }
 }
@@ -251,6 +256,8 @@ pub struct LanView {
     pub pairing: Option<String>,
     pub pairing_locked: bool,
     pub paired: usize,
+    /// 关掉了还有：规则没撤掉
+    pub firewall: Option<firewall::Status>,
 }
 
 impl LanView {
@@ -269,6 +276,7 @@ impl LanView {
             pairing: lan.pairing.clone().filter(|_| on),
             pairing_locked: on && lan.pairing_locked,
             paired: if on { lan.paired } else { 0 },
+            firewall: lan.firewall.clone(),
         }
     }
 }

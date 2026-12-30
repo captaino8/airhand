@@ -1,6 +1,7 @@
 // 桌面端把本机和连接表单并列；控制端没有被控服务，用相同位置展示最近连接。
 import { lazy, Suspense, useEffect, useState } from "react";
 import { api, type HostState, type LanSharing } from "../lib/api";
+import { lanAddresses } from "../lib/lan";
 import { fmtCode, hostAction } from "../lib/actions";
 import { useT, type MsgKey } from "../lib/i18n";
 import { problemText } from "../lib/messages";
@@ -244,7 +245,7 @@ function LanCodes({ lan }: { lan: LanSharing }) {
         <button className="text-btn" onClick={() => store.openSettings("host")}>{t("lan.manage")}</button>
       </div>
       {lan.state?.state === "disconnected" && <p className="field-error">{t("lan.notListening", { port: lan.port })}</p>}
-      {lan.addresses.map((address) => (
+      {lanAddresses(lan).map((address) => (
         <div className="lan-address" key={address}>
           <span className="mono">{address}</span>
           <button className="icon-btn" title={t("lan.copyAddress")} aria-label={`${t("lan.copyAddress")} ${address}`}

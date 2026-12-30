@@ -676,9 +676,7 @@ FunctionEnd
     SetShellVarContext current
     RMDir /r "$APPDATA\${BUNDLEID}"
     RMDir /r "$LOCALAPPDATA\${BUNDLEID}"
-    ; 用户在 Windows 防火墙的提示里允许 airhand.exe 时系统添加的规则（仅为我安装、没有管理员权限的话删不掉）
-    nsExec::ExecToLog '"$SYSDIR\netsh.exe" advfirewall firewall delete rule name=all program="$INSTDIR\${MAINBINARYNAME}.exe"'
-    Pop $0
+    ; 防火墙：局域网共享的那条规则 --uninstall 已经撤掉了。用户自己建的、在系统的提示里允许的不动
   ${EndIf}
   ; 控制台的 WebView 临时目录（正常退出时已经删除，这里清理强制结束时的残留）
   FindFirst $1 $2 "$TEMP\airhand-webview-*"

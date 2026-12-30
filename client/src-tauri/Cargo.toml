@@ -71,6 +71,8 @@ ureq = { version = "3", default-features = false, features = ["win-system-proxy"
 # #[implement] 展开的代码直接引用 windows_core（剪贴板里的文件：自己实现的 IDataObject、IStream）
 windows-core = "0.62"
 clipboard-win = "5"
+# 局域网共享的防火墙规则：网卡的地址和网段（见 src/winsvc/firewall.rs）
+if-addrs = "0.15"
 windows = { version = "0.62", features = [
   # Windows Graphics Capture：只采集选定的程序窗口，不截取桌面矩形
   "Graphics_Capture",
@@ -94,6 +96,10 @@ windows = { version = "0.62", features = [
   "Win32_System_Console",
   "Win32_System_Environment",
   "Win32_System_Services",
+  # 局域网共享的防火墙规则（src/winsvc/firewall.rs）
+  "Networking_Connectivity",
+  "Win32_Networking_NetworkListManager",
+  "Win32_NetworkManagement_WindowsFirewall",
   "Win32_System_RemoteDesktop",
   "Win32_System_Pipes",
   "Win32_Storage_FileSystem",

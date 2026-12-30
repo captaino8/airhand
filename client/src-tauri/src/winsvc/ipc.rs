@@ -169,6 +169,9 @@ pub enum ToAgent {
     SetLan {
         change: crate::config::lan::LanChange,
     },
+    SetLanFirewall {
+        change: crate::host::lan::firewall::Change,
+    },
     NewLanPairing,
     ForgetLanPaired,
 }
@@ -385,6 +388,9 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) -> Option<FromAgen
         }
         ToAgent::SetLan { change } => {
             let _ = agent.lan.send(LanCmd::Change(change));
+        }
+        ToAgent::SetLanFirewall { change } => {
+            let _ = agent.lan.send(LanCmd::Firewall(change));
         }
         ToAgent::NewLanPairing => {
             let _ = agent.lan.send(LanCmd::NewPairing);
@@ -1053,8 +1059,21 @@ mod tests {
                 port: 5000,
             },
         };
+        let firewall: crate::host::lan::firewall::Change =
+            serde_json::from_value(serde_json::json!({
+                "expected": {
+                    "identity": "adapter/network/connection", "name": "Home", "interface": "WLAN",
+                    "ip": "192.168.1.20", "subnet": "192.168.1.0/24",
+                    "profile": "Public", "policy": "Enabled"
+                },
+                "port": 5000, "allow": true
+            }))
+            .unwrap();
         for msg in [
             ToAgent::SetLan { change },
+            ToAgent::SetLanFirewall {
+                change: firewall.clone(),
+            },
             ToAgent::NewLanPairing,
             ToAgent::ForgetLanPaired,
             ToAgent::KickAll,
@@ -1063,6 +1082,7 @@ mod tests {
         }
         for want in [
             LanCmd::Change(change),
+            LanCmd::Firewall(firewall),
             LanCmd::NewPairing,
             LanCmd::ForgetPaired,
             LanCmd::KickAll,

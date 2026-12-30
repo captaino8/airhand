@@ -9,9 +9,9 @@ import { store, useStore, type Confirm } from "../lib/store";
 import { IconKey, IconLink, IconLogOut, IconPower, IconRefresh, IconTrash } from "./Icons";
 
 const ICONS = { close: IconPower, newCode: IconRefresh, forgetPaired: IconKey, quit: IconLogOut, endTerminal: IconTrash,
-  lanOn: IconLink, lanOff: IconPower, lanPort: IconRefresh };
+  lanOn: IconLink, lanOff: IconPower, lanPort: IconRefresh, lanAllow: IconLink };
 
-const MILD = new Set<NonNullable<Confirm>["kind"]>(["newCode", "lanOn", "lanPort"]);
+const MILD = new Set<NonNullable<Confirm>["kind"]>(["newCode", "lanOn", "lanPort", "lanAllow"]);
 
 function run(c: NonNullable<Confirm>) {
   switch (c.kind) {
@@ -28,6 +28,7 @@ function run(c: NonNullable<Confirm>) {
     case "lanOn":
     case "lanOff":
     case "lanPort":
+    case "lanAllow":
       store.setConfirm(null);
       return c.apply();
     case "endTerminal":
@@ -78,7 +79,7 @@ export function ConfirmDialog() {
             {t(`confirm.${c.kind}.title`)}
           </h1>
           <p id="confirm-body" className="dialog-body">
-            {t(`confirm.${c.kind}.body`, { n })}
+            {t(`confirm.${c.kind}.body`, c.kind === "lanAllow" ? { network: c.network, subnet: c.subnet, address: c.address } : { n })}
           </p>
           <div className="dialog-actions">
             <button className="ghost-btn" autoFocus onClick={() => store.setConfirm(null)}>
