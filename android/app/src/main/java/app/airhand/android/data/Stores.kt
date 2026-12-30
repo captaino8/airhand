@@ -170,6 +170,12 @@ data class Settings(
     /** 共享本机时只允许观看，与作为控制端时的连接偏好无关。 */
     val hostViewOnly: Boolean = false,
     val preferExtension: Boolean = false,
+    /** 远程页选的是局域网直连（输入地址，不经过服务器） */
+    val lanControl: Boolean = false,
+    /** 共享本机时也接受局域网直连，默认关闭 */
+    val lanEnabled: Boolean = false,
+    /** 局域网直连监听的 UDP 端口 */
+    val lanPort: Int = Lan.DEFAULT_PORT,
 ) {
     fun quality(effective: Codec = Codec.fromWire(codec) ?: Codec.H264) =
         Quality(fps, kbps, maxShort, adaptive, effective, autoResolution = autoResolution)
@@ -226,6 +232,9 @@ data class Settings(
         .put("preferViewOnly", preferViewOnly)
         .put("hostViewOnly", hostViewOnly)
         .put("preferExtension", preferExtension)
+        .put("lanControl", lanControl)
+        .put("lanEnabled", lanEnabled)
+        .put("lanPort", lanPort)
 
     companion object {
         const val WHEEL_SPEED_MIN = 5
@@ -247,7 +256,10 @@ data class Settings(
             val preset = Preset.of(o.optString("preset"))
             val tips = o.optJSONArray("tipsSeen")
             val savedShort = o.optInt("maxShort", -1).takeIf(Quality::validShort)
-            val primary = o.optString("server", d.server).ifBlank { d.server }.trim()
+            val primary = o.optString("server", d.server).trim()
+                .takeUnless { it.isEmpty() || it.equals(Lan.SERVER, true) } ?: d.server
+            // 端口坏了就关掉共享，不悄悄换一个端口监听
+            val lanPort = (o.opt("lanPort") as? Int)?.takeIf { it in 1..65535 }
             val relays = Relay.parseList(o.optJSONArray("relays"), primary)
             return Settings(
                 server = primary,
@@ -294,6 +306,9 @@ data class Settings(
                 preferViewOnly = o.optBoolean("preferViewOnly", d.preferViewOnly),
                 hostViewOnly = o.optBoolean("hostViewOnly", d.hostViewOnly),
                 preferExtension = o.optBoolean("preferExtension", d.preferExtension),
+                lanControl = o.opt("lanControl") == true,
+                lanEnabled = o.opt("lanEnabled") == true && lanPort != null,
+                lanPort = lanPort ?: d.lanPort,
             )
         }
     }
@@ -357,12 +372,13 @@ class SettingsStore(context: Context) {
     }
 }
 
-/** 同一个控制码在不同中转服务器上是不同设备。只在本机存储用，协议里仍然传六位码。 */
-fun deviceKey(server: String, code: String) = "${server.trim().lowercase()}/$code"
+/** 同一个控制码在不同中转服务器上是不同设备。局域网的设备按地址认。只在本机存储用，协议里仍然传六位码或地址。 */
+fun deviceKey(server: String, code: String) =
+    if (server == Lan.SERVER) "${Lan.SERVER}/${Lan.address(code) ?: code}" else "${server.trim().lowercase()}/$code"
 
 /** 连接过的设备 */
 data class SavedDevice(
-    /** 6 位控制码 */
+    /** 6 位控制码；局域网的（[server] 是 `lan`）是 `IP:端口` */
     val code: String,
     /** 用户起的名字，null 表示用对方的设备名 */
     val alias: String? = null,
@@ -399,19 +415,25 @@ data class SavedDevice(
         .put("autoHostMute", autoHostMute)
 
     companion object {
-        fun parse(o: JSONObject) = SavedDevice(
-            code = o.getString("code"),
-            server = o.optString("server").trim(),
-            alias = o.optStringOrNull("alias"),
-            hostName = o.optString("hostName"),
-            hostOs = o.optString("hostOs"),
-            resume = o.optStringOrNull("resume"),
-            lastUsed = o.optLong("lastUsed"),
-            hostKey = o.optStringOrNull("hostKey"),
-            swapCtrlCommand = o.optBoolean("swapCtrlCommand"),
-            autoPrivacy = o.opt("autoPrivacy") == true,
-            autoHostMute = o.opt("autoHostMute") == true,
-        )
+        fun parse(o: JSONObject): SavedDevice {
+            val server = o.optString("server").trim()
+            val lan = server.equals(Lan.SERVER, true)
+            val code = o.getString("code")
+            return SavedDevice(
+                code = if (lan) requireNotNull(Lan.address(code)) else code,
+                server = if (lan) Lan.SERVER else server,
+                alias = o.optStringOrNull("alias"),
+                hostName = o.optString("hostName"),
+                hostOs = o.optString("hostOs"),
+                // 重连凭证是中转服务器的，局域网没有
+                resume = if (lan) null else o.optStringOrNull("resume"),
+                lastUsed = o.optLong("lastUsed"),
+                hostKey = o.optStringOrNull("hostKey"),
+                swapCtrlCommand = o.optBoolean("swapCtrlCommand"),
+                autoPrivacy = o.opt("autoPrivacy") == true,
+                autoHostMute = o.opt("autoHostMute") == true,
+            )
+        }
     }
 }
 
@@ -434,7 +456,7 @@ class DeviceStore internal constructor(primary: String, text: String?, private v
         return runCatching {
             val a = JSONArray(text)
             (0 until a.length()).mapNotNull { runCatching { SavedDevice.parse(a.getJSONObject(it)) }.getOrNull() }
-        }.getOrDefault(emptyList()).sortedByDescending { it.lastUsed }
+        }.getOrDefault(emptyList()).sortedByDescending { it.lastUsed }.distinctBy { it.id }
     }
 
     @Synchronized
@@ -452,18 +474,24 @@ class DeviceStore internal constructor(primary: String, text: String?, private v
 
     fun get(id: String): SavedDevice? = _flow.value.firstOrNull { it.id == id }
 
-    /** 连上了：记下（或者更新）这台设备。`hostKey` 是这次确认过的对方公钥（第一次连上、或者用户信任了新的身份） */
+    /**
+     * 连上了：记下（或者更新）这台设备。`hostKey` 是这次确认过的对方公钥（第一次连上、或者用户信任了新的身份）。
+     * `active`：会话还开着。删除设备时先关会话，晚到的结果不能把它记回来
+     */
     @Synchronized
-    fun connected(server: String, code: String, hostName: String, hostOs: String, resume: String, hostKey: String?) {
-        val old = get(deviceKey(server, code))
-        val d = (old ?: SavedDevice(code, server = server)).copy(
+    fun connected(server: String, code: String, hostName: String, hostOs: String, resume: String?, hostKey: String?,
+                  active: () -> Boolean = { true }) {
+        if (!active()) return
+        val target = if (server == Lan.SERVER) Lan.address(code) ?: return else code
+        val old = get(deviceKey(server, target))
+        val d = (old ?: SavedDevice(target, server = server)).copy(
             hostName = hostName.ifBlank { old?.hostName ?: "" },
             hostOs = hostOs.ifBlank { old?.hostOs ?: "" },
-            resume = resume,
+            resume = resume.takeIf { server != Lan.SERVER },
             lastUsed = System.currentTimeMillis(),
             hostKey = hostKey?.takeIf { it.isNotBlank() } ?: old?.hostKey,
         )
-        restore(d)
+        set(_flow.value.filter { it.id != d.id } + d)
     }
 
     @Synchronized
@@ -489,9 +517,11 @@ class DeviceStore internal constructor(primary: String, text: String?, private v
     @Synchronized
     fun delete(id: String) = set(_flow.value.filter { it.id != id })
 
-    /** 撤销删除 */
+    /** 撤销删除。这期间又连上了的话，以新记下的为准 */
     @Synchronized
-    fun restore(d: SavedDevice) = set(_flow.value.filter { it.id != d.id } + d)
+    fun restore(d: SavedDevice) {
+        if (get(d.id) == null) set(_flow.value + d)
+    }
 
     @Synchronized
     fun clear() = set(emptyList())

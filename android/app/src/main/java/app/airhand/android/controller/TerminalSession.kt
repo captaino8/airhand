@@ -15,6 +15,7 @@ import app.airhand.android.core.Quality
 import app.airhand.android.core.ServerState
 import app.airhand.android.core.optStringOrNull
 import app.airhand.android.data.Settings
+import app.airhand.android.data.Lan
 import app.airhand.android.data.deviceKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -48,6 +49,7 @@ class TerminalSession(
 
     private val client = app.controller
     val server = client.address
+    private val lan = server == Lan.SERVER
     val deviceId = deviceKey(server, code)
     private val main = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -167,7 +169,7 @@ class TerminalSession(
                 }
                 val h = client.handle()
                 // 终端会话用不上画质和声音（对方不采集画面）
-                val cmd = Commands.connect(code, resume, SETTINGS, hostKey, pairing, terminal = true, route = app.settings.value.route)
+                val cmd = Commands.connect(code, resume, SETTINGS, hostKey, pairing, terminal = true, route = client.route)
                 val r = runCatching { JSONObject(Native.ctlCall(h, cmd.toString())) }
                     .getOrElse { JSONObject().put("err", JSONObject().put("kind", "failed").put("detail", it.toString())) }
                 if (closed) {
@@ -219,6 +221,12 @@ class TerminalSession(
                         sleep(RETRY_MS * 2)
                     }
                     else -> {
+                        val retry = if (lan) lanRetryMs(p, connectedOnce, hostKey != null, attempts) else null
+                        if (retry != null) {
+                            _phase.value = RemoteSession.Phase.Reconnecting(p)
+                            sleep(retry)
+                            continue
+                        }
                         _phase.value = if (connectedOnce) RemoteSession.Phase.Ended(p) else RemoteSession.Phase.Failed(p)
                         break
                     }
@@ -264,7 +272,7 @@ class TerminalSession(
         if (name.isNotBlank() && saved?.alias.isNullOrBlank()) hostName.value = name
         if (os.isNotBlank()) hostOs.value = os
         // 和桌面一样：画质这些远程画面的偏好不动，只记下这台电脑和重连凭证
-        app.devices.connected(server, code, name, os, resume ?: "", hostKey)
+        app.devices.connected(server, code, name, os, resume ?: "", hostKey) { !closed }
         connectedOnce = true
         ui {
             if (handle != h || sid != connectedSid) return@ui
@@ -278,7 +286,7 @@ class TerminalSession(
             }
             _phase.value = RemoteSession.Phase.Live
         }
-        Log.i(TAG, "terminal session connected to $code ($name, $os)")
+        Log.i(TAG, "terminal session connected to ${if (lan) "a LAN device" else code} ($name, $os)")
     }
 
     /** 读会话数据直到会话结束。返回 (原因, 是否重连)；用户关闭时返回 null */

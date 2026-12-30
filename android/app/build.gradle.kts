@@ -30,6 +30,7 @@ fun setting(prop: String, env: String): String? =
 
 // 中转服务器地址和证书指纹的默认值编译进程序（和桌面版一样），装好之后可以在"设置"里改
 val defaultServer = setting("airhand.server", "AIRHAND_SERVER") ?: "127.0.0.1:4433"
+require(!defaultServer.trim().equals("lan", ignoreCase = true)) { "AIRHAND_SERVER can't be `lan`: the name is reserved for direct LAN connections" }
 val defaultFingerprint = setting("airhand.serverFp", "AIRHAND_SERVER_FP") ?: ""
 run {
     // 指纹写错了在构建时就报错（规则与 airhand_link::net::parse_fingerprint 相同）

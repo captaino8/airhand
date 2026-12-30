@@ -28,6 +28,7 @@ import app.airhand.android.core.ServerState
 import app.airhand.android.core.Stats
 import app.airhand.android.core.SystemAction
 import app.airhand.android.core.optStringOrNull
+import app.airhand.android.data.Lan
 import app.airhand.android.data.deviceKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -106,6 +107,7 @@ class RemoteSession(
 
     private val client = app.controller
     val server = client.address
+    private val lan = server == Lan.SERVER
     val deviceId = deviceKey(server, code)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
@@ -356,7 +358,7 @@ class RemoteSession(
                 sentAudio = withAudio
                 // 防窥模式也在握手里就说：断线重连时对方一直保持着，它的屏幕不会在重连的间隙露出来
                 val cmd = Commands.connect(code, resume, settings, hostKey, pairing, withAudio, privacyWanted,
-                    viewOnly = viewOnly, extension = extension, route = app.settings.value.route)
+                    viewOnly = viewOnly, extension = extension, route = client.route)
                 val r = runCatching { JSONObject(Native.ctlCall(h, cmd.toString())) }
                     .getOrElse { JSONObject().put("err", JSONObject().put("kind", "failed").put("detail", it.toString())) }
                 if (closed) {
@@ -417,6 +419,12 @@ class RemoteSession(
                         sleep(RETRY_MS * 2)
                     }
                     else -> {
+                        val retry = if (lan) lanRetryMs(p, connectedOnce, hostKey != null, attempts) else null
+                        if (retry != null) {
+                            _phase.value = Phase.Reconnecting(p)
+                            sleep(retry)
+                            continue
+                        }
                         _phase.value = if (connectedOnce) Phase.Ended(p) else Phase.Failed(p)
                         break
                     }
@@ -478,12 +486,12 @@ class RemoteSession(
         // 开始时要不要声音已经在握手里告诉对方了；连接期间变了（例如切到了后台）再告诉它（对方同意之前只是记下来）
         if (audioOn.value && !background) startAudio(tell = !sentAudio) else if (sentAudio) command { Commands.audio(it, false) }
         if (background) applyBackground()
-        Log.i(TAG, "connected to $code ($grantName, $grantOs)")
+        Log.i(TAG, "connected to ${if (lan) "a LAN device" else code} ($grantName, $grantOs)")
     }
 
     /** 会话开始（对方同意了，或者不需要同意） */
     private fun onHello() {
-        app.devices.connected(server, code, grantName, grantOs, resume ?: "", hostKey)
+        app.devices.connected(server, code, grantName, grantOs, resume ?: "", hostKey) { !closed }
         connectedOnce = true
         _phase.value = Phase.Live
     }

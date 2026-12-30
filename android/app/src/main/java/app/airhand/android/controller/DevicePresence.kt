@@ -1,6 +1,7 @@
 package app.airhand.android.controller
 
 import app.airhand.android.core.Code
+import app.airhand.android.data.Lan
 import app.airhand.android.data.SavedDevice
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -17,7 +18,8 @@ internal class DevicePresence(private val address: String) {
     fun replace(devices: List<SavedDevice>): JSONObject? {
         val next = buildMap {
             for (d in devices) {
-                if (address.isEmpty() || !d.server.equals(address, ignoreCase = true)) continue
+                // 局域网没有服务器可以问在不在线
+                if (address.isEmpty() || address == Lan.SERVER || !d.server.equals(address, ignoreCase = true)) continue
                 if (Code.parse(d.code) != d.code || d.code in this) continue
                 val resume = d.resume ?: continue
                 if (!TOKEN.matches(resume)) continue

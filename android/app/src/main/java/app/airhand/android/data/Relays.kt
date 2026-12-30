@@ -29,6 +29,8 @@ data class Relay(
 
         fun validAddress(value: String): Boolean {
             val s = value.trim()
+            // 局域网直连保留的名字（见 Lan）
+            if (s.equals(Lan.SERVER, true)) return false
             val host = s.substringBeforeLast(':', "")
             val port = s.substringAfterLast(':')
             if (s.toByteArray().size > 512 || host.isEmpty() || host.any { it.isWhitespace() || it.isISOControl() }) return false
@@ -61,9 +63,12 @@ val Settings.servers get() = listOf(primaryRelay) + relays
 val Settings.selectedRelay get() = relays.firstOrNull { it.server == selectedServer } ?: primaryRelay
 fun Settings.relay(address: String) = if (address == server) primaryRelay else relays.firstOrNull { it.server == address }
 
+/** 远程页用的连接：局域网直连，或者选中的服务器 */
+val Settings.controllerServer get() = if (lanControl) Lan.SERVER else selectedRelay.server
+
 fun Settings.selectRelay(address: String) = when {
-    address == server -> copy(selectedServer = "")
-    relays.any { it.server == address } -> copy(selectedServer = address)
+    address == server -> copy(selectedServer = "", lanControl = false)
+    relays.any { it.server == address } -> copy(selectedServer = address, lanControl = false)
     else -> this
 }
 

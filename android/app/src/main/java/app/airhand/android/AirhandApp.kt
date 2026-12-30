@@ -25,13 +25,16 @@ import app.airhand.android.data.AppLanguage
 import app.airhand.android.data.DeviceStore
 import app.airhand.android.data.GameStore
 import app.airhand.android.data.HostCodeStore
+import app.airhand.android.data.Lan
+import app.airhand.android.data.LanStore
 import app.airhand.android.data.PairingStore
+import app.airhand.android.data.SavedDevice
 import app.airhand.android.data.Settings
 import app.airhand.android.data.SettingsStore
 import app.airhand.android.data.ShortcutStore
+import app.airhand.android.data.controllerServer
 import app.airhand.android.data.primaryRelay
 import app.airhand.android.data.relay
-import app.airhand.android.data.selectedRelay
 import app.airhand.android.host.HostService
 import app.airhand.android.host.HostState
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -46,6 +49,10 @@ class AirhandApp : Application() {
     lateinit var hostCodes: HostCodeStore
         private set
     lateinit var pairing: PairingStore
+        private set
+
+    /** 局域网直连的身份和配对，和中转的分开 */
+    lateinit var lan: LanStore
         private set
 
     /** 游戏按键的方案（控制电脑时叠在画面上的按钮） */
@@ -89,6 +96,7 @@ class AirhandApp : Application() {
         devices = DeviceStore(this, primary)
         hostCodes = HostCodeStore(this)
         pairing = PairingStore(this)
+        lan = LanStore(this)
         games = GameStore(this, primary)
         shortcuts = ShortcutStore(this)
         controller = selectedController()
@@ -154,7 +162,7 @@ class AirhandApp : Application() {
      * 要重新配对：配对码认的就是对方，连上之后记下对方现在的公钥）
      */
     fun startSession(code: String, mode: RemoteSession.Mode, pairing: String? = null, extension: ExtensionResolution? = null): RemoteSession {
-        android.util.Log.i("airhand", "connecting to $code ($mode)")
+        android.util.Log.i("airhand", "connecting to ${logName(code)} ($mode)")
         _session.value?.close()
         val s = RemoteSession(this, code, mode, pairing, extension)
         _session.value = s
@@ -169,7 +177,7 @@ class AirhandApp : Application() {
 
     /** 一台电脑一条连接，一条连接可以开多个标签。 */
     fun startTerminal(code: String, pairing: String? = null): TerminalSession {
-        android.util.Log.i("airhand", "opening a terminal on $code")
+        android.util.Log.i("airhand", "opening a terminal on ${logName(code)}")
         _terminals.value.find { it.server == controller.address && it.code == code }?.let { endTerminal(it) }
         val s = TerminalSession(this, code, pairing)
         _terminals.value += s
@@ -189,14 +197,28 @@ class AirhandApp : Application() {
         if (_terminal.value === s) _terminal.value = null
     }
 
+    /** 局域网的地址不写进日志 */
+    private fun logName(code: String) = if (controller.address == Lan.SERVER) "a LAN device" else code
+
+    /** 删掉局域网设备时先断开它的会话：不然断线重连又会把它和它的公钥记回来 */
+    fun deleteDevice(d: SavedDevice) {
+        if (d.server == Lan.SERVER) {
+            _session.value?.takeIf { it.deviceId == d.id }?.let { endSession(it) }
+            _terminals.value.filter { it.deviceId == d.id }.forEach { endTerminal(it) }
+        }
+        devices.delete(d.id)
+    }
+
     /** 忘掉配对过的控制端：在共享就交给 Rust（它改完发回来再保存），没在共享就直接改保存的 */
     fun forgetPaired() {
         if (!HostService.forgetPaired()) pairing.forget()
     }
 
     private fun selectedController(): ControllerClient {
-        val address = settings.value.selectedRelay.server
-        return controllers.getOrPut(address) { ControllerClient(settings, address, devices) }
+        val address = settings.value.controllerServer
+        return controllers.getOrPut(address) {
+            ControllerClient(settings, address, devices, if (address == Lan.SERVER) lan::identity else settings::identity)
+        }
     }
 
     fun serverInUse(address: String) = _session.value?.server == address || _terminals.value.any { it.server == address } ||
@@ -219,9 +241,10 @@ class AirhandApp : Application() {
         if (renamed || old.primaryRelay.needsRestart(now.primaryRelay)) {
             HostService.restartIfRunning(this)
         }
-        if (!renamed && old.primaryRelay == now.primaryRelay && old.relays == now.relays && old.selectedServer == now.selectedServer) return
+        if (!renamed && old.lanControl == now.lanControl && old.primaryRelay == now.primaryRelay && old.relays == now.relays && old.selectedServer == now.selectedServer) return
         for ((address, client) in controllers.toMap()) {
-            if (!renamed && old.relay(address)?.needsRestart(now.relay(address)) == false) continue
+            // 局域网直连和服务器的设置无关
+            if (!renamed && (address == Lan.SERVER || old.relay(address)?.needsRestart(now.relay(address)) == false)) continue
             _session.value?.takeIf { it.server == address }?.let { endSession(it) }
             _terminals.value.filter { it.server == address }.forEach { endTerminal(it) }
             controllers.remove(address)

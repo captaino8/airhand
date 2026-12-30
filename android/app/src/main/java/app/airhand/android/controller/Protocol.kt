@@ -7,6 +7,7 @@ import app.airhand.android.core.OsKind
 import app.airhand.android.core.Problem
 import app.airhand.android.core.Quality
 import app.airhand.android.core.RoutePolicy
+import app.airhand.android.data.Lan
 import app.airhand.android.data.SavedDevice
 import org.json.JSONArray
 import org.json.JSONObject
@@ -144,11 +145,11 @@ object Commands {
         .put("cmd", "deviceAction")
         .put("code", device.code)
         .put("hostKey", requireNotNull(device.hostKey))
-        .put("resume", Resume.toJson(device.resume))
+        .put("resume", Resume.toJson(device.resume.takeIf { device.server != Lan.SERVER }))
         .put("action", action.wire)
 
     /**
-     * 控制码加上连接选项（Rust 的 `airhand_link::controller::ConnectOptions`，和桌面版、网页版一样）：
+     * 控制码（局域网直连是地址）加上连接选项（Rust 的 `airhand_link::controller::ConnectOptions`，和桌面版、网页版一样）：
      * `resume`：之前连上时得到的重连凭证（十六进制，见 [Resume]）；`hostKey`：之前记下的对方公钥（只认它）；
      * `pairing`：配对码（对方要求配对时用户输入的）；`settings` / `audio`：开始时的画质和要不要声音（在端到端握手里
      * 交给对方，它一开始就按这个建编码器）；`privacy`：要不要防窥模式（重连时带上现在的开关，对方一开始就保持着，
@@ -225,6 +226,15 @@ object Commands {
     fun terminalAck(sid: Int, term: Int, offset: Long): JSONObject = cmd("terminalAck", sid).put("term", term).put("offset", offset)
     fun terminalClose(sid: Int, term: Int): JSONObject = cmd("terminalClose", sid).put("term", term)
 }
+
+/**
+ * 局域网断线后隔多久再连，null 表示不再连。没有服务器通知对方上线，只能自己重试；只重连上过、记下了公钥的，
+ * 而且只在连不上时：对方拒绝、身份变了要用户决定。`attempts`：已经连续失败了几次（从 1 开始）
+ */
+internal fun lanRetryMs(problem: Problem, connectedOnce: Boolean, pinned: Boolean, attempts: Int): Long? =
+    if (connectedOnce && pinned && (problem.kind == "hostUnresponsive" || problem.kind == "hostEnded")) {
+        1_000L shl (attempts - 1).coerceIn(0, 3)
+    } else null
 
 /** 重连凭证：Rust 那边是 16 个字节（JSON 数组），这里存成十六进制字符串（"我的设备"里） */
 object Resume {

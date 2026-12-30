@@ -151,4 +151,23 @@ class SettingsTest {
         val custom = Settings(showStats = true, autoRotate = false, doubleTapKeyboard = true)
         assertEquals(custom, Settings.parse(custom.toJson()))
     }
+
+    /** 局域网：都默认关闭；存着的值不对时关掉，不换一个端口继续监听 */
+    @Test
+    fun lanPreferencesAreOptInAndInvalidValuesTurnSharingOff() {
+        val old = Settings.parse(JSONObject())
+        assertFalse(old.lanControl)
+        assertFalse(old.lanEnabled)
+        assertEquals(4434, old.lanPort)
+        val on = Settings(lanControl = true, lanEnabled = true, lanPort = 5000)
+        assertEquals(on, Settings.parse(on.toJson()))
+        for (bad in listOf(0, -1, 65536, "4434", 100.2, JSONObject.NULL)) {
+            val loaded = Settings.parse(on.toJson().put("lanPort", bad))
+            assertFalse("$bad", loaded.lanEnabled)
+            assertEquals(4434, loaded.lanPort)
+            assertTrue(loaded.lanControl)
+        }
+        assertFalse(Settings.parse(on.toJson().put("lanEnabled", "true")).lanEnabled)
+        assertFalse(Settings.parse(on.toJson().put("lanControl", 1)).lanControl)
+    }
 }

@@ -7,8 +7,11 @@ import android.util.Log
 import app.airhand.android.core.Native
 import app.airhand.android.core.Problem
 import app.airhand.android.core.ServerState
+import app.airhand.android.core.RoutePolicy
 import app.airhand.android.data.DeviceStore
+import app.airhand.android.data.Lan
 import app.airhand.android.data.SavedDevice
+import app.airhand.android.data.Settings
 import app.airhand.android.data.SettingsStore
 import app.airhand.android.data.relay
 import kotlinx.coroutines.CoroutineScope
@@ -25,11 +28,34 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import kotlin.concurrent.thread
 
+/** 局域网直连不连服务器，绝不带上中转的证书或指纹。没有这个地址时返回 null */
+internal fun controllerConfig(settings: Settings, address: String, name: String, os: String, identity: String): JSONObject? {
+    val relay = if (address == Lan.SERVER) null else settings.relay(address) ?: return null
+    return JSONObject()
+        .put("server", address)
+        .put("fingerprint", relay?.fingerprint.orEmpty())
+        .put("trust", relay?.trustJson() ?: JSONObject.NULL)
+        .put("name", name)
+        .put("os", os)
+        .put("identity", identity)
+}
+
 /**
  * 控制端与中转服务器的连接（Rust 的 `ControllerService`）：应用在前台、或者有会话时保持连接，
  * 掉线后 Rust 那边自动重连。应用退到后台、也没有会话一段时间后断开，省电。
+ * [address] 是 [Lan.SERVER] 时没有服务器，始终是"已连接"：随时可以按地址拨号。
+ * `identity`：本机的端到端加密身份，配对过的电脑靠它认出本机（局域网的另有一个，见 [app.airhand.android.data.LanStore]）
  */
-class ControllerClient(private val settings: SettingsStore, val address: String, private val devices: DeviceStore) {
+class ControllerClient(
+    private val settings: SettingsStore,
+    val address: String,
+    private val devices: DeviceStore,
+    private val identity: () -> String,
+) {
+    private val lan get() = address == Lan.SERVER
+
+    /** 局域网没有中转可选，不带路线偏好 */
+    internal val route get() = if (lan) RoutePolicy.AUTO else settings.value.route
     private val lock = Any()
 
     @Volatile
@@ -128,15 +154,8 @@ class ControllerClient(private val settings: SettingsStore, val address: String,
 
     private fun startLocked() {
         if (disposed || handle != 0L) return
-        val s = settings.value.relay(address) ?: return
-        val cfg = JSONObject()
-            .put("server", s.server)
-            .put("fingerprint", s.fingerprint)
-            .put("trust", s.trustJson())
-            .put("name", settings.deviceName())
-            .put("os", osName())
-            // 本机的端到端加密身份：配对过的电脑靠它认出本机
-            .put("identity", settings.identity())
+        if (!lan && settings.value.relay(address) == null) return
+        val cfg = controllerConfig(settings.value, address, settings.deviceName(), osName(), identity()) ?: return
         val h = try {
             Native.ctlStart(cfg.toString())
         } catch (e: IllegalArgumentException) {
@@ -184,7 +203,7 @@ class ControllerClient(private val settings: SettingsStore, val address: String,
                 "serverTrust" -> synchronized(lock) {
                     if (handle == h && e.optString("server") == address) settings.learnTrust(address, e.optString("fp"))
                 }
-                "identity" -> settings.learnIdentity(e.optString("key"))
+                "identity" -> if (!lan) settings.learnIdentity(e.optString("key"))
             }
         }
     }
