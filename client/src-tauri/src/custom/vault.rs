@@ -561,25 +561,22 @@ mod secret_store {
     use std::os::unix::fs::PermissionsExt;
     use std::path::PathBuf;
 
-    use anyhow::{Result, bail};
+    use anyhow::{Context, Result};
 
-    fn vault_path() -> PathBuf {
-        let base = crate::config::path()
-            .parent()
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."));
-        base.join("unlock-vault.json")
+    /// 找不到用户的配置目录时为 `None`：不能把密码写到当前目录里
+    fn vault_path() -> Option<PathBuf> {
+        crate::config::path().map(|p| p.with_file_name("unlock-vault.json"))
     }
 
     fn load_map() -> HashMap<String, String> {
-        std::fs::read_to_string(vault_path())
-            .ok()
+        vault_path()
+            .and_then(|p| std::fs::read_to_string(p).ok())
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default()
     }
 
     fn save_map(map: &HashMap<String, String>) -> Result<()> {
-        let path = vault_path();
+        let path = vault_path().context("no configuration directory")?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }

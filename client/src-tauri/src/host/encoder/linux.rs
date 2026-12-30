@@ -574,7 +574,7 @@ fn codec_label(codec: Codec) -> &'static str {
     match codec {
         Codec::H264 | Codec::Riv | Codec::Unknown(_) => "H.264",
         Codec::H265 => "HEVC",
-        Codec::AV1 => "AV1",
+        Codec::AV1 | Codec::AV1High => "AV1",
     }
 }
 
