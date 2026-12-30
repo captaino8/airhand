@@ -2,6 +2,7 @@ package app.airhand.android.controller
 
 import app.airhand.android.controller.DecodeWatchdog.Action
 import app.airhand.android.core.Codec
+import app.airhand.android.core.Quality
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -13,12 +14,57 @@ class DecoderRecoveryTest {
     private val watch = DecodeWatchdog()
 
     @Test fun desktopOnlyCodecsAreNeverSelectedEvenWhenTheHostOffersThem() {
-        assertEquals(listOf(Codec.AV1, Codec.H265, Codec.H264), selection.available(host))
-        for (codec in listOf(Codec.AV1_HIGH, Codec.RIV)) {
-            assertFalse(codec in Codec.ANDROID)
-            assertEquals(Codec.AV1, selection.pick(host, codec))
-            assertEquals(Codec.H264, selection.pick(listOf(codec, Codec.H264), null))
-        }
+        assertFalse(Codec.AV1_HIGH in Codec.ANDROID)
+        assertEquals(Codec.AV1, selection.pick(host, Codec.AV1_HIGH))
+        assertEquals(Codec.H264, selection.pick(listOf(Codec.AV1_HIGH, Codec.H264), null))
+    }
+
+    @Test fun rivIsOfferedButUsedOnlyWhenChosen() {
+        assertEquals(listOf(Codec.H264, Codec.H265, Codec.AV1, Codec.RIV), selection.available(host))
+        assertEquals(Codec.AV1, selection.pick(host, null))
+        assertEquals(Codec.H264, selection.pick(listOf(Codec.H264, Codec.RIV), null))
+        assertEquals(Codec.RIV, selection.pick(host, Codec.RIV))
+        assertEquals(Codec.H264, selection.pick(listOf(Codec.H264), Codec.RIV))
+        assertEquals(Codec.AV1, selection.reject(Codec.RIV, host))
+        assertEquals(Codec.AV1, selection.pick(host, Codec.RIV))
+        assertEquals(Codec.H265, selection.reject(Codec.AV1, host))
+        selection.retry(Codec.RIV)
+        assertEquals(Codec.RIV, selection.pick(host, Codec.RIV))
+    }
+
+    @Test fun rivMaskFollowsTheRealDecodersAndCanStayLossless() {
+        assertEquals(28, selection.rivMask)
+        selection.rejectLayer(Codec.AV1)
+        assertEquals(24, selection.rivMask)
+        Codec.PRIORITY.forEach(selection::rejectLayer)
+        assertEquals(0, selection.rivMask)
+        assertEquals(Codec.RIV, selection.pick(host, Codec.RIV))
+        selection.retry(Codec.RIV)
+        assertEquals(28, selection.rivMask)
+        // 没有可用的视频解码器时，decodable 里兜底的 H.264 不能算作视频层。
+        assertEquals(0, CodecSelection(listOf(Codec.H264, Codec.RIV), emptyList()).rivMask)
+    }
+
+    @Test fun onlyRivSendsTheMask() {
+        val q = Quality(30, 4_000, 1080, codec = Codec.RIV, rivVideoMask = 16)
+        assertEquals(16, q.toJson().getInt("rivVideoMask"))
+        assertEquals(0, q.copy(rivVideoMask = 0).toJson().getInt("rivVideoMask"))
+        assertFalse(q.copy(codec = Codec.H264).toJson().has("rivVideoMask"))
+    }
+
+    @Test fun rivLayerBorrowsItsRangeWithoutOwningThePacket() {
+        val data = ByteArray(100).also { it[3] = 24 }
+        val acks = ArrayList<Int>()
+        val outer = VideoPacket(Media.Video(7, false, Codec.RIV, 1920, 1080, 55), data, 90, null, acks::add)
+        val u = IntArray(12).also { it[6] = 640; it[7] = 360; it[9] = 1; it[10] = 10; it[11] = 30 }
+        val inner = outer.layer(Codec.H265, u)
+        assertTrue(inner.data === data && inner.key)
+        assertEquals(listOf(outer.offset + 10, 30, 640, 360), listOf(inner.offset, inner.length, inner.width, inner.height))
+        assertEquals(Codec.H265 to 55L, inner.codec to inner.ptsUs)
+        inner.finish()
+        assertTrue(acks.isEmpty())
+        outer.finish()
+        assertEquals(listOf(7), acks)
     }
 
     @Test fun handshakeAndReconnectUseTheSamePriorityAndRespectFailures() {

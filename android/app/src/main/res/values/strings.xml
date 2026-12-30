@@ -66,7 +66,7 @@
     <string name="quality_bitrate_hint">0.1–100 Mbps, up to three decimal places.</string>
     <string name="quality_adaptive">Adaptive bitrate</string>
     <string name="quality_adaptive_hint">Reduce bitrate on a slow link and recover up to the limit above.</string>
-    <string name="quality_codec_hint">Auto prefers AV1, then HEVC, then H.264. Unsupported codecs are dimmed.</string>
+    <string name="quality_codec_hint">Auto prefers AV1, then HEVC, then H.264. RIV keeps still desktops lossless and is used only when selected. Unsupported codecs are dimmed.</string>
     <string name="quality_live_hint">Requesting %1$s. Changes are saved for future sessions. Automatic fallback never changes your preference.</string>
     <string name="decoder_fallback">%1$s decoding failed. Switched to %2$s for this session.</string>
     <string name="decoder_failed">Cannot decode %1$s. Try a lower resolution in Quality.</string>

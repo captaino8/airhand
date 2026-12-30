@@ -3,23 +3,36 @@ package app.airhand.android.controller
 import app.airhand.android.core.Codec
 
 /** 只在这次远程会话里避开坏的解码器。重连不清空；用户明确选回某个格式才重试它。 */
-internal class CodecSelection(private val local: List<Codec>) {
+internal class CodecSelection(private val local: List<Codec>, layers: List<Codec> = local) {
     @Volatile private var failed = emptySet<Codec>()
 
     fun rejected(codec: Codec) = codec in failed
 
-    fun available(host: List<Codec>) = Codec.PRIORITY.filter { it in local && it in host }
+    private val initialMask = layers.fold(0) { bits, codec -> bits or codec.rivBit }
+
+    /** 还能用的 RIV 视频层；全部失败后仍可只传无损桌面。 */
+    @Volatile var rivMask = initialMask
+        private set
+
+    fun rejectLayer(codec: Codec) {
+        rivMask = rivMask and codec.rivBit.inv()
+    }
+
+    fun available(host: List<Codec>) = Codec.ANDROID.filter { it in local && it in host }
 
     fun pick(host: List<Codec>, preferred: Codec?): Codec {
         val usable = available(host).filterNot { it in failed }
-        if (preferred in failed) {
-            return Codec.PRIORITY.dropWhile { it != preferred }.firstOrNull { it in usable } ?: Codec.H264
+        // 自动只在 PRIORITY 里选；RIV 坏了也从头按自动的顺序选。
+        val auto = Codec.PRIORITY.filter { it in usable }
+        if (preferred in failed && preferred != Codec.RIV) {
+            return Codec.PRIORITY.dropWhile { it != preferred }.firstOrNull { it in auto } ?: Codec.H264
         }
-        return preferred?.takeIf { it in usable } ?: usable.firstOrNull() ?: Codec.H264
+        return preferred?.takeIf { it in usable } ?: auto.firstOrNull() ?: Codec.H264
     }
 
     fun retry(codec: Codec) {
         failed -= codec
+        if (codec == Codec.RIV) rivMask = initialMask
     }
 
     fun reject(codec: Codec, host: List<Codec>): Codec {

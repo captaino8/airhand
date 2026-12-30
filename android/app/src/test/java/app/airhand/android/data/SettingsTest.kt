@@ -57,11 +57,17 @@ class SettingsTest {
     }
 
     @Test fun unsupportedCodecPreferenceFallsBackToAuto() {
-        for (codec in listOf("av1High", "riv")) {
-            val settings = Settings.parse(JSONObject().put("codec", codec))
-            assertEquals("", settings.codec)
-            assertEquals(Settings().quality(), settings.quality())
-        }
+        val settings = Settings.parse(JSONObject().put("codec", "av1High"))
+        assertEquals("", settings.codec)
+        assertEquals(Settings().quality(), settings.quality())
+    }
+
+    @Test fun rivPreferenceIsRememberedWithoutItsPerSessionMask() {
+        val settings = Settings.parse(JSONObject().put("codec", "riv"))
+        assertEquals(Codec.RIV, settings.quality().codec)
+        assertEquals(settings, Settings.parse(settings.withQuality(settings.quality().copy(rivVideoMask = 28)).toJson()))
+        assertFalse(settings.toJson().has("rivVideoMask"))
+        assertEquals("", Settings.parse(JSONObject()).codec)
     }
 
     @Test fun bitrateRoundTripsAtKbpsPrecision() {

@@ -65,7 +65,7 @@
     <string name="quality_bitrate_hint">0.1–100 Mbps，最多保留三位小数。</string>
     <string name="quality_adaptive">自适应码率</string>
     <string name="quality_adaptive_hint">网络拥塞时降低码率，恢复后逐步升至设定上限。</string>
-    <string name="quality_codec_hint">自动优先使用 AV1，其次是 HEVC、H.264。灰色表示不支持。</string>
+    <string name="quality_codec_hint">自动优先使用 AV1，其次是 HEVC、H.264。RIV 的静止桌面无损，只在选中时使用。灰色表示不支持。</string>
     <string name="quality_live_hint">当前请求 %1$s。修改会记为默认画质，自动回退不改变你的偏好。</string>
     <string name="decoder_fallback">%1$s 解码失败，本次连接已切换到 %2$s。</string>
     <string name="decoder_failed">%1$s 解码失败，请尝试在「画质」里降低分辨率。</string>

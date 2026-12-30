@@ -208,7 +208,7 @@ class RemoteSession(
     /** 游戏让第 pad 个手柄震动（大、小马达 0-255，在会话的线程上）：界面交给 [Gamepads.rumble] */
     @Volatile
     var onRumble: ((pad: Int, large: Int, small: Int) -> Unit)? = null
-    private val selection by lazy { CodecSelection(VideoDecoder.decodable) }
+    private val selection by lazy { CodecSelection(VideoDecoder.decodable, VideoDecoder.rivLayers) }
     val quality = MutableStateFlow(app.settings.value.quality())
     /** 这次会话里失败的格式；与设置里的用户偏好分开。 */
     val decoderFailure = MutableStateFlow<Codec?>(null)
@@ -259,6 +259,8 @@ class RemoteSession(
         requestKeyframe = { command { Commands.keyframe(it) } },
         onError = ::onDecoderError,
         rejected = { selection.rejected(it) },
+        rivMask = { selection.rivMask },
+        onLayerError = ::onLayerError,
         onTooLarge = { c, w, h -> onTooLarge(c, w, h) },
         onStats = {
             decoderStats.value = it
@@ -336,7 +338,7 @@ class RemoteSession(
         client.acquire()
         try {
             // 首次枚举系统解码器可能很慢。在会话线程上做，和连接服务器重叠，不挡住点击连接的主线程。
-            val codec = pickCodec(Codec.PRIORITY)
+            val codec = pickCodec(Codec.ANDROID)
             quality.value = quality.value.copy(codec = codec)
             var attempts = 0
             while (!closed) {
@@ -761,7 +763,20 @@ class RemoteSession(
     }
 
     private fun currentSettings(): Quality {
-        val q = quality.value.let { it.copy(maxShort = decodableMaxShort(it), autoResolution = false) }
+        val base = quality.value
+        val short = decodableMaxShort(base)
+        var mask = if (base.codec == Codec.RIV) selection.rivMask else 0
+        if (mask != 0) {
+            displays.value.firstOrNull { it.index == currentDisplay.value }?.let { d ->
+                val sizes = VideoFit.sizes(d.width, d.height, short)
+                for (layer in Codec.PRIORITY) {
+                    if (mask and layer.rivBit != 0 && sizes.any { (w, h) -> !VideoDecoder.fits(layer, w, h) }) {
+                        mask = mask and layer.rivBit.inv()
+                    }
+                }
+            }
+        }
+        val q = base.copy(maxShort = short, rivVideoMask = mask, autoResolution = false)
         return if (background) q.copy(fps = minOf(q.fps, BACKGROUND_FPS)) else q
     }
 
@@ -774,7 +789,13 @@ class RemoteSession(
         var s = q.maxShort
         displays.value.firstOrNull { it.index == currentDisplay.value }?.let { d ->
             viewport?.let { s = it.limit(d.width, d.height, s, q.autoResolution && extension == null) }
-            s = VideoDecoder.fitMaxShort(q.codec, d.width, d.height, s)
+            val mask = selection.rivMask
+            s = if (q.codec == Codec.RIV && mask != 0) {
+                // 不因为某一种视频解码器只到 1080p 就缩小 4K 桌面，发设置时去掉那一层即可。
+                VideoFit.maxShort(d.width, d.height, s) { w, h ->
+                    Codec.PRIORITY.any { c -> mask and c.rivBit != 0 && VideoDecoder.fits(c, w, h) }
+                }
+            } else VideoDecoder.fitMaxShort(q.codec, d.width, d.height, s)
         }
         frameLimit?.let { (c, limit) -> if (c == q.codec) s = VideoFit.stricter(s, limit) }
         return s
@@ -818,7 +839,9 @@ class RemoteSession(
         return true
     }
 
-    fun setSurface(surface: Surface?) = decoder.setSurface(surface)
+    internal val rivBufferSize get() = decoder.rivBufferSize
+
+    fun setSurface(surface: Surface?, width: Int, height: Int) = decoder.setSurface(surface, width, height)
 
     internal val surfaceFrames get() = decoder.surfaceFrames
 
@@ -852,7 +875,7 @@ class RemoteSession(
         }
     }
 
-    /** 双方都支持的编码格式（对方能编码、本机能硬件解码），压缩率从高到低；还没连上时为空 */
+    /** 双方都支持的编码格式（对方能编码、本机能解码），按界面顺序；还没连上时为空 */
     fun usableCodecs(): List<Codec> = selection.available(hello.value?.codecs ?: emptyList())
 
     /** 要用的格式：用户在设置里选的（双方都支持时），否则双方都支持的压缩率最高的 */
@@ -864,12 +887,20 @@ class RemoteSession(
         refreshSettings()
     }
 
+    /** RIV 的一个视频层解不了：只去掉这种格式，无损桌面照常。 */
+    @Synchronized
+    private fun onLayerError(codec: Codec) {
+        if (closed || background || sid < 0 || quality.value.codec != Codec.RIV) return
+        selection.rejectLayer(codec)
+        refreshSettings()
+    }
+
     @Synchronized
     private fun onDecoderError(codec: Codec, why: String) {
         if (closed || background || sid < 0 || selection.rejected(codec)) return
         // 旧流的回调不能覆盖刚选的格式。对方也可能自行降为 H.264。
         if (codec != quality.value.codec && codec != Codec.H264) return
-        val next = selection.reject(codec, hello.value?.codecs ?: Codec.PRIORITY)
+        val next = selection.reject(codec, hello.value?.codecs ?: Codec.ANDROID)
         Log.w(TAG, "${codec.label}: $why; requesting ${next.label}")
         quality.value = quality.value.copy(codec = next)
         decoderFailure.value = codec
@@ -882,7 +913,7 @@ class RemoteSession(
         app.updateSettings { it.copy(codec = c?.wire ?: "") }
         if (c != null) selection.retry(c)
         decoderFailure.value = null
-        negotiate(hello.value?.codecs ?: Codec.PRIORITY)
+        negotiate(hello.value?.codecs ?: Codec.ANDROID)
         command { Commands.keyframe(it) }
     }
 

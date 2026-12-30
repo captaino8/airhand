@@ -10,8 +10,16 @@ enum class Codec(val id: Int, val wire: String, val mime: String, val label: Str
     H265(1, "h265", "video/hevc", "H.265 / HEVC"),
     AV1(2, "av1", "video/av01", "AV1"),
     AV1_HIGH(3, "av1High", "video/av01", "AV1 4:4:4"),
-    // 仅识别协议编号。RIV 混合帧没有对应的 MediaCodec MIME，不能当作 H.264 解码。
+    // Rust 处理无损桌面和依赖关系，只有里面的视频单元进入 MediaCodec。
     RIV(4, "riv", "", "RIV");
+
+    /** 在 `rivVideoMask` 里的位（riv_hybrid::VideoSet）；不能作 RIV 视频层的格式为 0 */
+    val rivBit get() = when (this) {
+        AV1 -> 4
+        H265 -> 8
+        H264 -> 16
+        else -> 0
+    }
 
     companion object {
         /** 不分大小写：之前的版本在设置里存的是 "H264" 这样的 */
@@ -19,10 +27,10 @@ enum class Codec(val id: Int, val wire: String, val mime: String, val label: Str
         /** 媒体包头里的编号；不认识的格式（对方版本更新）为 null，不猜成 H.264 */
         fun fromId(id: Int): Codec? = entries.firstOrNull { it.id == id }
 
-        /** 压缩率从高到低（与桌面控制台相同：AV1 > HEVC > H.264） */
+        /** MediaCodec 能处理的格式，也是自动选择的顺序：压缩率从高到低（与桌面控制台相同：AV1 > HEVC > H.264） */
         val PRIORITY = listOf(AV1, H265, H264)
-        /** Android 的编解码候选（按界面顺序）。AV1 High 和 Main 共用 MIME，不能据此认定支持 4:4:4。 */
-        val ANDROID = PRIORITY.reversed()
+        /** Android 能播放的格式（按界面顺序）。RIV 只在用户选了时用。AV1 High 和 Main 共用 MIME，不能据此认定支持 4:4:4。 */
+        val ANDROID = PRIORITY.reversed() + RIV
     }
 }
 
@@ -35,6 +43,8 @@ data class Quality(
     val codec: Codec = Codec.H264,
     /** 本地偏好；发给被控端的始终是计算后的 maxShort。 */
     val autoResolution: Boolean = false,
+    /** RIV 里能硬解的视频层，发送前按解码器填写，不保存；0 表示只接收无损桌面。 */
+    val rivVideoMask: Int = 0,
 ) {
     fun toJson(): JSONObject = JSONObject()
         .put("fps", fps)
@@ -42,6 +52,7 @@ data class Quality(
         .put("maxShort", maxShort)
         .put("adaptive", adaptive)
         .put("codec", codec.wire)
+        .apply { if (codec == Codec.RIV) put("rivVideoMask", rivVideoMask) }
 
     companion object {
         // 与 QualitySettings::sanitized 一致。短边 0 表示原画，桌面编码器最小输出 64 px。
