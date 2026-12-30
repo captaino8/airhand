@@ -7,6 +7,7 @@ import type { AppInfo, Backend, Command, ConnectOptions, Problem, SessionEvent, 
 import { ConsoleLink, type MediaView } from "../console";
 import { getLang } from "../i18n";
 import { THEME_KEY, type ThemePref } from "../theme";
+import { browserWallpaper, type Wallpaper } from "../wallpaper";
 
 /** 一个会话的剪贴板同步 */
 interface Clip {
@@ -217,6 +218,12 @@ class WebConsole extends ConsoleLink implements Backend {
     } catch {
       // 浏览器不让用存储：只在这次有效
     }
+  }
+  loadWallpaper() {
+    return browserWallpaper();
+  }
+  async saveWallpaper(value: Wallpaper) {
+    await browserWallpaper(value);
   }
   onLangChanged() {
     return () => {};

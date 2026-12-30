@@ -12,6 +12,7 @@ import { api } from "./lib/api";
 import { supportedWebDecoders } from "./lib/codec";
 import { setLang, useLang } from "./lib/i18n";
 import { markPlatform, OS } from "./lib/platform";
+import { WallpaperProvider } from "./components/Wallpaper";
 import { isDesktop, observeServer, setPrefPersistHook, store, useStore } from "./lib/store";
 import { watchVisibility } from "./lib/visibility";
 import {
@@ -159,6 +160,7 @@ function Main() {
   return (
     <div className={`app ${immersive ? "immersive" : ""}`}>
       {!immersive && <TitleBar />}
+      <WallpaperProvider visible={!active && !immersive}>
       <main className="main">
         {view === "settings" ? (
           <SettingsView />
@@ -174,6 +176,7 @@ function Main() {
           <HomeView />
         )}
       </main>
+      </WallpaperProvider>
       <ConfirmDialog />
       {/* 放在单独窗口里的显示器：界面渲染到那些窗口里（portal） */}
       <Popouts />

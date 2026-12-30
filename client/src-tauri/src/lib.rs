@@ -47,6 +47,7 @@ mod tray;
 #[cfg(target_os = "macos")]
 mod uninstall;
 mod update;
+mod wallpaper;
 mod window_size;
 #[cfg(windows)]
 mod winsvc;
@@ -1326,6 +1327,8 @@ pub fn run() {
             set_language,
             set_theme,
             toolbar::toolbar_save,
+            wallpaper::wallpaper_load,
+            wallpaper::wallpaper_save,
             host_state,
             read_terminal,
             virtual_display_gpus,

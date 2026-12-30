@@ -25,6 +25,7 @@ import type { Lang } from "../i18n";
 import type { ThemePref } from "../theme";
 import type { ToolbarPreferences } from "../toolbar";
 import { reportFirstPaint } from "../visibility";
+import { desktopWallpaper, wallpaperBytes, type Wallpaper } from "../wallpaper";
 
 /** 把异步注册的监听变成同步返回的取消函数 */
 function unlistenLater(p: Promise<UnlistenFn>): () => void {
@@ -132,6 +133,14 @@ class DesktopConsole extends ConsoleLink implements Backend {
 
   setTheme(theme: ThemePref) {
     return invoke<void>("set_theme", { theme });
+  }
+
+  async loadWallpaper() {
+    return desktopWallpaper(await invoke<ArrayBuffer>("wallpaper_load"));
+  }
+
+  async saveWallpaper(value: Wallpaper) {
+    await invoke<void>("wallpaper_save", await wallpaperBytes(value));
   }
 
   // 快速连续切换时，不能让前一次的异步写入覆盖最后的选择。

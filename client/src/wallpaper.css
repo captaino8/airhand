@@ -1,0 +1,29 @@
+/* 主页背景。默认的波纹仍由 home.css 画，选了别的才盖上这一层。只在主页和设置页，不参与远程画面。 */
+.app:has(> .wallpaper) { position: relative; isolation: isolate; }
+.wallpaper { position: absolute; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; }
+.app:has(> .wallpaper) .main > .home { background: none; }
+.scene { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; filter: hue-rotate(var(--hue, 0deg)); }
+.scene.aurora { --hue: -44deg; }
+.scene.iris { --hue: 59deg; }
+.scene.photo { filter: none; }
+:root[data-theme="light"] .scene:not(.photo, .waves) { filter: invert(1) hue-rotate(calc(180deg + var(--hue, 0deg))) saturate(.8); }
+.scene.waves { filter: none; background: url('./components/waves.svg') center bottom / 100% 70% no-repeat, linear-gradient(135deg, #daf3ef, #f3f7fb 47%, #dfecfc); }
+:root[data-theme="dark"] .scene.waves { background: url('./components/waves.svg') center bottom / 100% 70% no-repeat, linear-gradient(135deg, #123638, #15181c 47%, #202d3d); background-blend-mode: soft-light, normal; }
+.wallpaper::after { content: ""; position: absolute; inset: 0; background: #06152452; }
+:root[data-theme="light"] .wallpaper::after { background: #deefff59; }
+/* 照片全白或全黑时，上面的文字也要读得清。 */
+.wallpaper.photo::after { background: rgb(2 12 27 / .5); }
+:root[data-theme="light"] .wallpaper.photo::after { background: rgb(236 246 255 / .5); }
+/* 面板垫实一些，花哨的图片不影响阅读。 */
+.app:has(> .wallpaper) :is(.ah-shell, .home-inner) { background: color-mix(in srgb, var(--surface) 86%, transparent); }
+
+.wallpaper-picker .field-label { display: flex; align-items: center; justify-content: space-between; }
+.swatches { display: grid; grid-template-columns: repeat(auto-fit, minmax(104px, 1fr)); gap: 12px; }
+.swatch { position: relative; isolation: isolate; display: flex; align-items: flex-end; min-height: 76px; padding: 9px 11px; border-radius: var(--r-md); box-shadow: 0 0 0 1px var(--border); overflow: hidden; font-weight: 560; color: #fff; }
+.swatch .scene { z-index: -2; }
+.swatch::before { content: ""; position: absolute; inset: 0; z-index: -1; background: linear-gradient(transparent 30%, #031024bd); }
+.swatch[aria-pressed="true"] { outline: 2px solid var(--primary); outline-offset: 2px; }
+.swatch[aria-pressed="true"] > svg { position: absolute; inset: 7px 8px auto auto; padding: 2px; border-radius: 50%; color: #fff; background: var(--primary); }
+.swatch.upload[aria-pressed="false"] { flex-direction: column; align-items: center; justify-content: center; gap: 6px; color: var(--text-2); background: var(--sunken); box-shadow: none; border: 1px dashed var(--border); }
+.swatch.upload[aria-pressed="false"]::before { display: none; }
+@media (forced-colors: active) { .wallpaper { display: none; } }

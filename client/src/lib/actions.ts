@@ -329,8 +329,19 @@ export const renameDevice = (id: devices.DeviceId, name: string) =>
 export const forgetDevice = (id: devices.DeviceId) => setDevices(devices.forgetDevice(store.get().devices, id));
 export const restoreDevice = (d: SavedDevice) => setDevices(devices.restoreDevice(store.get().devices, d));
 
-/** 等正在保存的存完（关闭窗口之前） */
-const devicesSaved = () => Promise.race([saving, new Promise((r) => setTimeout(r, 1500))]);
+/** 窗口的 WebView 是临时的：还没写完的背景图片，关窗就丢了。 */
+const appearanceSaves = new Set<Promise<void>>();
+export function trackAppearanceSave(task: Promise<void>) {
+  appearanceSaves.add(task);
+  const done = () => appearanceSaves.delete(task);
+  void task.then(done, done);
+}
+
+/** 等正在保存的存完（关闭窗口之前）。大图转换多留一点时间，但不能一直拦住关窗。 */
+const preferencesSaved = () => Promise.race([
+  Promise.allSettled([saving, ...appearanceSaves]),
+  new Promise((r) => setTimeout(r, appearanceSaves.size ? 5000 : 1500)),
+]);
 
 /** 键盘回到当前会话的远程画面（关掉主菜单之后等） */
 export function focusActive() {
@@ -360,8 +371,8 @@ export function allowClose(): boolean {
     return false;
   }
   // 我的设备还没存完：存完再关
-  if (unsaved > 0) {
-    void devicesSaved().then(() => api.frame?.destroy());
+  if (unsaved > 0 || appearanceSaves.size > 0) {
+    void preferencesSaved().then(() => api.frame?.destroy());
     return false;
   }
   return true;
@@ -370,14 +381,14 @@ export function allowClose(): boolean {
 /** 用户确认之后关闭窗口 */
 export async function closeWindow() {
   store.setConfirm(null);
-  await devicesSaved();
+  await preferencesSaved();
   await api.frame?.destroy();
 }
 
 /** 用户确认之后退出 Airhand（被控端也停下） */
 export async function quitApp() {
   store.setConfirm(null);
-  await devicesSaved();
+  await preferencesSaved();
   hostAction({ cmd: "quit" });
 }
 

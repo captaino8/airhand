@@ -34,6 +34,7 @@ import {
 } from "./Icons";
 import { Logo } from "./Logo";
 import { PairingCode } from "./PairingCode";
+import { WallpaperPicker } from "./Wallpaper";
 import { SessionDefaultRows } from "./SessionDefaults";
 import { ToolbarPositionPicker } from "./SessionToolbar";
 import { RoutePreference } from "./Route";
@@ -229,6 +230,7 @@ function GeneralPage() {
         <div className="row stack">
           <ThemePicker />
         </div>
+        <WallpaperPicker />
         <Row title={t("toolbar.position")} desc={toolbarSaveFailed ? <span role="alert">{t("toolbar.saveFailed")}</span> : t("toolbar.hint")}>
           <ToolbarPositionPicker />
         </Row>
