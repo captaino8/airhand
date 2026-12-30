@@ -172,7 +172,15 @@ pub struct Host {
     shared: Arc<Shared>,
     /// 中转服务器上的登记。只在局域网共享时没有
     relay: Option<Registration>,
-    lan: Mutex<Option<Registration>>,
+    lan: Mutex<Lan>,
+}
+
+/// 局域网入口
+#[derive(Default)]
+struct Lan {
+    active: Option<Registration>,
+    /// 关掉了的监听放开端口时结束。关掉之后马上又打开时要先等它，不然同一个端口绑定不上
+    closing: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl Host {
@@ -235,7 +243,9 @@ impl Host {
     /// 打开、重新打开或关掉局域网监听。配置不对时不监听，原因作为局域网入口的状态交出去
     fn set_lan(&self, config: Option<LanConfig>) {
         let mut lan = self.lan.lock().unwrap();
-        let previous = lan.take().and_then(Registration::stop);
+        if let Some(previous) = lan.active.take().and_then(Registration::stop) {
+            lan.closing = Some(previous);
+        }
         let Some(config) = config else { return };
         let identity = match config.check() {
             Ok(identity) => identity,
@@ -255,13 +265,14 @@ impl Host {
         };
         let events = Events::new(self.shared.events.clone(), Some(config.generation));
         let channel = Channel::new(self.shared.clone(), events, identity, config.pairing);
-        *lan = Some(Registration::start(channel, link, None, previous));
+        let previous = lan.closing.take();
+        lan.active = Some(Registration::start(channel, link, None, previous));
     }
 
     /// 对一个入口做一件事；它没开着就什么也不做
     fn with(&self, lan: bool, run: impl FnOnce(&Registration)) {
         if lan {
-            if let Some(r) = &*self.lan.lock().unwrap() {
+            if let Some(r) = &self.lan.lock().unwrap().active {
                 run(r);
             }
         } else if let Some(r) = &self.relay {
@@ -366,7 +377,7 @@ impl Drop for Host {
     fn drop(&mut self) {
         // 两个入口各自停下（见 Registration）。局域网的在后台通知控制端、放开端口，不挡住调用方
         self.relay = None;
-        *self.lan.lock().unwrap() = None;
+        self.lan.lock().unwrap().active = None;
         self.shared.events.close();
     }
 }
@@ -504,9 +515,40 @@ mod tests {
         let host = Host::start(config(json!({"server": "", "lan": lan}))).unwrap();
         assert!(host.relay.is_none());
         // 端口不对：没有监听，也没有碰本机的网络
-        assert!(host.lan.lock().unwrap().is_none());
+        assert!(host.lan.lock().unwrap().active.is_none());
         assert_eq!(drain(&host).len(), 1);
         host.call(r#"{"op":"kickAll"}"#).unwrap();
         host.call(r#"{"op":"newCode"}"#).unwrap();
+    }
+
+    /// 关掉之后马上又打开（中间还可能有一次配置不对）：等上一个监听放开端口才开始
+    #[test]
+    fn turning_lan_back_on_waits_for_the_old_listener() {
+        let host = Host::start(config(json!({}))).unwrap();
+        // 一直不放开端口的旧监听：新的只会等着，不会真的在本机的网络上监听
+        host.lan.lock().unwrap().closing = Some(crate::rt::rt().spawn(std::future::pending()));
+        let set = |config: serde_json::Value| {
+            host.call(&json!({"op": "lan", "config": config}).to_string())
+                .unwrap()
+        };
+        set(json!(null));
+        set(json!({"port": 0, "generation": 1, "identity": null, "pairing": null}));
+        assert!(host.lan.lock().unwrap().closing.is_some());
+        set(json!({"port": 4434, "generation": 2, "identity": null, "pairing": null}));
+        {
+            let lan = host.lan.lock().unwrap();
+            assert!(lan.active.is_some() && lan.closing.is_none());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        let events = drain(&host);
+        assert!(events.iter().any(|e| e["lan"] == 2 && e["type"] == "pairing"));
+        assert!(
+            events
+                .iter()
+                .all(|e| e["lan"] != 2 || (e["type"] != "server" && e["type"] != "lanAddresses"))
+        );
+        // 再关掉：接着等的是刚才那个
+        set(json!(null));
+        assert!(host.lan.lock().unwrap().closing.is_some());
     }
 }
