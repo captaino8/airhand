@@ -600,6 +600,15 @@ On Home, select **Terminal**, enter the control code and click **Open terminal**
 - Swipe, use an external mouse wheel or scroll with two fingers on a trackpad to see earlier output. Programs that request mouse input (such as Pi in fullscreen mode) receive wheel events; other full-screen programs receive arrow keys. Pinch to change the text size (remembered), long-press (or **Copy text** in the menu) for a page with the recent output where you can select part of it or copy it all. Paste is on the key bar and in the menu
 - Back keeps the connection open. Use the home cards to switch computers. **Disconnect and keep all terminals** in the menu or **Disconnect** on the home card detaches all tabs on that computer. They resume automatically next time. **End terminal** ends only the selected tab
 
+## Direct LAN connections on Android
+
+Android phones and tablets can share and connect on the same local network without going through the relay server. Android TV can connect for viewing only.
+
+- **Share**: on the **Share screen** tab, turn on **Local network → Direct LAN** (off by default), then start sharing. The tab lists this phone's addresses, each with a copy button and a QR code. The default UDP port is 4434 and can be changed. Turning LAN sharing on or off, or changing the port, doesn't interrupt sharing with the control code
+- **Connect**: on the **Remote** tab, choose **Direct LAN** and enter, paste or scan the address, e.g. `192.168.1.20:4434` or `[fd00::20]:4434`. Only private IPv4 and IPv6 ULA addresses are accepted, not host names. Scanning a code or opening an `airhand://lan/…` link only fills in the address; it never connects by itself
+- **Pairing**: the first connection needs the **LAN pairing code**, which is separate from the one used with the control code. The QR code doesn't contain it. The device is then saved under its address and recognised by its key. If its address or port changes, connect to the new address and pair again
+- LAN and relay pairings are independent: changing the control code or the server keeps LAN pairings. There's no online status for LAN devices, and Airhand can't wait for one to come online
+
 ## Language
 
 The main window and the tray menu are available in **English** and **Simplified Chinese**. By default the client follows the system display language: Chinese if it is Chinese, English otherwise. Switch any time under Language / 语言 in Settings → General. The choice is saved in `config.toml` (`language`) and used from then on; delete that line to follow the system language again.
