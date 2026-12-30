@@ -251,7 +251,8 @@ internal fun SettingsTab(modifier: Modifier, snackbar: SnackbarHostState, catego
                         val label = if (relay.server == s.server) stringResource(R.string.server_primary) else relay.label
                         val detail = listOfNotNull(
                             relay.server.takeUnless { it == label },
-                            if (selected) Messages.server(ctx, server) else null,
+                            // 远程页选了局域网直连时，现在的连接不是这台服务器的
+                            if (selected && !s.lanControl) Messages.server(ctx, server) else null,
                             when {
                                 relay.fingerprint.isNotBlank() -> "${stringResource(R.string.server_fingerprint)} · ${relay.fingerprint.take(16)}…"
                                 relay.remembered != null -> stringResource(R.string.fingerprint_learned, "${relay.remembered.take(16)}…")

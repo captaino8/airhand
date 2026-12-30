@@ -78,9 +78,12 @@ import app.airhand.android.core.Native
 import app.airhand.android.core.UpdateChannel
 import app.airhand.android.core.UpdateState
 import app.airhand.android.data.AppLanguage
+import app.airhand.android.data.Lan
 import app.airhand.android.data.SavedDevice
 import app.airhand.android.core.RoutePolicy
 import app.airhand.android.data.SettingsStore
+import app.airhand.android.data.selectRelay
+import app.airhand.android.data.servers
 import app.airhand.android.data.withRelay
 import app.airhand.android.ui.AirhandActivity
 import app.airhand.android.ui.EditTextDialog
@@ -127,33 +130,44 @@ class TvActivity : AirhandActivity() {
 private fun TvHome(onSettings: () -> Unit) {
     val app = AirhandApp.instance
     val ctx = LocalContext.current
+    val settings by app.settings.flow.collectAsState()
     val client = app.controller
+    val lan = client.address == Lan.SERVER
     val server by androidx.compose.runtime.key(client) { client.server.collectAsState() }
     val presence by androidx.compose.runtime.key(client) { client.devicePresence.collectAsState() }
     val devices = app.devices.flow.collectAsState().value.filter { it.server.equals(client.address, true) }
-    val session by app.session.collectAsState()
-    val phase = session?.phase?.collectAsState()?.value
-    var code by remember { mutableStateOf("") }
-    var error by remember { mutableStateOf<String?>(null) }
+    val active by app.session.collectAsState()
+    // 换了连接（局域网、别的服务器）之后，之前那个会话不算在这里
+    val session = active?.takeIf { it.server == client.address }
+    val phase = active?.let { androidx.compose.runtime.key(it) { it.phase.collectAsState().value } }
+    var code by remember(client) { mutableStateOf("") }
+    var lanAddress by remember { mutableStateOf("") }
+    var editingAddress by remember(client) { mutableStateOf(false) }
+    var error by remember(client) { mutableStateOf<String?>(null) }
     val firstKey = remember { FocusRequester() }
     var opened by remember { mutableStateOf<RemoteSession?>(null) }
-    var deleting by remember { mutableStateOf<SavedDevice?>(null) }
+    var deleting by remember(client) { mutableStateOf<SavedDevice?>(null) }
     // 对方要配对码（或者对方的身份变了，要重新配对）：数字键盘输入的是这个控制码的配对码
-    var pairingFor by remember { mutableStateOf<String?>(null) }
+    var pairingFor by remember(client) { mutableStateOf<String?>(null) }
     // 每台设备卡片的焦点：删掉一台之后把焦点放到旁边那一台上（不然焦点丢了，遥控器按不动）
-    val cardFocus = remember { HashMap<String, FocusRequester>() }
+    val cardFocus = remember(client) { HashMap<String, FocusRequester>() }
     var refocus by remember { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(Unit) { runCatching { firstKey.requestFocus() } }
-    LaunchedEffect(session, phase) {
-        val s = session ?: return@LaunchedEffect
+    // 局域网的地址按钮和数字键盘互换时，焦点跟过去
+    LaunchedEffect(lan, pairingFor != null) { runCatching { firstKey.requestFocus() } }
+    LaunchedEffect(active, phase, client) {
+        val s = active ?: return@LaunchedEffect
+        if (s !== session) {
+            if (phase is RemoteSession.Phase.Failed) app.endSession(s)
+            return@LaunchedEffect
+        }
         when (phase) {
             is RemoteSession.Phase.Live -> if (opened !== s) {
                 opened = s
                 ctx.startActivity(Intent(ctx, SessionActivity::class.java))
             }
             is RemoteSession.Phase.Failed -> {
-                error = Messages.problem(ctx, phase.reason)
+                error = if (lan) Messages.lanProblem(ctx, phase.reason) else Messages.problem(ctx, phase.reason)
                 if (phase.reason.needsPairing) {
                     pairingFor = s.code
                     code = ""
@@ -164,10 +178,12 @@ private fun TvHome(onSettings: () -> Unit) {
         }
     }
 
-    val busy = phase is RemoteSession.Phase.Connecting
+    val busy = session != null && phase is RemoteSession.Phase.Connecting
     val waitingCode = session?.code.takeIf { phase is RemoteSession.Phase.WaitingHost }
 
     fun connect(c: String) {
+        // 刚换了连接、界面还没重组：不能发到另一边去
+        if (app.controller !== client) return
         // 输入的是配对码：带着它连刚才那台
         pairingFor?.let { target ->
             if (c.length != 6) return
@@ -177,8 +193,8 @@ private fun TvHome(onSettings: () -> Unit) {
             app.startSession(target, RemoteSession.Mode.TV, pairing = c)
             return
         }
-        val parsed = Code.parse(c) ?: run {
-            error = ctx.getString(R.string.problem_invalid_code)
+        val parsed = (if (lan) Lan.input(c) else Code.parse(c)) ?: run {
+            error = ctx.getString(if (lan) R.string.lan_invalid_address else R.string.problem_invalid_code)
             return
         }
         error = null
@@ -186,7 +202,7 @@ private fun TvHome(onSettings: () -> Unit) {
     }
 
     fun type(d: Char) {
-        if (busy || code.length >= 6) return
+        if (lan && pairingFor == null || busy || code.length >= 6) return
         error = null
         code += d
         if (code.length == 6) connect(code)
@@ -205,7 +221,7 @@ private fun TvHome(onSettings: () -> Unit) {
         val rest = devices.filter { it.code != d.code }
         // 正在连接 / 等它上线：先停下（不然连上时又会被记进来）
         if (session?.code == d.code) app.endSession()
-        app.devices.delete(d.id)
+        app.deleteDevice(d)
         cardFocus.remove(d.code)
         refocus = rest.getOrNull(i.coerceIn(0, (rest.size - 1).coerceAtLeast(0)))?.code ?: ""
     }
@@ -223,6 +239,8 @@ private fun TvHome(onSettings: () -> Unit) {
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .onPreviewKeyEvent { e ->
+                // 地址在对话框里输入，这里没有数字键盘
+                if (lan && pairingFor == null) return@onPreviewKeyEvent false
                 if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 val k = e.key.nativeKeyCode
                 when {
@@ -240,25 +258,53 @@ private fun TvHome(onSettings: () -> Unit) {
             }
             .padding(horizontal = 56.dp, vertical = 28.dp),
     ) {
-        // 左：输入控制码
-        Column(Modifier.weight(1f).fillMaxHeight()) {
+        // 左：输入控制码，或者局域网的地址。多了一行选择，小屏幕上放不下时可以滚动
+        Column(Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState())) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Logo(44.dp)
                 Spacer(Modifier.width(16.dp))
                 Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineMedium)
                 Spacer(Modifier.width(20.dp))
-                ServerPill(server)
+                if (!lan) ServerPill(server)
             }
-            Spacer(Modifier.height(20.dp))
+            Spacer(Modifier.height(8.dp))
+            TvOptions(stringResource(R.string.lan_connect_by)) {
+                TvOption(stringResource(R.string.lan_direct), lan) {
+                    app.updateSettings { it.copy(lanControl = true) }
+                }
+                for (relay in settings.servers) {
+                    val label = if (settings.relays.isEmpty()) stringResource(R.string.lan_via_code) else relay.label
+                    TvOption(label, client.address == relay.server) { app.updateSettings { it.selectRelay(relay.server) } }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            if (lan && pairingFor == null) {
+                Text(stringResource(R.string.lan_connect_hint), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.height(12.dp))
+                TvKey(
+                    stringResource(if (busy) R.string.cancel else R.string.lan_address),
+                    modifier = Modifier.focusRequester(firstKey), accent = true, wide = true,
+                ) {
+                    if (busy) app.endSession(session) else editingAddress = true
+                }
+                if (busy) CircularProgressIndicator(Modifier.padding(top = 12.dp).size(32.dp))
+                if (lanAddress.isNotBlank()) Text(lanAddress, Modifier.padding(top = 10.dp))
+                error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 8.dp)) }
+                return@Column
+            }
             Text(
                 stringResource(if (pairingFor != null) R.string.pairing_title else R.string.tv_enter_code),
                 style = MaterialTheme.typography.titleLarge,
             )
             Spacer(Modifier.height(2.dp))
             Text(
-                stringResource(if (pairingFor != null) R.string.pairing_hint else R.string.tv_enter_code_hint),
+                stringResource(when {
+                    pairingFor == null -> R.string.tv_enter_code_hint
+                    lan -> R.string.lan_pairing_required
+                    else -> R.string.pairing_hint
+                }),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = if (pairingFor != null) 3 else 1,
             )
             Spacer(Modifier.height(14.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -337,6 +383,9 @@ private fun TvHome(onSettings: () -> Unit) {
                             modifier = Modifier.weight(1f).focusRequester(focus),
                             onDelete = { deleting = d },
                         ) {
+                            // 正在输配对码时点了另一台：不能把它的控制码当成配对码
+                            pairingFor = null
+                            code = ""
                             if (waitingCode == d.code) app.endSession() else connect(d.code)
                         }
                         Spacer(Modifier.width(14.dp))
@@ -351,12 +400,30 @@ private fun TvHome(onSettings: () -> Unit) {
         }
     }
 
+    if (editingAddress) {
+        val invalid = stringResource(R.string.lan_invalid_address)
+        EditTextDialog(
+            title = stringResource(R.string.lan_address),
+            initial = lanAddress,
+            placeholder = "192.168.1.2:4434",
+            supporting = stringResource(R.string.lan_connect_hint),
+            keyboardType = KeyboardType.Uri,
+            validate = { if (Lan.input(it) == null) invalid else null },
+            confirmLabel = stringResource(R.string.connect),
+            onDismiss = { editingAddress = false },
+            onSave = {
+                editingAddress = false
+                lanAddress = Lan.input(it) ?: return@EditTextDialog
+                connect(lanAddress)
+            },
+        )
+    }
     deleting?.let { d ->
         val focus = remember { FocusRequester() }
         AlertDialog(
             onDismissRequest = { deleting = null },
             title = { Text(stringResource(R.string.device_delete_title)) },
-            text = { Text(stringResource(R.string.device_delete_text, d.title().ifBlank { Code.format(d.code) })) },
+            text = { Text(stringResource(if (lan) R.string.lan_delete_text else R.string.device_delete_text, d.title().ifBlank { Code.format(d.code) })) },
             confirmButton = {
                 TextButton(
                     onClick = {

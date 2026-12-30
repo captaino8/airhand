@@ -77,6 +77,7 @@ import app.airhand.android.core.ExtensionResolution
 import app.airhand.android.core.OsKind
 import app.airhand.android.core.ServerState
 import app.airhand.android.data.AppLanguage
+import app.airhand.android.data.Lan
 import app.airhand.android.ui.theme.Brand
 import app.airhand.android.ui.theme.Mono
 import kotlin.math.roundToInt
@@ -239,6 +240,7 @@ fun CodeInput(
     value: String,
     onValueChange: (String) -> Unit,
     onComplete: (String) -> Unit,
+    onAddressPaste: (String) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     isError: Boolean = false,
@@ -248,7 +250,12 @@ fun CodeInput(
     if (tfv.text != value) tfv = TextFieldValue(value, TextRange(value.length))
     BasicTextField(
         value = tfv,
-        onValueChange = { v ->
+        onValueChange = change@{ v ->
+            // 粘贴的 IP 地址不能去掉标点后当成控制码发给服务器
+            if (Lan.looksLikeAddress(v.text)) {
+                onAddressPaste(v.text)
+                return@change
+            }
             val digits = v.text.filter { it.isDigit() }.take(6)
             // 和输入框自己的上一个值比（`value` 要等重组才更新）：同一个值只通知一次
             val old = tfv.text

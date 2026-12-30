@@ -65,6 +65,9 @@ import kotlinx.coroutines.withContext
 class MainActivity : AirhandActivity() {
     private val tab = mutableIntStateOf(TAB_CONNECT)
 
+    /** 打开的局域网链接，等远程页填进地址框 */
+    private val lanLink = mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (AirhandApp.isTv(this)) {
@@ -73,10 +76,11 @@ class MainActivity : AirhandActivity() {
             return
         }
         tab.intValue = savedInstanceState?.getInt(EXTRA_TAB) ?: intent.getIntExtra(EXTRA_TAB, TAB_CONNECT)
+        if (savedInstanceState == null) openLink(intent)
         enableEdgeToEdge()
         setContent {
             AirhandTheme {
-                PhoneHome(tab.intValue) { tab.intValue = it }
+                PhoneHome(tab.intValue, lanLink.value, onLink = { lanLink.value = null }) { tab.intValue = it }
             }
         }
     }
@@ -89,6 +93,14 @@ class MainActivity : AirhandActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (intent.hasExtra(EXTRA_TAB)) tab.intValue = intent.getIntExtra(EXTRA_TAB, TAB_CONNECT)
+        openLink(intent)
+    }
+
+    /** 别的应用也能发来链接：只交给远程页填地址，不连接，不打开任何东西 */
+    private fun openLink(intent: Intent) {
+        if (intent.action != Intent.ACTION_VIEW || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        lanLink.value = intent.dataString ?: return
+        tab.intValue = TAB_CONNECT
     }
 
     companion object {
@@ -100,7 +112,7 @@ class MainActivity : AirhandActivity() {
 }
 
 @Composable
-private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
+private fun PhoneHome(tab: Int, link: String?, onLink: () -> Unit, onTab: (Int) -> Unit) {
     val app = AirhandApp.instance
     val ctx = LocalContext.current
     val snackbar = remember { SnackbarHostState() }
@@ -198,7 +210,7 @@ private fun PhoneHome(tab: Int, onTab: (Int) -> Unit) {
         when (tab) {
             MainActivity.TAB_SHARE -> ShareTab(m, snackbar)
             MainActivity.TAB_SETTINGS -> SettingsTab(m, snackbar, category) { category = it }
-            else -> ConnectTab(m, snackbar, onOpenSettings = {
+            else -> ConnectTab(m, snackbar, link, onLink, onOpenSettings = {
                 category = SettingsCategory.NETWORK_DEVICE
                 onTab(MainActivity.TAB_SETTINGS)
             })

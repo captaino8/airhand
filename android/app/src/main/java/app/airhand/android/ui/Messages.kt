@@ -155,6 +155,13 @@ object Messages {
         return ctx.getString(res, p.detail ?: "")
     }
 
+    /** 局域网直连的问题：没有服务器和控制码可说，配对码也是另外一个 */
+    fun lanProblem(ctx: Context, p: Problem): String = when (p.kind) {
+        "hostUnresponsive" -> ctx.getString(R.string.lan_unreachable)
+        "pairingRequired" -> ctx.getString(R.string.lan_pairing_required)
+        else -> problem(ctx, p)
+    }
+
     fun server(ctx: Context, s: ServerState): String = when (s) {
         ServerState.Connecting -> ctx.getString(R.string.server_connecting)
         ServerState.Connected -> ctx.getString(R.string.server_connected)
