@@ -96,6 +96,21 @@ export function AccountHomeShell({
   const [msg, setMsg] = useState<{ tone: "good" | "bad" | "muted"; text: string } | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [onlineOnly, setOnlineOnly] = useState(false);
+  const [compactView, setCompactView] = useState(() => {
+    try {
+      return localStorage.getItem("airhand.devices.compact") === "1";
+    } catch {
+      return false;
+    }
+  });
+  const toggleCompactView = (next: boolean) => {
+    setCompactView(next);
+    try {
+      localStorage.setItem("airhand.devices.compact", next ? "1" : "0");
+    } catch {
+      // ignore ephemeral storage failures
+    }
+  };
   const [recentOpen, setRecentOpen] = useState(false);
   const [copiedCode, setCopiedCode] = useState(false);
 
@@ -1114,6 +1129,26 @@ export function AccountHomeShell({
                   </div>
                 )}
                 {devices.length >= 2 && (
+                  <div className="custom-seg" role="group" aria-label="列表密度">
+                    <button
+                      type="button"
+                      className={`custom-seg-btn ${!compactView ? "active" : ""}`}
+                      onClick={() => toggleCompactView(false)}
+                      title="标准卡片视图"
+                    >
+                      卡片
+                    </button>
+                    <button
+                      type="button"
+                      className={`custom-seg-btn ${compactView ? "active" : ""}`}
+                      onClick={() => toggleCompactView(true)}
+                      title="紧凑列表视图（适合设备较多时快速浏览）"
+                    >
+                      紧凑
+                    </button>
+                  </div>
+                )}
+                {devices.length >= 2 && (
                   <search className="device-search ah-search-box">
                     <input
                       type="search"
@@ -1162,7 +1197,7 @@ export function AccountHomeShell({
                       <span>{group}</span>
                       <span className="custom-group-count">{list.length}</span>
                     </div>
-                    <ul className="ah-device-grid" role="list">
+                    <ul className={`ah-device-grid ${compactView ? "compact" : ""}`} role="list">
                       {list.map((d) => {
                         const savedVault = vaultMap.get(d.hostKey);
                         const self = isSelfDevice(d);

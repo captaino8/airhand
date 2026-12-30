@@ -172,11 +172,49 @@
 /* Modern sleek device card grid */
 .ah-device-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(268px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr));
   gap: 12px;
   list-style: none;
   margin: 0;
   padding: 0;
+}
+
+.ah-device-grid.compact {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+
+.ah-device-grid.compact .ah-device-card {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 10px 14px;
+  border-radius: 12px;
+}
+
+.ah-device-grid.compact .ah-device-top {
+  flex: 1;
+  min-width: 0;
+}
+
+.ah-device-grid.compact .ah-device-foot {
+  border-top: none;
+  padding-top: 0;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+}
+
+@media (max-width: 720px) {
+  .ah-device-grid.compact .ah-device-card {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .ah-device-grid.compact .ah-device-foot {
+    border-top: 1px solid var(--border);
+    padding-top: 8px;
+    flex-wrap: wrap;
+  }
 }
 
 .ah-device-card {
@@ -459,6 +497,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 8px;
   padding-top: 10px;
   border-top: 1px solid var(--border);
@@ -466,14 +505,16 @@
 
 .ah-connect-btn {
   height: 30px;
-  padding: 0 14px;
+  padding: 0 12px;
   border-radius: 999px;
   border: none;
   background: linear-gradient(135deg, #2563eb, #3b82f6);
   color: #ffffff;
   font: inherit;
-  font-size: 0.8rem;
+  font-size: 0.79rem;
   font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
@@ -496,19 +537,23 @@
 .ah-icon-actions {
   display: inline-flex;
   align-items: center;
+  flex-wrap: nowrap;
+  flex-shrink: 0;
   gap: 4px;
 }
 
 .ah-mini-btn {
   height: 28px;
-  padding: 0 9px;
+  padding: 0 8px;
   border-radius: 8px;
   border: 1px solid var(--border);
   background: var(--sunken);
   color: var(--text-2);
   font: inherit;
-  font-size: 0.76rem;
+  font-size: 0.75rem;
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   display: inline-flex;
   align-items: center;

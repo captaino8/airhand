@@ -12,7 +12,7 @@ import { api } from "../lib/api";
 import { closeTab, fmtCode } from "../lib/actions";
 import { useT } from "../lib/i18n";
 import { sessionStateText } from "../lib/messages";
-import { NATIVE_WINDOW_BUTTONS } from "../lib/platform";
+import { NATIVE_WINDOW_BUTTONS, OS } from "../lib/platform";
 import { multiRelay,
   controlledBy,
   isDesktop,
@@ -172,8 +172,8 @@ function TabStrip() {
         </button>
       )}
       {sessions.length > 0 && <span className="tab-divider" aria-hidden />}
-      {sessions.map((s) => (
-        <SessionTab key={s.id} s={s} active={view === s.id} onPress={press} />
+      {sessions.map((s, idx) => (
+        <SessionTab key={s.id} s={s} index={idx} active={view === s.id} onPress={press} />
       ))}
       {sessions.length > 0 && (
         <button type="button" className="tab-add" title={newTip} aria-label={newTip} onMouseDown={keepFocus} onClick={store.goHome}>
@@ -188,10 +188,12 @@ const BUSY = new Set(["connecting", "reconnecting"]);
 
 function SessionTab({
   s,
+  index,
   active,
   onPress,
 }: {
   s: Session;
+  index: number;
   active: boolean;
   onPress: (e: ReactPointerEvent<HTMLElement>, id: string) => void;
 }) {
@@ -204,7 +206,8 @@ function SessionTab({
   const mode = t(terminal ? "terminal.label" : `connect.${s.mode}`);
   const multi = useStore(multiRelay);
   const via = s.server === LAN ? t("lan.direct") : multi ? s.server : "";
-  const label = `${app && s.appWindow ? `${tabName} · ` : ""}${name} · ${mode} · ${fmtCode(s.code)}${via && ` · ${via}`}`;
+  const shortcutHint = index < 9 ? (OS === "mac" ? `⌘${index + 1}` : `Ctrl+${index + 1}`) : "";
+  const label = `${app && s.appWindow ? `${tabName} · ` : ""}${name} · ${mode} · ${fmtCode(s.code)}${via && ` · ${via}`}${shortcutHint ? ` (${shortcutHint})` : ""}`;
   const closeTitle = t(terminal ? "terminal.disconnect" : api.kind === "web" ? "session.disconnect" : "tabs.closeSession");
   return (
     <div

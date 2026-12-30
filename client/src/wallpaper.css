@@ -15,7 +15,14 @@
 .wallpaper.photo::after { background: rgb(2 12 27 / .5); }
 :root[data-theme="light"] .wallpaper.photo::after { background: rgb(236 246 255 / .5); }
 /* 面板垫实一些，花哨的图片不影响阅读。 */
-.app:has(> .wallpaper) :is(.ah-shell, .home-inner) { background: color-mix(in srgb, var(--surface) 86%, transparent); }
+.app:has(> .wallpaper) :is(.ah-shell, .home-inner) {
+  background: color-mix(in srgb, var(--surface) 84%, transparent);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+.app:has(> .wallpaper) .ah-device-card {
+  background: color-mix(in srgb, var(--surface) 92%, transparent);
+}
 
 .wallpaper-picker .field-label { display: flex; align-items: center; justify-content: space-between; }
 .swatches { display: grid; grid-template-columns: repeat(auto-fit, minmax(104px, 1fr)); gap: 12px; }

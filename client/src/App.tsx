@@ -61,6 +61,8 @@ function shortcut(e: KeyboardEvent): boolean {
     store.openSettings();
   } else if (/^Digit[1-9]$/.test(e.code) && !e.shiftKey) {
     store.selectTab(Number(e.code.slice(5)));
+  } else if (e.code === "Digit0" && !e.shiftKey) {
+    store.goHome();
   } else {
     return false;
   }
