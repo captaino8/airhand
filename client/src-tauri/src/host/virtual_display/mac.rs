@@ -100,6 +100,14 @@ const AC_CHECK: Duration = Duration::from_secs(5);
 const RETRY: Duration = Duration::from_secs(10);
 /// 物理屏镜像到虚拟屏（见 `run` 的 `virtual_override`）最多等这么久，还没镜像上就算切换失败
 const OVERRIDE_WAIT: Duration = Duration::from_secs(6);
+/// 物理屏连续镜像着虚拟屏这么久才算接管成功：WindowServer 可能刚镜像上就把虚拟屏撤掉
+const OVERRIDE_STABLE: Duration = Duration::from_secs(1);
+/// 切换镜像时显示器列表里可能暂时没有虚拟屏：接管期间不见了这么久才算真的没了
+const OVERRIDE_GONE: Duration = Duration::from_millis(1500);
+/// 接管期间虚拟屏真的没了这么多次就放弃，不再重建（每重建一次画面都会断一下）
+const OVERRIDE_LOSSES: u32 = 2;
+/// 放弃之后这段时间里，物理屏要是被系统换成了别的模式就换回来
+const OVERRIDE_RESTORE: Duration = Duration::from_secs(5);
 /// 打开防窥之后、盖上黑窗口之前多久看一次（盖上了才算开着）
 const STARTING: Duration = Duration::from_millis(100);
 /// 打开防窥之后这么久黑窗口还没盖上（主线程没处理），就算没能打开
@@ -837,19 +845,55 @@ impl Filling {
     }
 }
 
-/// 虚拟屏接管物理屏（`virtual_override`）的进度：建好了虚拟屏不等于画面换过去了，主显示器换成它才算
-fn override_state(
-    shape_ok: bool,
-    mirrored: bool,
-    waited: Duration,
-) -> airhand_proto::session::VirtualDisplayState {
-    use airhand_proto::session::VirtualDisplayState as State;
-    if shape_ok && mirrored {
-        State::Ready
-    } else if waited >= OVERRIDE_WAIT {
-        State::Failed
-    } else {
-        State::Applying
+/// 虚拟屏接管物理屏（`virtual_override`）的进度，一次请求一个。建好了虚拟屏不等于画面换过去了：
+/// 主显示器换成它、而且稳住了才算。中途重建虚拟屏不重新计时，不然会一直重建下去
+struct Takeover {
+    since: Instant,
+    /// 从什么时候起一直接管着
+    held: Option<Instant>,
+    /// 虚拟屏从什么时候起不在显示器列表里
+    missing: Option<Instant>,
+    losses: u32,
+}
+
+impl Takeover {
+    fn new(now: Instant) -> Self {
+        Self { since: now, held: None, missing: None, losses: 0 }
+    }
+
+    /// 虚拟屏不在列表里。真的没了为 `true`，可能只是暂时的为 `false`
+    fn gone(&mut self, now: Instant) -> bool {
+        let gone = now.duration_since(*self.missing.get_or_insert(now)) >= OVERRIDE_GONE;
+        if gone {
+            self.missing = None;
+            self.held = None;
+            self.losses += 1;
+        }
+        gone
+    }
+
+    fn hopeless(&self) -> bool {
+        self.losses >= OVERRIDE_LOSSES
+    }
+
+    fn state(&mut self, ok: bool, now: Instant) -> airhand_proto::session::VirtualDisplayState {
+        use airhand_proto::session::VirtualDisplayState as State;
+        self.missing = None;
+        if ok {
+            let held = *self.held.get_or_insert(now);
+            if now.duration_since(held) >= OVERRIDE_STABLE {
+                // 之后再出问题，从那时起重新给时间；次数不清零
+                self.since = now;
+                return State::Ready;
+            }
+            return State::Applying;
+        }
+        self.held = None;
+        if now.duration_since(self.since) >= OVERRIDE_WAIT {
+            State::Failed
+        } else {
+            State::Applying
+        }
     }
 }
 
@@ -924,8 +968,11 @@ fn run() {
     let mut failed_desktop: Option<airhand_proto::session::VirtualDisplaySettings> = None;
     // 当物理屏/HDMI诱骗器原生不支持目标分辨率或 HiDPI 时，用 CGVirtualDisplay 做主镜像屏
     let mut mirrored_physical: Vec<CGDirectDisplayID> = Vec::new();
-    // 虚拟屏从什么时候起还没接管物理屏（见 `override_state`）
-    let mut override_since: Option<Instant> = None;
+    // 虚拟屏接管物理屏的进度，和它是给哪个请求的（见 `Takeover`）
+    let mut takeover: Option<(airhand_proto::session::VirtualDisplaySettings, Takeover)> = None;
+    // 接管之前物理屏的模式；放弃之后换回它，过了时间就不管了
+    let mut before_override: Option<(CGDirectDisplayID, Mode)> = None;
+    let mut restore_until: Option<Instant> = None;
     let unmirror_physical = |list: &mut Vec<CGDirectDisplayID>| {
         if list.is_empty() {
             return;
@@ -956,7 +1003,7 @@ fn run() {
             placement_pending,
             desktop_req,
             has_desktop_ctrl,
-            pending_apply,
+            mut pending_apply,
         ) = {
             let mut w = HUB.wants.lock().unwrap();
             // "辅助功能"权限可能在会话中途给了、收回了
@@ -998,6 +1045,36 @@ fn run() {
         if let Some(id) = ours
             && !online.contains(&id)
         {
+            if let Some((_, t)) = takeover.as_mut().filter(|_| sessions && !stopping) {
+                if !t.gone(now) {
+                    wait(STARTING);
+                    continue;
+                }
+                if t.hopeless() {
+                    warn!(id, "the virtual display keeps going away, giving up on this resolution");
+                    failed_desktop = Some(desktop_req);
+                    // 这一轮的 Applying 就是它的，不是用户又点了一次“应用”
+                    pending_apply = false;
+                    restore_until = Some(now + OVERRIDE_RESTORE);
+                    let (width, height) = before_override.map_or((0, 0), |(_, m)| m.pixels);
+                    let scale = match before_override {
+                        Some((_, m)) if m.pixels.0 > m.points.0 => 200,
+                        Some(_) => 100,
+                        None => 0,
+                    };
+                    HUB.wants.lock().unwrap().controls.result = Some((
+                        false,
+                        airhand_proto::session::VirtualDisplayStatus {
+                            settings: desktop_req,
+                            state: airhand_proto::session::VirtualDisplayState::Failed,
+                            width,
+                            height,
+                            scale,
+                        },
+                    ));
+                    applied_desktop = Some(desktop_req);
+                }
+            }
             warn!(id, "the virtual display went away");
             filling = None;
             bump();
@@ -1063,7 +1140,17 @@ fn run() {
         };
         let standby = if virtual_override { None } else { standby };
         if !virtual_override {
-            override_since = None;
+            takeover = None;
+        } else if takeover.as_ref().is_none_or(|(req, _)| *req != desktop_req) {
+            // 换一个自定义尺寸时物理屏还镜像着，记着的是最早的那个
+            if takeover.is_none() {
+                before_override = phys_primary.and_then(|id| Some((id, shape_of(id)?.mode())));
+                if saved_physical.is_none() {
+                    saved_physical = before_override;
+                }
+            }
+            takeover = Some((desktop_req, Takeover::new(now)));
+            restore_until = None;
         }
         if !virtual_override && !mirrored_physical.is_empty() {
             unmirror_physical(&mut mirrored_physical);
@@ -1102,7 +1189,6 @@ fn run() {
             unmirror_physical(&mut mirrored_physical);
             filling = None;
             mode_watch = None;
-            override_since = None;
             // 旧屏和新屏使用同一个身份，等 WindowServer 处理完撤屏再建。
             retry_at = Some(now + WATCH);
             bump();
@@ -1257,6 +1343,30 @@ fn run() {
                 }
             }
         }
+        // 放弃接管之后，系统可能给物理屏换上别的模式（实测 3840×2160 变成 6112×3438）
+        if restore_until.is_some_and(|t| now >= t) || failed_desktop != Some(desktop_req) {
+            restore_until = None;
+        }
+        if restore_until.is_some()
+            && !stopping
+            && filling.is_none()
+            && let Some((id, orig)) = before_override
+            && usable.contains(&id)
+            && CGDisplayMirrorsDisplay(id) == 0
+            && shape_of(id).is_some_and(|s| s.mode() != orig)
+        {
+            let rc = unsafe {
+                ah_display_restore_mode(
+                    id,
+                    orig.points.0,
+                    orig.points.1,
+                    orig.pixels.0,
+                    orig.pixels.1,
+                )
+            };
+            info!(id, mode = %orig, rc, "restored the display mode from before the virtual display");
+            bump();
+        }
         // 物理显示器远程分辨率切换 & 虚拟屏状态回写（支持无头 Mac mini 与外接屏/诱骗器 Mac mini）
         if stopping || !sessions {
             unmirror_physical(&mut mirrored_physical);
@@ -1286,26 +1396,23 @@ fn run() {
                     // 建它时的样子对，子进程读回的像素大小（见 `follow_mode`）也对
                     let shape_ok = f.display.shape.mode() == shape.mode()
                         && (!virtual_override || (pw, ph) == shape.pixels());
-                    let state = if virtual_override {
+                    let state = if let Some((_, t)) = takeover.as_mut() {
                         // 控制端看的是主显示器：它就是虚拟屏、或者镜像着虚拟屏才算。副屏没跟上不算失败
                         let shown = CGMainDisplayID();
                         let mirrored = shown == f.display.id
                             || CGDisplayMirrorsDisplay(shown) == f.display.id;
-                        let since = *override_since.get_or_insert(now);
-                        override_state(shape_ok, mirrored, now.duration_since(since))
+                        t.state(shape_ok && mirrored, now)
                     } else if shape_ok {
                         airhand_proto::session::VirtualDisplayState::Ready
                     } else {
                         airhand_proto::session::VirtualDisplayState::Applying
                     };
-                    if state != airhand_proto::session::VirtualDisplayState::Applying {
-                        override_since = None;
-                    }
                     let mut size = (pw, ph, scale);
                     if state == airhand_proto::session::VirtualDisplayState::Failed {
                         // 下一轮不再要虚拟屏：解除镜像、撤掉它，物理屏保持原来的分辨率
                         warn!(vd = f.display.id, w = pw, h = ph, "the virtual display never took over the main display");
                         failed_desktop = Some(desktop_req);
+                        restore_until = Some(now + OVERRIDE_RESTORE);
                         size = phys_primary
                             .and_then(shape_of)
                             .map(|s| {
@@ -1861,16 +1968,46 @@ mod tests {
         std::thread::sleep(Duration::from_millis(500));
     }
 
-    /// 虚拟屏建好了、物理屏没镜像上它：不能报已生效，等够了算失败
+    /// 接管要稳住才算生效；一直没接管上算失败
     #[test]
-    fn override_is_ready_only_once_mirrored() {
+    fn takeover_is_ready_only_once_it_holds() {
         use airhand_proto::session::VirtualDisplayState as State;
-        assert_eq!(override_state(true, true, Duration::ZERO), State::Ready);
-        assert_eq!(override_state(true, true, OVERRIDE_WAIT), State::Ready);
-        assert_eq!(override_state(true, false, Duration::ZERO), State::Applying);
-        assert_eq!(override_state(false, true, Duration::ZERO), State::Applying);
-        assert_eq!(override_state(true, false, OVERRIDE_WAIT), State::Failed);
-        assert_eq!(override_state(false, true, OVERRIDE_WAIT), State::Failed);
+        let t0 = Instant::now();
+        let mut t = Takeover::new(t0);
+        assert_eq!(t.state(false, t0), State::Applying);
+        assert_eq!(t.state(true, t0 + WATCH), State::Applying);
+        assert_eq!(t.state(true, t0 + WATCH + OVERRIDE_STABLE), State::Ready);
+        // 用了很久之后镜像断了一下：重新给时间，不马上算失败
+        let later = t0 + Duration::from_secs(600);
+        assert_eq!(t.state(true, later), State::Ready);
+        assert_eq!(t.state(false, later + WATCH), State::Applying);
+        assert_eq!(t.state(false, later + OVERRIDE_WAIT), State::Failed);
+    }
+
+    /// 实测（macOS 上选 3840×2000）：每次刚镜像上虚拟屏就没了。不能报已生效，也不能一直重建
+    #[test]
+    fn takeover_gives_up_when_the_display_keeps_going_away() {
+        use airhand_proto::session::VirtualDisplayState as State;
+        let mut now = Instant::now();
+        let mut t = Takeover::new(now);
+        for lost in 1..=OVERRIDE_LOSSES {
+            assert!(!t.hopeless());
+            assert_eq!(t.state(true, now), State::Applying);
+            assert!(!t.gone(now));
+            now += OVERRIDE_GONE;
+            assert!(t.gone(now));
+            assert_eq!(t.losses, lost);
+        }
+        assert!(t.hopeless());
+        // 只是暂时不在列表里的不算
+        let mut t = Takeover::new(now);
+        for _ in 0..5 {
+            assert!(!t.gone(now));
+            now += OVERRIDE_GONE / 2;
+            assert!(!t.gone(now));
+            t.state(true, now);
+        }
+        assert_eq!(t.losses, 0);
     }
 
     #[test]
