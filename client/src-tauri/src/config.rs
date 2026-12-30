@@ -45,7 +45,9 @@ use crate::i18n::Lang;
 
 pub mod relays;
 
-#[cfg(target_os = "linux")]
+// 令牌和模式的规则与平台无关：其他系统上只编译进单元测试
+#[cfg(any(target_os = "linux", test))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 pub mod wayland;
 
 /// 编译进程序的中转服务器地址 `host:port`（UDP），`config.toml` 里没有设置时使用。
@@ -217,7 +219,8 @@ pub struct Settings {
     pub update_proxy: String,
     /// 自动检查更新（`check_updates`）。同上
     pub check_updates: bool,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", test))]
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub wayland_mode: wayland::Mode,
     /// Linux 硬件编码后端偏好（`hw_encoder`，模板里没有它：默认 `"auto"`）
     #[cfg(target_os = "linux")]
@@ -256,7 +259,7 @@ impl Default for Settings {
             update_channel: crate::update::Channel::Stable,
             update_proxy: String::new(),
             check_updates: true,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", test))]
             wayland_mode: wayland::Mode::default(),
             #[cfg(target_os = "linux")]
             hw_encoder: HwEncoderPref::Auto,
@@ -318,6 +321,9 @@ pub fn path() -> Option<PathBuf> {
 thread_local! {
     pub(crate) static TEST_PATH: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
+/// 真的读写配置文件的测试一个一个来：[`LAST`] 是整个进程共用的，不跟着 [`TEST_PATH`] 分开
+#[cfg(test)]
+pub(crate) static TEST_FILE: Mutex<()> = Mutex::new(());
 /// 测试结束时让 [`keep_file`] 的线程退出
 #[cfg(test)]
 static STOP_KEEPING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -442,9 +448,12 @@ fn parse(text: &str) -> Result<Settings> {
         }
     }
     s.software_cursor = doc.get("software_cursor").and_then(Item::as_bool);
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", test))]
     {
         s.wayland_mode = wayland::Mode::read(&doc);
+    }
+    #[cfg(target_os = "linux")]
+    {
         if let Some(v) = doc.get("hw_encoder").and_then(|v| v.as_str()) {
             match HwEncoderPref::parse(v) {
                 Some(p) => s.hw_encoder = p,
@@ -990,11 +999,12 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
     if let Some(on) = old.get("check_updates").and_then(Item::as_bool) {
         put_check_updates(&mut doc, on);
     }
+    #[cfg(any(target_os = "linux", test))]
+    if old.contains_key("wayland_mode") {
+        wayland::Mode::read(&old).write(&mut doc);
+    }
     #[cfg(target_os = "linux")]
     {
-        if old.contains_key("wayland_mode") {
-            wayland::Mode::read(&old).write(&mut doc);
-        }
         if let Some(v) = old
             .get("hw_encoder")
             .and_then(Item::as_str)
@@ -1845,7 +1855,7 @@ fn put_paired(doc: &mut DocumentMut, list: &[Paired]) {
             .decor_mut()
             .set_prefix(format!("\n{}", paired_comment()));
     }
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", test))]
     wayland::keep_grants(doc, &mut arr);
     doc.remove("paired");
     if !arr.is_empty() {
@@ -2774,6 +2784,7 @@ mod tests {
     #[test]
     fn file_lifecycle() {
         use std::time::Instant;
+        let _one = TEST_FILE.lock().unwrap_or_else(|e| e.into_inner());
         let root = std::env::temp_dir().join(format!(
             "airhand-config-test-{:016x}",
             rand::random::<u64>()

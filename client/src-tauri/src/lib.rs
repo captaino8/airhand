@@ -652,7 +652,7 @@ fn do_action(app: &AppHandle, action: Action) {
                 let hub = state.hub.clone();
                 tauri::async_runtime::spawn_blocking(move || {
                     if config::wayland::set(mode).is_ok() {
-                        hub.send_modify(|_| {});
+                        hub.send_modify(|s| s.wayland_diagnostic = None);
                     } else {
                         warn!("can't save the Wayland sharing mode");
                     }

@@ -79,6 +79,11 @@ impl DesktopGate {
         })
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn status(&self) -> StatusHub {
+        self.hub.clone()
+    }
+
     /// 本机用户换一个配对码（托盘菜单）：暂停的配对也随之恢复。配对过的控制端不受影响
     pub fn new_pairing_code(&self) {
         self.pairing.new_code();

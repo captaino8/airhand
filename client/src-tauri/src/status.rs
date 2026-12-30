@@ -22,6 +22,9 @@ pub struct AppStatus {
     /// 为所有用户安装、调试构建直接运行时为 `None`
     #[cfg(windows)]
     pub user_autostart: Option<bool>,
+    /// Linux Wayland：最近一次共享请求的进展（见 `host::wayland`）
+    #[cfg(target_os = "linux")]
+    pub wayland_diagnostic: Option<Diagnostic>,
     /// macOS：登录时自动启动（见 [`crate::login_item`]）。不是从 App 运行（开发时直接运行可执行文件）、
     /// 或者还没查到时为 `None`
     #[cfg(target_os = "macos")]
@@ -178,6 +181,8 @@ pub struct HostView {
     pub view_only: Option<bool>,
     #[cfg(target_os = "linux")]
     pub wayland_mode: Option<crate::config::wayland::Mode>,
+    #[cfg(target_os = "linux")]
+    pub wayland_diagnostic: Option<Diagnostic>,
     pub terminals: Vec<LocalTerm>,
     pub usb_keyboard_mouse: Option<bool>,
     pub virtual_display_gpu: Option<String>,
@@ -239,6 +244,43 @@ pub struct Permissions {
     pub input: bool,
 }
 
+/// Wayland 门户共享请求进行到哪一步，只在本机显示。不含控制端的身份和门户的令牌。
+#[cfg(any(target_os = "linux", test))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Diagnostic {
+    /// 请求开始时的模式：换过模式之后不再显示
+    pub mode: crate::config::wayland::Mode,
+    /// 门户接口的版本，还没查到时为 0
+    pub version: u32,
+    /// 用的是 RemoteDesktop（否则是只有画面的 ScreenCast）
+    pub desktop: bool,
+    /// 提交了上次保存的授权
+    pub restoring: bool,
+    pub phase: Approval,
+}
+
+#[cfg(any(target_os = "linux", test))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Approval {
+    Requesting,
+    /// 没有原生 wlr 采集协议，改为门户每次询问
+    WlrFallback,
+    VirtualUnavailable,
+    /// 门户的版本不能保存授权
+    Unsupported,
+    Unsaved,
+    Saved,
+    /// 门户没有返回可以保存的授权
+    NoToken,
+    Cancelled,
+    Revoked,
+    Failed,
+}
+
 impl HostView {
     /// `hosting`：本机有被控端（本进程里的，或者 Windows 安装版服务里的）
     pub fn of(st: &AppStatus, hosting: bool) -> Self {
@@ -283,6 +325,8 @@ impl HostView {
             #[cfg(target_os = "linux")]
             wayland_mode: (hosting && crate::host::wayland::active())
                 .then(crate::config::wayland::current),
+            #[cfg(target_os = "linux")]
+            wayland_diagnostic: st.wayland_diagnostic,
             terminals: h.terminals.clone(),
             usb_keyboard_mouse: h.usb_keyboard_mouse,
             virtual_display_gpu: h.virtual_display_gpu.clone(),
@@ -398,4 +442,35 @@ pub(crate) fn can_uninstall() -> bool {
 #[cfg(not(target_os = "macos"))]
 fn can_uninstall() -> bool {
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::wayland::Mode;
+
+    /// 和 client/src/lib/api.ts 的 HostState 约定的名字
+    #[test]
+    fn wayland_diagnostics_use_the_names_the_settings_page_knows() {
+        let json = |phase, mode| {
+            serde_json::to_value(Diagnostic {
+                mode,
+                version: 5,
+                desktop: true,
+                restoring: false,
+                phase,
+            })
+            .unwrap()
+        };
+        assert_eq!(
+            json(Approval::VirtualUnavailable, Mode::VirtualRemember),
+            serde_json::json!({
+                "mode": "virtualremember", "version": 5, "desktop": true,
+                "restoring": false, "phase": "virtualUnavailable",
+            })
+        );
+        assert_eq!(json(Approval::NoToken, Mode::Virtual)["phase"], "noToken");
+        let mode: Mode = serde_json::from_str("\"virtualremember\"").unwrap();
+        assert_eq!(mode, Mode::VirtualRemember);
+    }
 }

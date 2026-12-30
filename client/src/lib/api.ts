@@ -227,6 +227,28 @@ export interface TerminalChunk {
   more: boolean;
 }
 
+/** Linux Wayland 桌面的共享方式（与 Rust 的 config::wayland::Mode 对应） */
+export type WaylandMode = "portal" | "remember" | "wlr" | "virtual" | "virtualremember";
+
+/** 与 Rust 的 status::Diagnostic 对应。mode 是请求开始时的方式；version 还没查到时为 0 */
+export interface WaylandDiagnostic {
+  mode: WaylandMode;
+  version: number;
+  desktop: boolean;
+  restoring: boolean;
+  phase:
+    | "requesting"
+    | "wlrFallback"
+    | "virtualUnavailable"
+    | "unsupported"
+    | "unsaved"
+    | "saved"
+    | "noToken"
+    | "cancelled"
+    | "revoked"
+    | "failed";
+}
+
 /**
  * 主窗口里"本机"显示的（桌面版，与 Rust 的 status::HostView 对应）：本机的控制码、配对码、谁在控制本机，
  * 还有设置里本机的选项。某一项是 null 表示这里没有这一项（那个系统没有、还不知道），不显示
@@ -251,7 +273,9 @@ export interface HostState {
   remoteTerminal: boolean | null;
   /** 本机强制仅观看；旧版服务未提供此设置。 */
   viewOnly: boolean | null;
-  waylandMode?: "portal" | "remember" | "wlr" | null;
+  waylandMode?: WaylandMode | null;
+  /** Linux Wayland：最近一次共享请求的进展 */
+  waylandDiagnostic?: WaylandDiagnostic | null;
   terminals: LocalTerminal[];
   /** Windows 被控端是否接入虚拟 USB 键鼠。旧版服务没有此设置。 */
   usbKeyboardMouse: boolean | null;
@@ -289,7 +313,7 @@ export type HostAction =
   | { cmd: "setLockOnEnd"; on: boolean }
   | { cmd: "setRemoteTerminal"; on: boolean }
   | { cmd: "setViewOnly"; on: boolean }
-  | { cmd: "setWaylandMode"; mode: NonNullable<HostState["waylandMode"]> }
+  | { cmd: "setWaylandMode"; mode: WaylandMode }
   | { cmd: "endTerminal"; number: number }
   | { cmd: "setUsbKeyboardMouse"; on: boolean }
   | { cmd: "setVirtualDisplayGpu"; gpu: string }

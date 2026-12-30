@@ -937,10 +937,11 @@ impl Desktop {
             if let Some(session) = sharing.session.clone() {
                 if !on && session.devices() == 0 {
                     // ScreenCast 授权不包含控制权。重新请求 RemoteDesktop，不能借用仅观看的授权。
+                    let status = self.gate.as_ref().map(|gate| gate.status());
                     let mut next = wayland::Sharing::new(self.view.clone(), self.sound.is_some());
                     self.apply_view(Vec::new()).await;
                     self.sound = None;
-                    next.confirmed(false, Some(self.controller));
+                    next.confirmed(false, Some(self.controller), status);
                     self.sharing = Some(next);
                     return self.offer_control().await;
                 }
@@ -949,7 +950,8 @@ impl Desktop {
                 }
             } else {
                 if self.identity.is_none() {
-                    sharing.confirmed(on, Some(self.controller));
+                    let status = self.gate.as_ref().map(|gate| gate.status());
+                    sharing.confirmed(on, Some(self.controller), status);
                 }
                 if !on {
                     return self.offer_control().await;
@@ -1121,7 +1123,8 @@ impl Platform for Desktop {
         #[cfg(target_os = "linux")]
         if let Some(sharing) = &mut self.sharing {
             // 还没同意共享不算远程控制：取消授权不能导致锁屏。
-            sharing.confirmed(self.view_only, controller);
+            let status = self.gate.as_ref().map(|gate| gate.status());
+            sharing.confirmed(self.view_only, controller, status);
             return;
         }
         if self.view_only || self.extension.is_some() {

@@ -291,6 +291,12 @@ fn lock() {
     lock_now();
 }
 
+/// `XDG_CURRENT_DESKTOP` 是不是 airhand-headless 的独立虚拟桌面（见 linux/airhand-headless.sh）
+#[cfg(any(target_os = "linux", test))]
+fn private_desktop(current: &str) -> bool {
+    current.split(':').any(|part| part == "AirhandVirtual")
+}
+
 /// 明确请求锁屏时不依赖“结束远程后锁屏”的偏好。测试不能锁运行测试的电脑。
 pub(super) fn lock_now() -> bool {
     if cfg!(test) {
@@ -405,8 +411,15 @@ mod imp {
 
     use tracing::warn;
 
+    use super::private_desktop;
+
     /// 先请 logind 锁这个会话（桌面环境的锁屏程序响应它），不行（不在 logind 的会话里、没有 loginctl）再试 xdg-screensaver
     pub fn lock() -> bool {
+        // airhand-headless 的虚拟桌面和启动它的登录会话是同一个 logind 会话：在这里锁屏会锁住不相干的实体桌面
+        if std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| private_desktop(&d)) {
+            warn!("screen lock is unavailable on a private virtual desktop");
+            return false;
+        }
         let ok = |program: &str, args: &[&str]| {
             Command::new(program)
                 .args(args)
@@ -429,6 +442,15 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_private_virtual_desktop_is_never_locked() {
+        assert!(private_desktop("AirhandVirtual:Openbox"));
+        assert!(private_desktop("AirhandVirtual:sway"));
+        for name in ["", "GNOME", "ubuntu:GNOME", "sway", "NotAirhandVirtual"] {
+            assert!(!private_desktop(name), "{name}");
+        }
+    }
 
     /// 控制端断开了：马上结束；不是确认了握手的会话不算
     #[test]

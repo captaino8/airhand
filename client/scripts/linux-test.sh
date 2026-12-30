@@ -48,6 +48,11 @@ step "客户端单元测试"
 cd "$CLIENT"
 cargo test --quiet --lib
 
+if command -v dbus-daemon >/dev/null; then
+  step "Wayland 门户：授权保存、虚拟屏、EIS（私有总线上的模拟门户）"
+  cargo test --quiet --lib portal_ -- --ignored --test-threads=1
+fi
+
 step "X11 采集与输入注入（虚拟屏幕 $DISPLAY）"
 cargo test --quiet --lib x11_ -- --ignored --test-threads=1
 

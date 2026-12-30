@@ -12,6 +12,7 @@ import { hostAction } from "../lib/actions";
 import { setLang, t, useLang, useT, type Lang, type MsgKey } from "../lib/i18n";
 import { problemText, updateProblemText } from "../lib/messages";
 import { OS } from "../lib/platform";
+import { waylandStatus } from "../lib/wayland";
 import { normalizeFingerprint, validServer } from "../lib/server-config";
 import { serverStatus, store, useStore, type SettingsSection } from "../lib/store";
 import { THEMES, setThemePref, useResolvedTheme, useThemePref, type ThemePref } from "../lib/theme";
@@ -394,7 +395,7 @@ function HostPage({ host }: { host: HostState }) {
           {host.waylandMode && (
             <Row title={t("wayland.title")} desc={<span id={waylandHint}>{t("wayland.hint")}</span>} stack>
               <div className="segmented wrap" role="group" aria-label={t("wayland.title")} aria-describedby={waylandHint}>
-                {(["portal", "remember", "wlr"] as const).map((mode) => (
+                {(["portal", "remember", "wlr", "virtual", "virtualremember"] as const).map((mode) => (
                   <button
                     key={mode}
                     type="button"
@@ -406,6 +407,10 @@ function HostPage({ host }: { host: HostState }) {
                   </button>
                 ))}
               </div>
+              {host.waylandMode.startsWith("virtual") && <div className="row-desc">{t("wayland.virtualHint")}</div>}
+              {host.waylandDiagnostic?.mode === host.waylandMode && (
+                <div className="row-desc" role="status">{waylandStatus(host.waylandDiagnostic)}</div>
+              )}
             </Row>
           )}
           {host.usbKeyboardMouse != null && (
