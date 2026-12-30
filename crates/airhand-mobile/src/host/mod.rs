@@ -13,22 +13,19 @@
 //! 下次启动时带上（[`HostConfig::reclaim`]）取回同一个控制码。
 
 pub mod audio;
+mod channel;
 mod riv;
 mod session;
 pub mod video;
 
+pub use channel::LanConfig;
 pub use riv::Pixels;
 
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use airhand_link::ServerState;
-use airhand_link::host::{
-    Admission, Encoded, Gate, HostCmd, HostEvents, Outbox, Pairing, PairingState, PairingStore,
-};
-use airhand_link::secure::{Identity, PairingAttempt};
-use airhand_proto::handshake::PublicKey;
+use airhand_link::LinkConfig;
+use airhand_link::host::{Encoded, HostCmd, Outbox, PairingState};
 use airhand_proto::session::{
     Codec, DisplayInfo, EncoderInfo, HostMsg, Notice, Platform, SystemAction,
 };
@@ -36,13 +33,12 @@ use airhand_proto::signal::Reclaim;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::sync::{broadcast, mpsc, watch};
-use tokio::task::JoinHandle;
+use tokio::sync::{broadcast, watch};
 
 use crate::ctl::LinkSettings;
 use crate::queue::Queue;
-use crate::rt::rt;
-use crate::{hex, unhex};
+use crate::unhex;
+use channel::{Channel, Events, Registration};
 
 /// Kotlin 传来的启动配置
 #[derive(Debug, Deserialize)]
@@ -75,6 +71,9 @@ pub struct HostConfig {
     /// 告诉控制端的平台（默认 Android）。iOS 只能被看：不能操作是这个平台本来就这样，不提示"缺少权限"
     #[serde(default = "default_platform")]
     pub platform: Platform,
+    /// 局域网共享：没有就是没打开。打开了的话可以没有中转服务器（`server` 是空的）
+    #[serde(default)]
+    pub lan: Option<LanConfig>,
 }
 
 fn default_platform() -> Platform {
@@ -91,8 +90,11 @@ pub struct SavedCode {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum Op {
-    /// 断开所有控制端
-    KickAll,
+    /// 断开所有控制端。`lan`：只断开局域网的（`true`）或经中转的（`false`），没有就是全部
+    KickAll {
+        #[serde(default)]
+        lan: Option<bool>,
+    },
     /// 断开所有控制端并更换控制码
     NewCode,
     /// 屏幕尺寸变了（旋转）
@@ -110,10 +112,18 @@ pub enum Op {
     Clipboard { text: String },
     /// 手机上分享给 Airhand 的文件（打开着的文件描述符）：公告给所有控制端，它们粘贴时才来取（见 crate::files）
     OfferFiles { files: Vec<crate::files::FdFile> },
-    /// 换一个配对码（暂停了的配对随之恢复）
-    NewPairingCode,
-    /// 忘掉所有配对过的控制端
-    ForgetPaired,
+    /// 换一个配对码（暂停了的配对随之恢复）。`lan`：局域网入口的
+    NewPairingCode {
+        #[serde(default)]
+        lan: bool,
+    },
+    /// 忘掉所有配对过的控制端。`lan`：局域网入口的
+    ForgetPaired {
+        #[serde(default)]
+        lan: bool,
+    },
+    /// 打开、换端口（重新开始监听）或关掉（`null`）局域网共享，不影响经中转的会话和采集
+    Lan { config: Option<LanConfig> },
 }
 
 /// 会话开始时告诉控制端的信息，以及之后的变化
@@ -140,49 +150,7 @@ pub(crate) struct Shared {
     /// 发给所有会话的消息（显示器变化、编码器信息、提示、剪贴板……），已编码（同一条消息只编码一次），
     /// 带着走哪条通道（见 `airhand_link::host::queue`）
     pub broadcast: broadcast::Sender<Encoded>,
-    controllers: Mutex<Vec<ControllerView>>,
     view_only: watch::Sender<bool>,
-    /// 配对码和配对过的控制端（认的是它们在端到端握手里的公钥，服务器冒充不了），由 Kotlin 保存
-    pairing: Pairing,
-    /// 本机的端到端加密身份
-    identity: Identity,
-    /// 每个会话的剪贴板文件（控制端也支持时才有）：会话 id → Files
-    pub files: Mutex<HashMap<u64, airhand_link::files::Files>>,
-}
-
-/// 配对状态交给 Kotlin：`{"type":"pairing","state":{code, locked, paired}}`，它保存下来、显示在"共享本机"页，
-/// 下次开始共享时放在 [`HostConfig::pairing`] 里传回来
-struct KotlinStore(Arc<Queue<String>>);
-
-impl PairingStore for KotlinStore {
-    fn changed(&self, state: &PairingState) {
-        self.0
-            .push(json!({ "type": "pairing", "state": state }).to_string());
-    }
-}
-
-fn as_string<S: serde::Serializer>(v: &u64, s: S) -> std::result::Result<S::Ok, S::Error> {
-    s.collect_str(v)
-}
-
-/// 告诉 Kotlin 的控制端列表里的一项
-#[derive(Debug, Clone, Serialize)]
-pub(crate) struct ControllerView {
-    /// 会话 id。是随机的 u64，转成字符串（Kotlin 的 JSON 解析会把超过 Long 的数字变成浮点数）
-    #[serde(serialize_with = "as_string")]
-    id: u64,
-    /// 控制端的公钥（64 位十六进制）：同一台设备断线重连也是它，Kotlin 按它更新同一条提醒
-    key: String,
-    /// 控制端在加密握手里确认过的名称
-    pub name: String,
-    ip: String,
-    /// 安全码：控制端显示的是同一个，两边的人可以对一下（见 `airhand_proto::handshake`）
-    pub safety: String,
-    /// 这次刚用配对码配对（不是之前配对过的）
-    #[serde(rename = "justPaired")]
-    pub just_paired: bool,
-    #[serde(rename = "viewOnly")]
-    pub view_only: bool,
 }
 
 impl Shared {
@@ -198,66 +166,26 @@ impl Shared {
     fn notice(&self, n: Notice) {
         self.broadcast(&HostMsg::Notice(Some(n)));
     }
-
-    fn report_controllers(&self) {
-        let list = self.controllers.lock().unwrap().clone();
-        self.event(json!({ "type": "controllers", "list": list }));
-    }
-
-    /// 控制端确认了握手：在列表里显示它（Kotlin 随之提醒本机用户有人连上来了）
-    pub fn admitted(
-        &self,
-        session_id: u64,
-        ip: std::net::IpAddr,
-        admitted: &airhand_link::host::Admitted,
-    ) {
-        self.controllers.lock().unwrap().push(ControllerView {
-            id: session_id,
-            key: hex(&admitted.key),
-            name: admitted.name.clone(),
-            ip: ip.to_string(),
-            safety: admitted.safety.clone(),
-            just_paired: admitted.admission == Admission::Paired,
-            view_only: admitted.mode == airhand_proto::handshake::SessionMode::ViewOnly,
-        });
-        self.report_controllers();
-    }
-}
-
-/// 和桌面版一样：没配对过的控制端都要输入配对码（显示在"共享本机"页），配对过的直接连上。
-/// 只凭控制码进不来：服务器知道所有控制码
-impl Gate for Shared {
-    fn view_only(&self) -> watch::Receiver<bool> {
-        self.view_only.subscribe()
-    }
-
-    fn identity(&self) -> Identity {
-        self.identity.clone()
-    }
-
-    fn begin_pairing(&self) -> Option<Box<dyn PairingAttempt + '_>> {
-        self.pairing.begin()
-    }
-
-    fn is_known(&self, key: &PublicKey) -> bool {
-        self.pairing.is_known(key)
-    }
 }
 
 pub struct Host {
     shared: Arc<Shared>,
-    cmd: mpsc::UnboundedSender<HostCmd>,
-    task: JoinHandle<()>,
+    /// 中转服务器上的登记。只在局域网共享时没有
+    relay: Option<Registration>,
+    lan: Mutex<Option<Registration>>,
 }
 
 impl Host {
     pub fn start(cfg: HostConfig) -> Result<Arc<Host>> {
         let events = Arc::new(Queue::new(1024));
-        let link = Arc::new(cfg.link.link(events.clone())?);
-        let identity = cfg.link.identity(&events);
-        let pairing = Pairing::new(cfg.pairing, KotlinStore(events.clone()));
-        // 现在的配对状态给"共享本机"页显示（新生成的配对码上面已经发过一次，再发一次也没关系）
-        KotlinStore(events.clone()).changed(&pairing.state());
+        let link = if cfg.link.server.trim().is_empty() && cfg.lan.is_some() {
+            None
+        } else {
+            let link = cfg.link.link(events.clone())?;
+            anyhow::ensure!(!link.is_lan(), "LAN sharing isn't a relay server");
+            Some(link)
+        };
+        // 局域网的配置不对时不影响中转：打不开的原因作为它的状态交出去（见 Host::set_lan）
         let (broadcast, _) = broadcast::channel(32);
         let shared = Arc::new(Shared {
             info: Mutex::new(Info {
@@ -275,36 +203,70 @@ impl Host {
             }),
             video: video::VideoHub::new(events.clone(), &cfg.codecs),
             audio: audio::AudioHub::new(events.clone()),
-            events,
+            events: events.clone(),
             broadcast,
-            controllers: Mutex::default(),
             view_only: watch::Sender::new(cfg.view_only || cfg.platform == Platform::Ios),
-            pairing,
-            identity,
-            files: Mutex::default(),
         });
-        let reclaim = cfg.reclaim.and_then(|s| {
-            Some(Reclaim {
-                code: s.code,
-                secret: unhex::<16>(&s.secret)?,
-            })
+        let relay = link.map(|link| {
+            let identity = cfg.link.identity(&events);
+            let channel = Channel::new(
+                shared.clone(),
+                Events::new(events.clone(), None),
+                Some(identity),
+                cfg.pairing,
+            );
+            let reclaim = cfg.reclaim.and_then(|s| {
+                Some(Reclaim {
+                    code: s.code,
+                    secret: unhex::<16>(&s.secret)?,
+                })
+            });
+            Registration::start(channel, link, reclaim, None)
         });
-        let (cmd, rx) = mpsc::unbounded_channel();
-        let sh = shared.clone();
-        let task = rt().spawn(airhand_link::host::run(
-            link,
-            true,
-            reclaim,
-            shared.clone(),
-            move |inc| {
-                let sh = sh.clone();
-                async move {
-                    let _ = session::run(inc, sh).await;
-                }
-            },
-            rx,
-        ));
-        Ok(Arc::new(Host { shared, cmd, task }))
+        let host = Arc::new(Host {
+            shared,
+            relay,
+            lan: Mutex::default(),
+        });
+        host.set_lan(cfg.lan);
+        Ok(host)
+    }
+
+    /// 打开、重新打开或关掉局域网监听。配置不对时不监听，原因作为局域网入口的状态交出去
+    fn set_lan(&self, config: Option<LanConfig>) {
+        let mut lan = self.lan.lock().unwrap();
+        let previous = lan.take().and_then(Registration::stop);
+        let Some(config) = config else { return };
+        let identity = match config.check() {
+            Ok(identity) => identity,
+            Err(e) => {
+                let state = airhand_link::ServerState::Disconnected {
+                    reason: airhand_link::Problem::failed(e),
+                };
+                self.shared.event(
+                    json!({ "type": "server", "state": state, "lan": config.generation }),
+                );
+                return;
+            }
+        };
+        let link = {
+            let info = self.shared.info.lock().unwrap();
+            LinkConfig::lan(config.port, &info.hostname, &info.os)
+        };
+        let events = Events::new(self.shared.events.clone(), Some(config.generation));
+        let channel = Channel::new(self.shared.clone(), events, identity, config.pairing);
+        *lan = Some(Registration::start(channel, link, None, previous));
+    }
+
+    /// 对一个入口做一件事；它没开着就什么也不做
+    fn with(&self, lan: bool, run: impl FnOnce(&Registration)) {
+        if lan {
+            if let Some(r) = &*self.lan.lock().unwrap() {
+                run(r);
+            }
+        } else if let Some(r) = &self.relay {
+            run(r);
+        }
     }
 
     pub fn poll_event(&self, timeout: Duration) -> Option<String> {
@@ -323,12 +285,15 @@ impl Host {
         let op: Op = serde_json::from_str(json)?;
         let sh = &self.shared;
         match op {
-            Op::KickAll => {
-                let _ = self.cmd.send(HostCmd::KickAll);
+            Op::KickAll { lan } => {
+                for entry in [false, true] {
+                    if lan.is_none_or(|only| only == entry) {
+                        self.with(entry, |r| r.send(HostCmd::KickAll));
+                    }
+                }
             }
-            Op::NewCode => {
-                let _ = self.cmd.send(HostCmd::NewCode);
-            }
+            Op::NewCode => self.with(false, |r| r.send(HostCmd::NewCode)),
+            Op::Lan { config } => self.set_lan(config),
             Op::Displays { displays } => {
                 let mut info = sh.info.lock().unwrap();
                 if info.displays != displays {
@@ -385,13 +350,13 @@ impl Host {
             Op::OfferFiles { files } => {
                 let provider = Arc::new(crate::files::FdFiles::new(files));
                 if !*sh.view_only.borrow() && !provider.is_empty() {
-                    for f in sh.files.lock().unwrap().values() {
-                        f.offer(provider.clone());
+                    for entry in [false, true] {
+                        self.with(entry, |r| r.channel.offer(&provider));
                     }
                 }
             }
-            Op::NewPairingCode => sh.pairing.new_code(),
-            Op::ForgetPaired => sh.pairing.forget(),
+            Op::NewPairingCode { lan } => self.with(lan, |r| r.channel.pairing.new_code()),
+            Op::ForgetPaired { lan } => self.with(lan, |r| r.channel.pairing.forget()),
         }
         Ok(())
     }
@@ -399,67 +364,16 @@ impl Host {
 
 impl Drop for Host {
     fn drop(&mut self) {
-        // 中止任务会依次释放会话、QUIC 连接（自动向服务器发送关闭帧）
-        self.task.abort();
+        // 两个入口各自停下（见 Registration）。局域网的在后台通知控制端、放开端口，不挡住调用方
+        self.relay = None;
+        *self.lan.lock().unwrap() = None;
         self.shared.events.close();
-    }
-}
-
-/// 被控端服务发生的事变成给 Kotlin 的事件（控制码由 Kotlin 保存）
-impl HostEvents for Shared {
-    fn server(&self, state: ServerState) {
-        self.event(json!({ "type": "server", "state": state }));
-    }
-
-    async fn registered(&self, code: Reclaim, _changed: bool) {
-        self.event(json!({ "type": "registered", "code": code.code, "secret": hex(&code.secret) }));
-    }
-
-    async fn released(&self) {
-        self.event(json!({ "type": "released" }));
-    }
-
-    fn ended(&self, session_id: u64) {
-        self.controllers
-            .lock()
-            .unwrap()
-            .retain(|c| c.id != session_id);
-        self.report_controllers();
-    }
-
-    fn offline(&self) {
-        self.controllers.lock().unwrap().clear();
-        self.report_controllers();
-    }
-
-    fn kicked(&self, cmd: HostCmd) {
-        // 更换控制码：配对码也换一个、配对过的全部忘掉（和桌面版一样）；只是断开所有控制端的话，配对过的还能连回来
-        if cmd == HostCmd::NewCode {
-            self.pairing.reset();
-        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn controller_ids_are_strings() {
-        let v = ControllerView {
-            id: u64::MAX,
-            key: "ab".repeat(32),
-            name: "PC".into(),
-            ip: "1.2.3.4".into(),
-            safety: "482-913".into(),
-            just_paired: true,
-            view_only: true,
-        };
-        assert_eq!(
-            serde_json::to_value(&v).unwrap(),
-            json!({ "id": "18446744073709551615", "key": "ab".repeat(32), "name": "PC", "ip": "1.2.3.4", "safety": "482-913", "justPaired": true, "viewOnly": true })
-        );
-    }
 
     #[test]
     fn config_and_ops_parse() {
@@ -497,30 +411,102 @@ mod tests {
             r#"{"op":"displays","displays":[]}"#,
             r#"{"op":"newPairingCode"}"#,
             r#"{"op":"forgetPaired"}"#,
+            r#"{"op":"kickAll","lan":true}"#,
+            r#"{"op":"newPairingCode","lan":true}"#,
+            r#"{"op":"lan","config":null}"#,
+            r#"{"op":"lan","config":{"port":4434,"generation":2,"identity":null,"pairing":null}}"#,
         ] {
             serde_json::from_str::<Op>(op).unwrap_or_else(|e| panic!("{op}: {e}"));
         }
     }
 
-    /// 配对状态交给 Kotlin：开始时一次（没有配对码就生成一个），之后每次变化一次；更换控制码时配对也重来
+    fn config(extra: serde_json::Value) -> HostConfig {
+        let mut v = json!({
+            "server": "127.0.0.1:1", "name": "Pixel", "os": "Android", "version": "test",
+            "displays": [], "codecs": ["h264"], "input": false
+        });
+        v.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        serde_json::from_value(v).unwrap()
+    }
+
+    fn drain(host: &Host) -> Vec<serde_json::Value> {
+        std::iter::from_fn(|| host.poll_event(Duration::ZERO))
+            .map(|e| serde_json::from_str(&e).unwrap())
+            .collect()
+    }
+
+    fn last_pairing(events: &[serde_json::Value], lan: Option<u32>) -> PairingState {
+        let e = events
+            .iter()
+            .rfind(|e| e["type"] == "pairing" && e.get("lan") == lan.map(|g| json!(g)).as_ref())
+            .expect("no pairing event");
+        serde_json::from_value(e["state"].clone()).unwrap()
+    }
+
+    /// 配对状态交给 Kotlin：开始时一次（没有配对码就生成一个），之后每次变化一次。局域网的另有一份，互不影响
     #[test]
-    fn pairing_state_goes_to_kotlin() {
-        let events = Arc::new(Queue::new(16));
-        let pairing = Pairing::new(None, KotlinStore(events.clone()));
-        let next = |events: &Queue<String>| -> PairingState {
-            let v: serde_json::Value =
-                serde_json::from_str(&events.pop(Duration::ZERO).unwrap()).unwrap();
-            assert_eq!(v["type"], "pairing");
-            serde_json::from_value(v["state"].clone()).unwrap()
-        };
-        assert_eq!(next(&events), pairing.state());
-        pairing.new_code();
-        let s = next(&events);
-        assert_eq!(s, pairing.state());
-        assert_eq!(s.code.len(), airhand_proto::PAIRING_DIGITS);
-        let key = *Identity::generate().public();
-        assert!(pairing.begin().unwrap().complete(key, "PC"));
-        assert_eq!(next(&events).paired[0].name, "PC");
-        assert!(events.pop(Duration::ZERO).is_none());
+    fn each_entry_has_its_own_identity_and_pairing() {
+        let host = Host::start(config(json!({}))).unwrap();
+        let first = drain(&host);
+        let relay = last_pairing(&first, None);
+        assert_eq!(relay.code.len(), airhand_proto::PAIRING_DIGITS);
+        // 没打开局域网：没有它的事件，对它的操作也什么都不做
+        assert!(first.iter().all(|e| e.get("lan").is_none()));
+        host.call(r#"{"op":"newPairingCode","lan":true}"#).unwrap();
+        assert!(drain(&host).iter().all(|e| e["type"] != "pairing"));
+
+        // 身份坏了、端口不对：不监听，说明原因，不生成新的
+        for bad in [
+            json!({"port": 4434, "generation": 1, "identity": "ab", "pairing": null}),
+            json!({"port": 0, "generation": 1, "identity": null, "pairing": null}),
+        ] {
+            host.call(&json!({"op": "lan", "config": bad}).to_string())
+                .unwrap();
+            let got: Vec<_> = drain(&host)
+                .into_iter()
+                .filter(|e| e["lan"] == 1)
+                .collect();
+            assert_eq!(got.len(), 1, "{got:?}");
+            assert_eq!(got[0]["state"]["state"], "disconnected");
+        }
+
+        let relay_reg = host.relay.as_ref().unwrap();
+        let events = Events::new(host.shared.events.clone(), Some(7));
+        let lan = Channel::new(host.shared.clone(), events, None, None);
+        let got = drain(&host);
+        let id = got.iter().find(|e| e["type"] == "identity").unwrap();
+        assert_eq!(id["lan"], 7);
+        assert_eq!(
+            id["key"],
+            crate::hex(airhand_link::host::Gate::identity(&*lan).private())
+        );
+        assert_ne!(
+            airhand_link::host::Gate::identity(&*lan).public(),
+            airhand_link::host::Gate::identity(&*relay_reg.channel).public()
+        );
+        let key = *airhand_link::secure::Identity::generate().public();
+        assert!(lan.pairing.begin().unwrap().complete(key, "PC"));
+        assert_eq!(last_pairing(&drain(&host), Some(7)).paired[0].name, "PC");
+        assert!(!airhand_link::host::Gate::is_known(&*relay_reg.channel, &key));
+        host.call(r#"{"op":"newPairingCode"}"#).unwrap();
+        assert_eq!(
+            last_pairing(&drain(&host), None),
+            relay_reg.channel.pairing.state()
+        );
+    }
+
+    #[test]
+    fn a_server_is_only_optional_for_lan_sharing() {
+        assert!(Host::start(config(json!({"server": "lan"}))).is_err());
+        let lan = json!({"port": 0, "generation": 3, "identity": null, "pairing": null});
+        let host = Host::start(config(json!({"server": "", "lan": lan}))).unwrap();
+        assert!(host.relay.is_none());
+        // 端口不对：没有监听，也没有碰本机的网络
+        assert!(host.lan.lock().unwrap().is_none());
+        assert_eq!(drain(&host).len(), 1);
+        host.call(r#"{"op":"kickAll"}"#).unwrap();
+        host.call(r#"{"op":"newCode"}"#).unwrap();
     }
 }

@@ -19,11 +19,11 @@ use airhand_link::controller::{
 };
 use airhand_link::net::{MemoryTrust, Report, TrustStore, format_fingerprint, parse_fingerprint};
 use airhand_link::secure::{Identity, hex, unhex32};
-use airhand_link::{LinkConfig, Problem, ServerState};
+use airhand_link::{LinkConfig, Problem, ServerState, lan};
 use airhand_proto::handshake::DeviceAction;
 use airhand_proto::signal::{ResumeToken, WatchedDevice};
 use airhand_proto::terminal::TermSize;
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -35,6 +35,7 @@ use crate::session_queue::SessionQueue;
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LinkSettings {
+    /// 控制端填 `lan` 时是局域网直连：不连服务器，`connect` 的 `code` 是对方的地址，指纹和 `trust` 必须没有
     pub server: String,
     /// 设置里填的证书指纹；空字符串表示第一次连上时记下（见 `airhand_link::net`）
     #[serde(default)]
@@ -100,6 +101,13 @@ impl LinkSettings {
 
     /// `events`：第一次连上服务器时把记下的指纹作为事件（[`TRUST_EVENT`]）放进这里
     pub fn link(&self, events: Arc<Queue<String>>) -> Result<LinkConfig> {
+        if self.server == lan::NAMESPACE {
+            ensure!(
+                self.fingerprint.is_empty() && self.trust.is_none(),
+                "LAN connections cannot use relay trust"
+            );
+            return Ok(LinkConfig::lan(lan::DEFAULT_PORT, &self.name, &self.os));
+        }
         let learned = self.trust.as_ref().and_then(|t| {
             let fp = parse_fingerprint(&t.fp).ok()??;
             Some((t.server.trim(), fp))
@@ -413,6 +421,41 @@ mod tests {
             identity: None,
         };
         assert!(cfg.link(Arc::new(Queue::new(4))).is_err());
+    }
+
+    #[test]
+    fn lan_never_uses_relay_trust_presence_or_codes() {
+        let mut cfg = json!({
+            "server": "lan", "identity": "11".repeat(32), "name": "phone", "os": "test"
+        });
+        let ctl = Ctl::start(&serde_json::from_value(cfg.clone()).unwrap()).unwrap();
+        let event: serde_json::Value =
+            serde_json::from_str(&ctl.poll_event(Duration::ZERO).unwrap()).unwrap();
+        assert_eq!(event, json!({"type":"server","state":{"state":"connected"}}));
+        for cmd in [
+            json!({"cmd":"watchDevices","generation":1,
+                "devices":[{"code":123456,"resume":vec![7; 16]}]}),
+            json!({"cmd":"connect","code":"123456"}),
+            json!({"cmd":"connect","code":"8.8.8.8:4434","pairing":"123456"}),
+            json!({"cmd":"connect","code":"192.168.1.2:4434","resume":vec![7; 16]}),
+        ] {
+            let reply: serde_json::Value =
+                serde_json::from_str(&ctl.call(&cmd.to_string())).unwrap();
+            assert_eq!(reply["err"]["kind"], "failed", "{cmd}: {reply}");
+        }
+        // 没配对过又没带配对码：不发起连接，直接要配对码
+        let reply: serde_json::Value = serde_json::from_str(
+            &ctl.call(r#"{"cmd":"connect","code":"192.168.1.2:4434"}"#),
+        )
+        .unwrap();
+        assert_eq!(reply["err"]["kind"], "pairingRequired");
+        assert!(ctl.poll_event(Duration::ZERO).is_none());
+
+        cfg["fingerprint"] = json!("ab".repeat(32));
+        assert!(Ctl::start(&serde_json::from_value(cfg.clone()).unwrap()).is_err());
+        cfg["fingerprint"] = json!("");
+        cfg["trust"] = json!({"server":"relay:4433","fp":"ab".repeat(32)});
+        assert!(Ctl::start(&serde_json::from_value(cfg).unwrap()).is_err());
     }
 
     /// 第一次连上时记下的指纹：Kotlin 传回来的按服务器地址认，新记下的作为事件交给 Kotlin
