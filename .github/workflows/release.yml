@@ -238,7 +238,6 @@ jobs:
         run: |
           v="$VERSION"
           url="https://github.com/$GH_REPO/releases/download/$TAG"
-          altsource="https://cdn.jsdelivr.net/gh/$GH_REPO@altstore/altstore-source.json"
           link() { echo "[$1]($url/$1)"; }
           cat > notes.md <<EOF
           ## Downloads
@@ -250,7 +249,7 @@ jobs:
           | iOS / iPadOS 17+ (unsigned) | $(link "Airhand_${v}_ios-unsigned.ipa") |
 
           - **macOS**: 首次拖进「应用程序」后在终端运行一次：\`xattr -dr com.apple.quarantine /Applications/Airhand.app\`（后续版本支持应用内无感自动覆盖更新）
-          - **iOS (SideStore / AltStore 国内直连 CDN 订阅源)**：\`$altsource\`
+          - **iOS**: 本地签名工具安装无签名 IPA，或通过自建 HTTPS 订阅源更新
           - **Account Sidecar Docker 镜像**：\`$REGISTRY/airhand-account-server:$v\`（linux/amd64；中继服务直接沿用官方 \`ghcr.io/sqlpxc/airhand-server\`）
           - Checksums: $(link SHA256SUMS.txt)
           EOF

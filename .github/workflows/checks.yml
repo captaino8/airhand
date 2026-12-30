@@ -1,4 +1,5 @@
 # 推送 dev 时完整编译并测试本地开发机编译不了的平台。只检查，不发布，不读取任何密钥。
+# macOS / iOS 保持在本地 Apple Silicon Mac 上编译与模拟器测试（与 release.yml 策略一致）。
 # 各任务互不依赖，一个失败不影响其它的结果。
 name: Checks
 
@@ -48,38 +49,6 @@ jobs:
         with:
           name: android-debug-x86_64
           path: android/app/build/outputs/apk/debug/*.apk
-          retention-days: 7
-
-  ios:
-    name: iOS tests and device build
-    # 和原仓库用同一个镜像；仓库里没有这个标签时任务会一直排队，换成带 Xcode 27 的镜像
-    runs-on: xcode-27
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-ios-sim,aarch64-apple-ios
-      - name: Select Xcode and install XcodeGen
-        run: |
-          sudo xcode-select -s /Applications/Xcode_27.2.app
-          xcodebuild -version
-          bash .github/scripts/setup-xcodegen.sh
-      - name: Swift tests in the simulator
-        working-directory: ios
-        run: |
-          xcodegen generate
-          xcodebuild -project Airhand.xcodeproj -scheme Airhand -configuration Debug -sdk iphonesimulator \
-            -destination 'platform=iOS Simulator,name=iPhone 17,OS=27.2' \
-            -parallel-testing-enabled NO AIRHAND_SERVER="$AIRHAND_SERVER" test
-      - name: Unsigned device build
-        run: |
-          ios/scripts/build-ipa.sh
-          test -s ios/build/Airhand.ipa
-      - uses: actions/upload-artifact@v7
-        with:
-          name: ios-unsigned
-          path: ios/build/Airhand.ipa
           retention-days: 7
 
   linux:
