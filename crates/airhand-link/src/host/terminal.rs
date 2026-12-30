@@ -161,6 +161,8 @@ struct Term {
     number: u32,
     /// 开它的控制端：只有它接得回来
     controller: PublicKey,
+    /// 经局域网直连开的。两边的配对各自独立，另一边的同一个控制端接不回来
+    lan: bool,
     name: String,
     control: Arc<dyn PtyControl>,
     feed: std::sync::mpsc::SyncSender<Feed>,
@@ -308,8 +310,8 @@ pub struct TermHost {
     shells: Arc<dyn Shells>,
     terms: Mutex<HashMap<TermToken, Arc<Term>>>,
     next: AtomicU32,
-    /// 踢人时使旧会话（包括正在阻塞地开 shell 的）失效
-    epoch: AtomicU64,
+    /// 踢人时使旧会话（包括正在阻塞地开 shell 的）失效。经中转的、局域网直连的各一个
+    epochs: [AtomicU64; 2],
     changed: watch::Sender<()>,
 }
 
@@ -319,7 +321,7 @@ impl TermHost {
             shells,
             terms: Mutex::default(),
             next: AtomicU32::new(1),
-            epoch: AtomicU64::new(0),
+            epochs: Default::default(),
             changed: watch::Sender::new(()),
         })
     }
@@ -328,12 +330,29 @@ impl TermHost {
         self.terms.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// 结束所有终端（本机用户断开所有控制端、更换控制码：断线后留着的也不能再接回去）
+    /// 结束所有终端（例如本机用户关掉了远程终端）
     pub fn kill_all(&self) {
+        self.kill_matching(None);
+    }
+
+    /// 只结束经中转（`lan` 为 false）或局域网直连（true）的终端：本机用户断开这一边的所有控制端、
+    /// 更换控制码、停止局域网共享。断线后留着的也不能再接回去，另一边的不受影响
+    pub fn kill_from(&self, lan: bool) {
+        self.kill_matching(Some(lan));
+    }
+
+    fn kill_matching(&self, lan: Option<bool>) {
         let all: Vec<_> = {
             let mut terms = self.terms();
-            self.epoch.fetch_add(1, Ordering::SeqCst);
-            terms.drain().map(|(_, t)| t).collect()
+            for (i, epoch) in self.epochs.iter().enumerate() {
+                if lan.is_none_or(|lan| usize::from(lan) == i) {
+                    epoch.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+            terms
+                .extract_if(|_, t| lan.is_none_or(|lan| lan == t.lan))
+                .map(|(_, t)| t)
+                .collect()
         };
         if !all.is_empty() {
             info!(terminals = all.len(), "ending all remote terminals");
@@ -395,6 +414,10 @@ impl TermHost {
         self.terms().len()
     }
 
+    fn epoch(&self, lan: bool) -> u64 {
+        self.epochs[usize::from(lan)].load(Ordering::SeqCst)
+    }
+
     /// 一个终端会话的终端：控制端是 `controller`，消息发到 `out`
     pub fn session(
         self: &Arc<Self>,
@@ -402,11 +425,23 @@ impl TermHost {
         session: u64,
         out: Outbox,
     ) -> SessionTerms {
+        self.session_from(false, controller, session, out)
+    }
+
+    /// `lan`：这个会话是局域网直连的
+    pub fn session_from(
+        self: &Arc<Self>,
+        lan: bool,
+        controller: PublicKey,
+        session: u64,
+        out: Outbox,
+    ) -> SessionTerms {
         SessionTerms {
             host: self.clone(),
             controller,
+            lan,
             name: String::new(),
-            epoch: self.epoch.load(Ordering::SeqCst),
+            epoch: self.epoch(lan),
             session,
             out,
             open: HashMap::new(),
@@ -440,6 +475,7 @@ impl TermHost {
             token: rand::random(),
             number: self.next.fetch_add(1, Ordering::Relaxed),
             controller: session.controller,
+            lan: session.lan,
             name: session.name.clone(),
             control: pty.control.clone(),
             feed,
@@ -476,7 +512,7 @@ impl TermHost {
         }
         let mut terms = self.terms();
         // 开伪终端期间可能有别的会话占满名额，或者本机用户撤销了授权。
-        if self.epoch.load(Ordering::SeqCst) != session.epoch || terms.len() >= MAX_HOST_TERMINALS {
+        if self.epoch(session.lan) != session.epoch || terms.len() >= MAX_HOST_TERMINALS {
             let full = terms.len() >= MAX_HOST_TERMINALS;
             drop(terms);
             term.kill(None);
@@ -490,19 +526,19 @@ impl TermHost {
         Ok(term)
     }
 
-    /// 断线后留着的、`controller` 开的终端（接回去）
-    fn find(&self, token: &TermToken, controller: &PublicKey) -> Option<Arc<Term>> {
+    /// 断线后留着的、`controller` 经同一边开的终端（接回去）
+    fn find(&self, token: &TermToken, controller: &PublicKey, lan: bool) -> Option<Arc<Term>> {
         self.terms()
             .get(token)
-            .filter(|t| t.controller == *controller)
+            .filter(|t| t.controller == *controller && t.lan == lan)
             .cloned()
     }
 
-    fn available(&self, controller: &PublicKey) -> Vec<AvailableTerm> {
+    fn available(&self, controller: &PublicKey, lan: bool) -> Vec<AvailableTerm> {
         let mut list: Vec<_> = self
             .terms()
             .values()
-            .filter(|t| t.controller == *controller)
+            .filter(|t| t.controller == *controller && t.lan == lan)
             .filter_map(|t| {
                 let s = t.lock();
                 (s.attached.is_none() && !s.killed && !s.done).then_some(AvailableTerm {
@@ -537,6 +573,7 @@ pub fn unavailable(out: &Outbox, req: &TermRequest) {
 pub struct SessionTerms {
     host: Arc<TermHost>,
     controller: PublicKey,
+    lan: bool,
     name: String,
     epoch: u64,
     session: u64,
@@ -550,7 +587,7 @@ impl SessionTerms {
     pub(super) fn confirmed(&mut self, name: &str) {
         self.name = name.to_owned();
         self.send(TermEvent::Available {
-            terminals: self.host.available(&self.controller),
+            terminals: self.host.available(&self.controller, self.lan),
         });
     }
 
@@ -639,7 +676,7 @@ impl SessionTerms {
     }
 
     async fn open_term(&mut self, id: u32, size: TermSize, resume: Option<Resume>) {
-        if self.epoch != self.host.epoch.load(Ordering::SeqCst) {
+        if self.epoch != self.host.epoch(self.lan) {
             return self.fail(id, SpawnError::new(TermError::Unavailable));
         }
         if self.open.contains_key(&id) {
@@ -657,7 +694,7 @@ impl SessionTerms {
         let a = self.attach(id);
         let size = size.sanitized();
         let (term, want) = match resume {
-            Some(r) => match self.host.find(&r.token, &self.controller) {
+            Some(r) => match self.host.find(&r.token, &self.controller, self.lan) {
                 Some(t) => (t, Some(r.offset)),
                 None => return self.fail(id, SpawnError::new(TermError::Expired)),
             },
@@ -1172,6 +1209,41 @@ mod tests {
         assert_eq!(host.count(), 0);
     }
 
+    /// 局域网直连和经中转的配对互不相通：同一个控制端也看不到另一边的终端。停下一边不影响另一边
+    #[tokio::test]
+    async fn lan_and_relay_terminals_are_separate() {
+        let host = TermHost::new(Arc::new(Fakes::default()));
+        let (out, _rx, _bulk) = queue::channel();
+        let mut relay = host.session(KEY, 1, out);
+        let (out, _lan_rx, _lan_bulk) = queue::channel();
+        let mut lan = host.session_from(true, KEY, 2, out);
+        relay.handle(open(1)).await;
+        relay.handle(TermRequest::DetachAll).await;
+        lan.handle(open(1)).await;
+        lan.handle(TermRequest::DetachAll).await;
+        assert_eq!(host.count(), 2);
+        let [ref a] = host.available(&KEY, false)[..] else {
+            panic!()
+        };
+        let [ref b] = host.available(&KEY, true)[..] else {
+            panic!()
+        };
+        assert_ne!(a.number, b.number);
+        assert!(host.find(&a.token, &KEY, true).is_none());
+        assert!(host.find(&b.token, &KEY, false).is_none());
+
+        host.kill_from(true);
+        assert_eq!(host.list()[0].number, a.number);
+        assert_eq!(host.count(), 1);
+        // 停下之前就连着的会话不能再开新的，另一边的可以
+        lan.handle(open(2)).await;
+        assert_eq!(host.count(), 1);
+        relay.handle(open(2)).await;
+        assert_eq!(host.count(), 2);
+        host.kill_all();
+        assert_eq!(host.count(), 0);
+    }
+
     /// 关标签再打开：即使本地已经没有凭证和屏幕，也能找回自己开过的终端，重放已确认的输出。
     #[tokio::test]
     async fn fresh_tab_discovers_and_replays_only_its_own_detached_terminal() {
@@ -1186,7 +1258,7 @@ mod tests {
         until(&mut rx, |e| matches!(e, TermEvent::Output { .. })).await;
         first.handle(TermRequest::Ack { id: 1, offset: 6 }).await;
         let number = host.list()[0].number;
-        assert!(host.available(&KEY).is_empty());
+        assert!(host.available(&KEY, false).is_empty());
         assert_eq!(host.read(number, 0).unwrap().data, b"before");
         first.handle(TermRequest::DetachAll).await;
         tokio::time::pause();
@@ -1201,7 +1273,7 @@ mod tests {
             }]
         );
         assert!(!echo.killed.load(Ordering::SeqCst));
-        assert!(host.available(&[0; 32]).is_empty());
+        assert!(host.available(&[0; 32], false).is_empty());
         PipeWriter(pipe).write_all(b" after").unwrap();
         for _ in 0..200 {
             if !host.read(number, 6).unwrap().data.is_empty() {

@@ -15,7 +15,9 @@ use std::net::Ipv4Addr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use airhand_link::LinkConfig;
 use airhand_link::console::{self, MAX_MESSAGE, Setup, WsMessage};
+use airhand_link::lan::NAMESPACE;
 use futures_util::{SinkExt, StreamExt, future};
 use tauri::{AppHandle, Manager};
 use tokio::net::{TcpListener, TcpStream};
@@ -195,7 +197,12 @@ async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
     }
     let mut links = config::watch_link();
     let mut relays = config::relays::watch();
-    let link = if let Some(server) = &relay {
+    // 局域网直连不是中转服务器：换服务器、改列表都和它无关
+    let lan = relay.as_deref() == Some(NAMESPACE);
+    let link = if lan {
+        let (name, os) = crate::sysinfo::host_identity();
+        Arc::new(LinkConfig::lan(0, name, os))
+    } else if let Some(server) = &relay {
         let handle = app.clone();
         let Some(link) = config::relays::link(&relays.borrow_and_update(), server, move |s, fp| {
             remember_relay(&handle, s, fp)
@@ -241,7 +248,7 @@ async fn connection(tcp: TcpStream, gate: Arc<Gate>, app: AppHandle) {
         _ = links.changed(), if relay.is_none() => info!("the primary relay changed"),
         // 重命名、记下证书、编辑其他服务器都不需要重连。
         _ = relays.wait_for(|list| !list.iter().any(|r| r.server == choice.server && r.fingerprint == choice.fingerprint)),
-            if relay.is_some() => info!("the selected relay changed"),
+            if relay.is_some() && !lan => info!("the selected relay changed"),
     }
 }
 

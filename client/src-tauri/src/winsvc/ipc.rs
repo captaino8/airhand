@@ -39,7 +39,7 @@ use windows::Win32::System::RemoteDesktop::{ProcessIdToSessionId, WTSGetActiveCo
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::core::HSTRING;
 
-use crate::host::HostCmd;
+use crate::host::{HostCmd, LanCmd};
 use crate::host::gate::DesktopGate;
 use crate::host::terminal::{self, TerminalChunk};
 use crate::status::{HostStatus, ServiceStatus, StatusHub};
@@ -165,6 +165,12 @@ pub enum ToAgent {
         server: String,
         fingerprint: [u8; 32],
     },
+    /// 局域网共享（见 `crate::host::lan`）
+    SetLan {
+        change: crate::config::lan::LanChange,
+    },
+    NewLanPairing,
+    ForgetLanPaired,
 }
 
 async fn send_line<W: AsyncWrite + Unpin>(w: &mut W, msg: &impl Serialize) -> Result<()> {
@@ -221,6 +227,7 @@ pub(super) fn create(name: &str, first: bool) -> Result<NamedPipeServer> {
 #[derive(Clone)]
 pub struct Agent {
     pub cmds: mpsc::UnboundedSender<HostCmd>,
+    pub lan: mpsc::UnboundedSender<LanCmd>,
     pub autostart: Arc<watch::Sender<bool>>,
     pub gate: Arc<DesktopGate>,
 }
@@ -373,7 +380,17 @@ async fn handle(msg: ToAgent, agent: &Agent, hub: &StatusHub) -> Option<FromAgen
     let (cmds, autostart) = (&agent.cmds, &agent.autostart);
     match msg {
         ToAgent::KickAll => {
+            let _ = agent.lan.send(LanCmd::KickAll);
             let _ = cmds.send(HostCmd::KickAll);
+        }
+        ToAgent::SetLan { change } => {
+            let _ = agent.lan.send(LanCmd::Change(change));
+        }
+        ToAgent::NewLanPairing => {
+            let _ = agent.lan.send(LanCmd::NewPairing);
+        }
+        ToAgent::ForgetLanPaired => {
+            let _ = agent.lan.send(LanCmd::ForgetPaired);
         }
         ToAgent::NewCode => {
             let _ = cmds.send(HostCmd::NewCode);
@@ -799,8 +816,9 @@ mod tests {
     fn test_agent(hub: &StatusHub, autostart: bool) -> Agent {
         Agent {
             cmds: mpsc::unbounded_channel().0,
+            lan: mpsc::unbounded_channel().0,
             autostart: Arc::new(watch::Sender::new(autostart)),
-            gate: DesktopGate::load(hub.clone()),
+            gate: DesktopGate::load(hub.clone(), crate::config::Realm::Relay),
         }
     }
 
@@ -906,11 +924,13 @@ mod tests {
         let name = pipe();
         let hub = status::new_hub();
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel();
+        let (lan_tx, mut lan_rx) = mpsc::unbounded_channel();
         let autostart = Arc::new(watch::Sender::new(true));
         let agent = Agent {
             cmds: cmd_tx,
+            lan: lan_tx,
             autostart,
-            gate: DesktopGate::load(hub.clone()),
+            gate: DesktopGate::load(hub.clone(), crate::config::Realm::Relay),
         };
         let listener = Listener::listen_on(name.clone(), true).await.unwrap();
         tokio::spawn(listener.serve(hub.clone(), agent));
@@ -1024,6 +1044,33 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(cmd, Some(HostCmd::NewCode)));
+
+        // 局域网共享的命令只交给局域网那一边；断开所有控制端两边都要
+        let change = crate::config::lan::LanChange {
+            expected: Default::default(),
+            replacement: crate::config::lan::LanSettings {
+                enabled: true,
+                port: 5000,
+            },
+        };
+        for msg in [
+            ToAgent::SetLan { change },
+            ToAgent::NewLanPairing,
+            ToAgent::ForgetLanPaired,
+            ToAgent::KickAll,
+        ] {
+            send_line(&mut w, &msg).await.unwrap();
+        }
+        for want in [
+            LanCmd::Change(change),
+            LanCmd::NewPairing,
+            LanCmd::ForgetPaired,
+            LanCmd::KickAll,
+        ] {
+            let got = tokio::time::timeout(Duration::from_secs(5), lan_rx.recv()).await;
+            assert_eq!(got.unwrap(), Some(want));
+        }
+        assert_eq!(cmd_rx.recv().await, Some(HostCmd::KickAll));
 
         // 控制台里改了服务器设置：被控端再检查一遍、换好，状态里的服务器设置跟着变（托盘据此换过去）。
         // 不对的设置不换

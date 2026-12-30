@@ -6,13 +6,14 @@
 // 拖动排序、中键关闭、关掉当前标签后显示右边的。设置不是标签，齿轮按钮打开 / 关上它。
 // macOS 上最左边是系统的红绿灯按钮，右边没有窗口按钮。
 // 空白处靠 Tauri 的 data-tauri-drag-region="deep" 拖动窗口：可交互的按钮不会触发拖动。
+import { LAN } from "../lib/lan";
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { api } from "../lib/api";
 import { closeTab, fmtCode } from "../lib/actions";
 import { useT } from "../lib/i18n";
 import { sessionStateText } from "../lib/messages";
 import { NATIVE_WINDOW_BUTTONS } from "../lib/platform";
-import {
+import { multiRelay,
   controlledBy,
   isDesktop,
   serverStatus,
@@ -201,8 +202,9 @@ function SessionTab({
   const app = !terminal && s.application;
   const tabName = app ? s.appWindow?.title ?? t("connect.application") : name;
   const mode = t(terminal ? "terminal.label" : `connect.${s.mode}`);
-  const multi = useStore((st) => st.servers.length > 1);
-  const label = `${app && s.appWindow ? `${tabName} · ` : ""}${name} · ${mode} · ${fmtCode(s.code)}${multi ? ` · ${s.server}` : ""}`;
+  const multi = useStore(multiRelay);
+  const via = s.server === LAN ? t("lan.direct") : multi ? s.server : "";
+  const label = `${app && s.appWindow ? `${tabName} · ` : ""}${name} · ${mode} · ${fmtCode(s.code)}${via && ` · ${via}`}`;
   const closeTitle = t(terminal ? "terminal.disconnect" : api.kind === "web" ? "session.disconnect" : "tabs.closeSession");
   return (
     <div
@@ -296,7 +298,16 @@ function ServerIndicator() {
   const t = useT();
   const relay = useStore(visibleRelay);
   const status = serverStatus(relay);
-  const multi = useStore((s) => s.servers.length > 1);
+  const multi = useStore(multiRelay);
+  if (relay.server === LAN) {
+    return (
+      <button className="pill-btn server connected" title={t("lan.connectHint")} onMouseDown={keepFocus}
+        onClick={() => store.openSettings("host")}>
+        <span className="dot" />
+        <span className="pill-text">{t("lan.direct")}</span>
+      </button>
+    );
+  }
   const label = `${t("server.title")} · ${t(`server.${relay.status.state}`)} · ${relay.server}`;
   return (
     <button

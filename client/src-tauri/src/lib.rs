@@ -154,6 +154,8 @@ impl Hosting {
             Hosting::Service(link) => link.send(match cmd {
                 HostCmd::KickAll => winsvc::ipc::ToAgent::KickAll,
                 HostCmd::NewCode => winsvc::ipc::ToAgent::NewCode,
+                // 只用于局域网监听，由服务里的被控端自己发
+                HostCmd::Stop => return,
             }),
         }
     }
@@ -195,6 +197,23 @@ impl Hosting {
             // 服务里的被控端没有这一项（`HostStatus::prevent_sleep` 是 `None`，菜单里不显示）
             #[cfg(windows)]
             Hosting::Service(_) => {}
+        }
+    }
+
+    /// 局域网共享（见 `host::lan`）
+    fn lan(&self, cmd: host::LanCmd) {
+        match self {
+            Hosting::InProcess(h) => {
+                let _ = h.lan().send(cmd);
+            }
+            #[cfg(windows)]
+            Hosting::Service(link) => link.send(match cmd {
+                host::LanCmd::Change(change) => winsvc::ipc::ToAgent::SetLan { change },
+                host::LanCmd::NewPairing => winsvc::ipc::ToAgent::NewLanPairing,
+                host::LanCmd::ForgetPaired => winsvc::ipc::ToAgent::ForgetLanPaired,
+                // 和经中转的一起断开
+                host::LanCmd::KickAll => winsvc::ipc::ToAgent::KickAll,
+            }),
         }
     }
 
@@ -543,6 +562,9 @@ enum Action {
     NewPairing,
     /// 忘掉所有配对过的控制端
     ForgetPaired,
+    /// 局域网共享的配对和经中转的分开
+    NewLanPairing,
+    ForgetLanPaired,
     SetLockOnEnd {
         on: bool,
     },
@@ -630,6 +652,15 @@ fn do_action(app: &AppHandle, action: Action) {
             };
             if let Some(h) = &state.services.lock().unwrap().host {
                 h.pairing(cmd);
+            }
+        }
+        Action::NewLanPairing | Action::ForgetLanPaired => {
+            let cmd = match action {
+                Action::NewLanPairing => host::LanCmd::NewPairing,
+                _ => host::LanCmd::ForgetPaired,
+            };
+            if let Some(h) = &state.services.lock().unwrap().host {
+                h.lan(cmd);
             }
         }
         // 被控端改好了（写进配置文件）之后状态跟着变，主窗口的开关随之更新
@@ -1010,6 +1041,33 @@ async fn set_relays(
         .map_err(Problem::failed)?
         .map_err(Problem::failed)?;
     server_config().await
+}
+
+/// 打开、关掉局域网共享，换端口。等被控端存好了才返回
+#[tauri::command]
+async fn set_lan(
+    window: tauri::WebviewWindow,
+    state: tauri::State<'_, AppState>,
+    change: config::lan::LanChange,
+) -> Result<(), Problem> {
+    if window.label() != CONSOLE {
+        return Err(Problem::NoSession);
+    }
+    let mut status = state.hub.subscribe();
+    match &state.services.lock().unwrap().host {
+        Some(h) => h.lan(host::LanCmd::Change(change)),
+        None => return Err(Problem::failed("this computer isn't being shared")),
+    }
+    let saved = status.wait_for(|s| {
+        s.host
+            .lan
+            .as_ref()
+            .is_some_and(|l| l.settings == change.replacement)
+    });
+    match tokio::time::timeout(Duration::from_secs(5), saved).await {
+        Ok(Ok(_)) => Ok(()),
+        _ => Err(Problem::failed("the LAN sharing settings weren't saved")),
+    }
 }
 
 /// 主窗口切换界面语言
@@ -1422,6 +1480,7 @@ pub fn run() {
             server_config,
             set_server_config,
             set_relays,
+            set_lan,
             update_status,
             update_check,
             update_install,

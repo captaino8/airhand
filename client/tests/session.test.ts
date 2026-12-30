@@ -17,6 +17,7 @@ import { hitTest, layoutTiles, placeDisplays } from "../src/lib/screens.ts";
 import { RemoteInput } from "../src/lib/input.ts";
 import { LocalCursor } from "../src/lib/cursor.ts";
 import { sameDevice } from "../src/lib/devices.ts";
+import { LAN } from "../src/lib/lan.ts";
 import { TOOLBAR_EDGES } from "../src/lib/toolbar.ts";
 
 /** 沙箱里建的对象原型不同，按 JSON 比较 */
@@ -62,7 +63,7 @@ function sessionHarness(connect?: (code: string, resume: any, opts: any, clipboa
   const calls: any[] = [];
   const timers: (() => void)[] = [];
   const storeState: any = { enhance: "off", ...decoderSupport(["h264", "h265"], []), softwareCursor: false };
-  const sandbox: any = { console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt, ApplicationWindow, oriented, extensionResolution, validVirtualLayout, t: (key: string) => key, OS: "win",
+  const sandbox: any = { LAN, console, performance, clearTimeout, setTimeout, queueMicrotask, ConnectionAttempt, ApplicationWindow, oriented, extensionResolution, validVirtualLayout, t: (key: string) => key, OS: "win",
     fitSize, stricter, viewMaxShort, hasDrifted, renderPlan, media, hitTest, layoutTiles, placeDisplays, RemoteInput, devicePixelRatio: 1,
     codecUsable: () => true, bestCodec: () => "h264", rivVideoMask,
     RECOVERS: { captureRecovered: "captureFailed", audioRecovered: "audioFailed" },
@@ -1046,7 +1047,7 @@ function loadStore(prefs: Map<string, string>, extra: object = {}) {
   const source = fs.readFileSync(new URL("../src/lib/store.ts", import.meta.url), "utf8")
     .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, "");
   return vm.runInNewContext(stripTypeScriptTypes(source).replace(/\bexport\s+/g, "") + "\nstore", {
-    decoderSupport, CODEC_CHOICES, SESSION_DEFAULTS, resolveSession,
+    LAN, decoderSupport, CODEC_CHOICES, SESSION_DEFAULTS, resolveSession,
     DEFAULT_PRESET: "balanced", TOOLBAR_EDGES, ENHANCE_LEVELS: [], SCROLL_STYLES: [],
     localStorage: { getItem: (k: string) => prefs.get(k), setItem: (k: string, v: string) => prefs.set(k, v) },
     api: {}, OS: "linux", ...extra,
@@ -1514,8 +1515,8 @@ test("后台限速：按当前画质计算整数 kbps，不低于协议下限，
 function storeHarness(api: object = {}) {
   const source = fs.readFileSync(new URL("../src/lib/store.ts", import.meta.url), "utf8")
     .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, "");
-  return vm.runInNewContext(stripTypeScriptTypes(source).replace(/\bexport\s+/g, "") + "\n({store, observeServer, selectedRelay, visibleRelay, prefCode, lookupDevicePref})", {
-    api, sameDevice, decoderSupport, CODEC_CHOICES, SESSION_DEFAULTS, resolveSession,
+  return vm.runInNewContext(stripTypeScriptTypes(source).replace(/\bexport\s+/g, "") + "\n({store, observeServer, selectedRelay, visibleRelay, prefCode, lookupDevicePref, multiRelay})", {
+    LAN, OS: "linux", api, sameDevice, decoderSupport, CODEC_CHOICES, SESSION_DEFAULTS, resolveSession,
     DEFAULT_PRESET: "balanced", TOOLBAR_EDGES: [], ENHANCE_LEVELS: [], SCROLL_STYLES: [],
   });
 }
@@ -1591,6 +1592,75 @@ test("两个服务器分配相同控制码、sid：切换主页不迁移标签�
   assert.deepEqual(plain(store.get().recent.map((r: any) => r.server)), ["a:4433", "b:4433"]);
   store.configureServers(app, { ...cfg, relays: [] });
   assert.equal(store.get().recent.length, 1, "移除服务器后不能把它的最近连接转给主服务器");
+});
+
+test("局域网直连是单独的一项：不算服务器，换服务器时保留，偏好只按公钥记", () => {
+  const opened: string[] = [];
+  const link = () => ({
+    serverStatus: () => new Promise(() => {}), onServerStatus: () => () => {}, onHostOnline: () => () => {}, dispose() {},
+  });
+  const { store, selectedRelay, prefCode, lookupDevicePref, multiRelay } = storeHarness({
+    ...link(), kind: "desktop", serverSettings: { open(server: string) { opened.push(server); return link(); } },
+  });
+  const app = { server: "a:4433" };
+  store.configureServers(app, { ...app, fingerprint: "", relays: [] });
+  assert.deepEqual(plain(store.get().servers.map((r: any) => r.server)), ["a:4433", LAN]);
+  assert.equal(store.get().selectedServer, "a:4433");
+  assert.equal(multiRelay(store.get()), false);
+  assert.deepEqual(opened, []);
+  store.selectServer(LAN);
+  assert.deepEqual(opened, [LAN]);
+  const lan = selectedRelay(store.get()).link;
+  store.configureServers({ server: "b:4433" }, { server: "b:4433", fingerprint: "", relays: [] });
+  assert.equal(store.get().selectedServer, LAN);
+  assert.equal(selectedRelay(store.get()).link, lan, "不重新连接");
+
+  // 地址里的数字不能当成控制码：这里去掉标点正好是 6 位的写法也不行
+  const hostKey = "ab".repeat(32), quality = { audio: false };
+  assert.equal(prefCode(LAN, "192.168.1.20:4434"), null);
+  store.patchDevicePrefLocal(null, "10.0.0.1:44", quality);
+  assert.deepEqual(plain(store.get().devicePrefs), {});
+  store.patchDevicePrefLocal(hostKey, prefCode(LAN, "192.168.1.20:4434"), quality);
+  assert.deepEqual(plain(store.get().devicePrefs), { [`hk:${hostKey}`]: quality });
+  assert.deepEqual(plain(lookupDevicePref(hostKey, null)), quality);
+  assert.equal(lookupDevicePref(null, "10.0.0.1:44"), null);
+
+  const { store: web } = storeHarness({ ...link(), kind: "web" });
+  web.configureServers(app);
+  assert.equal(web.get().servers.length, 1, "网页版没有局域网直连");
+});
+
+test("局域网直连：配对码只试一次，配对过的断线后带着记下的公钥自动重连", async () => {
+  const sent: any[] = [];
+  let fail: any = { kind: "hostUnresponsive" };
+  const hostKey = "cd".repeat(32);
+  const h = sessionHarness(async (_code, _resume, opts) => {
+    sent.push([opts.pairing, opts.hostKey, opts.resume]);
+    if (fail) throw fail;
+    return { ...granted, resume: null, hostKey };
+  });
+  const s = h.create("desktop", { server: LAN, link: h.sandbox.api }, { resume: null });
+  assert.ok(Number.isNaN(new h.sandbox.RemoteSession({ server: LAN, link: h.sandbox.api }, "192.168.1.20:4434", {}).codeNum));
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+  s.pairWith("012 345");
+  await settle();
+  assert.deepEqual(sent, [["012345", null, null]]);
+  assert.equal(s.state, "closed");
+  assert.equal(h.timers.length, 0, "不自动再试一次配对");
+  fail = null;
+  s.pairWith("012345");
+  await settle();
+  assert.equal(s.hostKey, hostKey);
+  assert.equal(s.resumeToken, null);
+  fail = { kind: "hostUnresponsive" };
+  h.event({ type: "closed", reason: fail, retry: true });
+  assert.equal(s.state, "reconnecting");
+  fail = { kind: "hostKeyChanged" };
+  h.timers.at(-1)!();
+  await settle();
+  assert.deepEqual(sent.at(-1), [null, hostKey, null]);
+  assert.equal(s.state, "closed", "身份变了要用户决定");
+  s.dispose();
 });
 
 test("控制台最小化时暂停视频，不切换前台会话；恢复到总览时恢复各自画质并要关键帧", () => {

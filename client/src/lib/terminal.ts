@@ -7,6 +7,7 @@
 //   越积越多，Ctrl+C 也马上起作用；
 // * 复制粘贴：选中文字后 Ctrl+C（macOS 是 ⌘C）复制，没选中时 Ctrl+C 照常发给终端；Ctrl+V（⌘V）、右键粘贴。
 //   Linux 终端的习惯 Ctrl+Shift+C / V 也行。
+import { LAN } from "./lan";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
@@ -200,7 +201,8 @@ export class TerminalSession {
     this.server = target.server;
     this.link = target.link;
     this.code = code;
-    this.codeNum = Number(code.replace(/\D/g, ""));
+    // 局域网直连的地址不是控制码：NaN，不会和谁的上线通知对上
+    this.codeNum = Number(code.replace(/\s/g, ""));
     if (saved) {
       this.resume = saved.resume;
       this.hostName = saved.name;
@@ -349,6 +351,13 @@ export class TerminalSession {
     clearTimeout(this.openTimer);
     const kind = reason?.kind;
     let delay: number;
+    if (this.server === LAN && this.pairing !== null && !(kind && NO_SERVER.has(kind))) {
+      // 输入的配对码只试一次：自动重试会用完对方允许的次数
+      this.pairing = null;
+      this.state = "closed";
+      this.emit();
+      return;
+    }
     if (kind === "hostOffline") {
       this.state = "waiting";
       this.retries = 0;

@@ -35,6 +35,19 @@ test("连上就记下，最近的在前面，再连一次只是更新", () => {
   assert.deepEqual(list[0].quality, q);
 });
 
+test("局域网直连的设备按地址区分，没有凭证，按地址搜索", () => {
+  const lan = { ...seen("192.168.1.20:4434", "NAS"), server: "lan", resume: null };
+  let list = remember([], seen("482913"), 1);
+  list = remember(list, lan, 2);
+  list = remember(list, { ...lan, code: "192.168.1.20:5000" }, 3);
+  assert.equal(list.length, 3);
+  assert.equal(list[1].resume, null);
+  assert.equal(deviceTitle({ ...list[1], name: "" }), "192.168.1.20:4434");
+  assert.ok(matchDevice(list[1], "168.1.20:44"));
+  assert.ok(!matchDevice(list[1], "16812"));
+  assert.ok(matchDevice(list[2], "482 913"));
+});
+
 test("鼠标模式按设备记住：连上时记下、换了就更新，这次没说就沿用上次的", () => {
   let list: SavedDevice[] = remember([], seen("482913"), 1);
   assert.equal(list[0].mouse, null, "auto by default");

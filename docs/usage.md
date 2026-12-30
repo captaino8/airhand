@@ -84,6 +84,22 @@ XWayland is off in the Wayland desktop, so the clipboard isn't synced there; use
 > - Turn on **Pause AirDrop during remote control** in Settings → This device (off by default, takes effect right away, saved as `pause_awdl` in `config.toml`): while this Mac is on Wi-Fi and is being controlled or controls another computer, Airhand pauses AWDL, and resumes it 20 seconds after the last connection ends (so reconnecting doesn't flip it back and forth); on Ethernet nothing is paused. While it's paused Settings says "AirDrop is paused", and this Mac's AirDrop, AirPlay to this Mac, Sidecar, Universal Control, Continuity Camera, iPhone Mirroring and the like don't work. The first time you turn it on, Airhand explains this and then installs a small helper that does only this: it runs with system privileges, so you enter an administrator password once. macOS then notifies you that a background item was added; the helper is listed under "Allow in the Background" in System Settings → General → Login Items & Extensions, and if you turn it off there nothing can be paused (Settings says so, with **Reinstall**). Turning the option off keeps the helper (it doesn't run when there's no remote control); it's removed when you uninstall Airhand (see [Uninstalling](#uninstalling)).
 > - Set the router's 5 GHz channel to **149** (or 44; 6 on 2.4 GHz): those are the channels AWDL uses anyway, and switching costs much less when Wi-Fi is on the same one. iPhones and iPads can't pause their own AWDL when they're the controller, so this helps them too.
 
+### LAN sharing
+
+Off by default. With it on, devices on the same network connect to this computer's address **without any server**: no relay, no control code, no internet access. Sharing through the server keeps working alongside it.
+
+1. On this computer, open **Settings → This device → Direct LAN** and turn on **LAN sharing**. The UDP port is 4434 unless you change it. The addresses other devices can use and the **LAN pairing code** then appear there and on Home
+2. On the other computer, choose **Direct LAN** under **Connect through** on Home, then enter one of the addresses, such as `192.168.1.20:4434` or `[fd00::20]:4434` (4434 can be left out), and the LAN pairing code the first time
+
+- Only private addresses work: IPv4 `10.x`, `172.16.x` to `172.31.x` and `192.168.x`, and IPv6 addresses starting with `fc` or `fd`. Host names, public addresses and Tailscale's `100.x` addresses don't
+- LAN pairings are **separate** from those made through the server, with their own identity and pairing code. Devices signed in to the same account and devices already paired through the server also need the LAN pairing code once. Changing the control code doesn't affect LAN pairings; use **Forget all** under Direct LAN for that
+- Pairings are kept when you change the port or turn sharing off and on. Turning it off or changing the port ends LAN connections and the remote terminals opened over them; connections through the server aren't affected
+- The other computer saves the device under its address. If the address changes (for example a new DHCP lease), enter the new one and pair again; reserving an address in the router avoids this. If a different computer answers at a saved address, Airhand refuses to connect until you enter its pairing code
+- The addresses are listed when this computer is **listening**; that doesn't prove others can reach it. If connecting times out, check that this computer's firewall allows the UDP port from your network and that the router doesn't isolate devices (guest networks often do). On macOS, allow Airhand to access the local network when asked. Don't forward the port to the internet
+- Phones and the web console can't connect this way yet
+
+This is unrelated to **Direct** in the connection details: that is a shortcut within a session set up through the server. It is also unrelated to **LAN discovery** for devices on your account, which connects through the server.
+
 ## Windows installation
 
 On Windows Airhand is installed with its installer, either for all users or just for you:
@@ -199,6 +215,8 @@ Settings are saved in `config.toml` (with comments). On Windows, an optional pri
 | `[code]` | This computer's control code, and the secret that gets it back. Delete `code` and `secret` to get a new code |
 | `[host]` | Maintained by Airhand: this computer's end-to-end identity as a host (`key`), the pairing code and whether pairing is paused, all stored encrypted. Deleting `key` creates a new identity: controllers that connected before will warn that this computer's identity changed |
 | `[[paired]]` | Maintained by Airhand: paired controllers (public key, name, when they paired); they connect without the pairing code. Delete an entry to forget that controller |
+| `[lan]` | [LAN sharing](#lan-sharing): `enabled` (off by default) and the UDP `port` (4434 by default). Also holds the LAN identity and pairing code, maintained by Airhand and stored encrypted like those in `[host]` |
+| `[[lan_paired]]` | Maintained by Airhand: controllers paired over the LAN, separate from `[[paired]]`. Delete an entry to forget that controller |
 | `[controller]` | Maintained by Airhand: the main window's (the controller's) end-to-end identity (stored encrypted, one per account on Windows). Paired computers recognize this controller by it; delete it and you'll have to pair again |
 | `[[device]]` | **My devices** on Home: names, quality, last connection time, public key `host_key` and resume token are stored per relay address `server` and control code `code`, up to 50 devices in total. To add one by hand, write the 6 digits as `code`. Older entries without `server` belong to the primary relay |
 

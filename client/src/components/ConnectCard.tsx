@@ -1,4 +1,5 @@
 // 一个表单、一个提交入口。切换标签时保留草稿，切换目标时绝不复用上一台设备的配对码。
+import { LAN, lanAddress } from "../lib/lan";
 import { useEffect, useRef, useState } from "react";
 import { cancelConnect, openSession, openTerminal, resetDraft, watchLocalScreen } from "../lib/actions";
 import { api } from "../lib/api";
@@ -121,19 +122,22 @@ export function ConnectCard() {
   const servers = useStore((s) => s.servers);
   const saving = useStore((s) => s.savingServers);
   const relay = useStore(selectedRelay);
+  const lan = relay.server === LAN;
   const online = !!relay.server && relay.status.state === "connected";
   const serverProblem = relay.problem;
   const decoders = useStore((s) => s.decoders);
   const codec = bestCodec(decoders);
-  const known = useStore((s) => s.devices.find((d) => d.server === relay.server && d.code === code));
+  const target = lan ? lanAddress(code) : code;
+  const known = useStore((s) => s.devices.find((d) => d.server === relay.server && d.code === target));
   const codeInput = useRef<HTMLInputElement>(null);
   const pairingInput = useRef<HTMLInputElement>(null);
   const [feedback, setFeedback] = useState<MsgKey | null>(null);
   const [pairingError, setPairingError] = useState(false);
   const [editingPairing, setEditingPairing] = useState(false);
   const pairingProblem = requestsPairing(error?.kind);
-  const showPairing = pairingProblem || !!pairing || editingPairing;
-  const invalidCode = feedback === "connect.invalid" || error?.kind === "invalidCode";
+  // 局域网直连没有首次信任：没连过的一开始就要配对码
+  const showPairing = pairingProblem || !!pairing || editingPairing || (lan && !known?.hostKey);
+  const invalidCode = feedback === "connect.invalid" || feedback === "lan.invalid" || error?.kind === "invalidCode";
   const showError = error && error.kind !== "pairingRequired" && !(error.kind === "pairingFailed" && pairing);
 
   // 只在进入主页、取消或连接失败时聚焦。编辑控制码导致配对栏收起时，不能再选中刚输入的数字。
@@ -144,7 +148,7 @@ export function ConnectCard() {
       setEditingPairing(false);
       return;
     }
-    const input = pairingInput.current ?? codeInput.current;
+    const input = (store.get().draft.code ? pairingInput.current : null) ?? codeInput.current;
     input?.focus();
     input?.select();
   }, [homeFocus, busy]);
@@ -157,6 +161,13 @@ export function ConnectCard() {
   };
 
   const paste = (text: string, start: number, end: number) => {
+    if (lan) {
+      const address = lanAddress(text);
+      if (address) changeCode(address);
+      else setFeedback("lan.invalid");
+      codeInput.current?.focus();
+      return;
+    }
     const next = pasteCodes(text, code, start, end);
     if (next) changeCode(next.code, next.pairing);
     else setFeedback("connect.pasteInvalid");
@@ -182,8 +193,8 @@ export function ConnectCard() {
       codeInput.current?.select();
       return;
     }
-    if (!validControlCode(code)) {
-      setFeedback("connect.invalid");
+    if (!target || (!lan && !validControlCode(target))) {
+      setFeedback(lan ? "lan.invalid" : "connect.invalid");
       codeInput.current?.focus();
       return;
     }
@@ -194,8 +205,8 @@ export function ConnectCard() {
     }
     setFeedback(null);
     const options = { pairing: pairing || null };
-    if (terminal) void openTerminal(code, options);
-    else if (codec) void openSession(code, resolveInitialQuality(known?.quality, preset, decoders), { ...options, mode });
+    if (terminal) void openTerminal(target, options);
+    else if (codec) void openSession(target, resolveInitialQuality(known?.quality, preset, decoders), { ...options, mode });
   };
 
   return (
@@ -208,7 +219,7 @@ export function ConnectCard() {
         {servers.length > 1 && (
           <div className="field">
             <div className="field-label">
-              <label htmlFor="connect-relay">{t("server.title")}</label>
+              <label htmlFor="connect-relay">{t("connect.via")}</label>
               <button type="button" className="text-btn" onClick={() => store.openSettings("server")}>{t("server.manage")}</button>
             </div>
             <select className="relay-select" id="connect-relay" name="relay" disabled={busy || saving}
@@ -220,7 +231,7 @@ export function ConnectCard() {
               }}>
               {servers.map((r, i) => (
                 <option key={r.server} value={r.server}>
-                  {[i === 0 ? t("server.primary") : r.name, r.server].filter(Boolean).join(" · ")}
+                  {r.server === LAN ? t("lan.option") : [i === 0 ? t("server.primary") : r.name, r.server].filter(Boolean).join(" · ")}
                 </option>
               ))}
             </select>
@@ -239,21 +250,22 @@ export function ConnectCard() {
 
         <div className="field">
           <div className="field-label">
-            <label htmlFor="connect-code">{t("connect.code")}</label>
+            <label htmlFor="connect-code">{t(lan ? "lan.address" : "connect.code")}</label>
             {known && <span className="field-known ellipsis">{t("devices.known", { name: deviceTitle(known) })}</span>}
           </div>
-          <div className={`code-entry ${invalidCode ? "invalid" : ""}`}>
-            <input id="connect-code" ref={codeInput} name="code" type="text" inputMode="numeric" autoComplete="off"
-              required maxLength={6} spellCheck={false} enterKeyHint="go" value={code} disabled={busy}
-              placeholder={t("connect.placeholder")} aria-invalid={invalidCode}
+          <div className={`code-entry ${lan ? "address" : ""} ${invalidCode ? "invalid" : ""}`}>
+            <input id="connect-code" ref={codeInput} name="code" type="text" inputMode={lan ? "text" : "numeric"} autoComplete="off"
+              required maxLength={lan ? 64 : 6} spellCheck={false} enterKeyHint="go" value={code} disabled={busy}
+              placeholder={t(lan ? "lan.placeholder" : "connect.placeholder")} aria-invalid={invalidCode}
               aria-describedby={feedback ? "code-feedback" : showError && !pairingProblem ? "connect-error" : undefined}
               onPaste={(e) => {
+                if (lan) return;
                 e.preventDefault();
                 const { selectionStart, selectionEnd } = e.currentTarget;
                 paste(e.clipboardData.getData("text"), selectionStart ?? 0, selectionEnd ?? code.length);
               }}
               onChange={(e) => {
-                const next = codeDigits(e.currentTarget.value);
+                const next = lan ? e.currentTarget.value : codeDigits(e.currentTarget.value);
                 if (next !== code || feedback) changeCode(next);
               }} />
             {code ? (
@@ -289,13 +301,15 @@ export function ConnectCard() {
             {pairingError ? (
               <p className="field-error" id="connect-pairing-hint" role="alert">{t("connect.pairingLength")}</p>
             ) : !showError || !pairingProblem ? (
-              <p className="field-hint" id="connect-pairing-hint">{t("connect.pairingHint")}</p>
+              <p className="field-hint" id="connect-pairing-hint">{t(lan ? "lan.pairingHint" : "connect.pairingHint")}</p>
             ) : null}
           </div>
         )}
         {showError && (
           <div className="alert bad" id="connect-error" role="alert">
-            <IconWarn size={16} /><span className="alert-text">{problemText(error)}</span>
+            <IconWarn size={16} /><span className="alert-text">
+              {lan && error.kind === "hostUnresponsive" ? t("lan.unreachable") : problemText(error)}
+            </span>
           </div>
         )}
 
@@ -340,7 +354,7 @@ export function ConnectCard() {
           </button>
           {busy && <button type="button" className="ghost-btn large" onClick={cancelConnect}>{t("connect.cancel")}</button>}
         </div>
-        {!online && (
+        {!online && !lan && (
           <div className="server-note" role="status">
             <span>{serverProblem ? `${problemText(serverProblem)} · ${t("server.retrying")}` : t("connect.waitServer")}</span>
             <button type="button" className="text-btn" onClick={() => store.openSettings("server")}>{t("settings.server")}</button>

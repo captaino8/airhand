@@ -21,6 +21,7 @@
 // * 防窥模式（Windows、macOS 被控端）：对方决定是否允许、是否自动开启。开关是被控端整台电脑
 //   共享的状态，断线重连时在连接选项里带上，不当成控制端偏好保存；
 // * 音画同步（可选）：按采集时间把画面推迟到与声音对齐后再解码显示，见 avsync.ts（也在 Worker 里）。
+import { LAN } from "./lan";
 import {
   api,
   toProblem,
@@ -499,7 +500,8 @@ export class RemoteSession implements GamepadTarget {
     if (this.application) this.audioEnabled = false;
     if (mode !== "desktop") this.clipboardSync = this.gamepadEnabled = false;
     this.code = code;
-    this.codeNum = Number(code.replace(/\D/g, ""));
+    // 局域网直连的地址不是控制码：NaN，不会和谁的上线通知对上
+    this.codeNum = Number(code.replace(/\s/g, ""));
     this.settings = settings;
     if (saved) {
       this.resume = saved.resume;
@@ -807,6 +809,13 @@ export class RemoteSession implements GamepadTarget {
     clearTimeout(this.retryTimer);
     const kind = reason?.kind;
     let delay: number;
+    if (this.server === LAN && this.pairing !== null && !(kind && NO_SERVER.has(kind))) {
+      // 输入的配对码只试一次：自动重试会用完对方允许的次数
+      this.pairing = null;
+      this.state = "closed";
+      this.emit();
+      return;
+    }
     if (kind === "hostOffline") {
       this.state = "waiting";
       this.retries = 0;

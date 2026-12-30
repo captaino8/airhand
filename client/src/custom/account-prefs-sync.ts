@@ -122,8 +122,8 @@ function parseDeviceDesktopSlot(config: unknown): SavedDeviceSessionPref | null 
 export function devicePrefKey(hostKey?: string | null, code?: string | null): string | null {
   const hk = hostKey?.trim().toLowerCase();
   if (hk && hk.length === 64) return `hk:${hk}`;
-  const c = code?.replace(/\D/g, "");
-  if (c && c.length === 6) return `code:${c}`;
+  const c = code?.replace(/\s/g, "");
+  if (c && /^\d{6}$/.test(c)) return `code:${c}`;
   return null;
 }
 
@@ -262,11 +262,11 @@ export function persistDeviceSessionPref(
 ) {
   if (!isDesktopCustomAvailable()) return;
   const hk = hostKey?.trim().toLowerCase();
-  const c = code?.replace(/\D/g, "");
+  const c = code?.replace(/\s/g, "");
   const primaryKey = devicePrefKey(hk, c);
   if (primaryKey) {
     const map: Record<string, SavedDeviceSessionPref> = { [primaryKey]: patch };
-    if (c && c.length === 6) map[`code:${c}`] = patch;
+    if (c && /^\d{6}$/.test(c)) map[`code:${c}`] = patch;
     void phase2Api.qualityPrefsSave({ devicePrefs: map }).catch(() => {});
   }
   if (!signedInCache) return;

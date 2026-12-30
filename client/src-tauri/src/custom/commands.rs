@@ -175,7 +175,7 @@ pub async fn custom_guest_code_create(
         .map(|c| format!("{c:06}"))
         .ok_or_else(|| "host is not currently online with a control code".to_owned())?;
     let relay_server = crate::config::watch_link().borrow().server.clone();
-    let host_key = crate::config::host_security().key.map(|k| {
+    let host_key = crate::config::host_security(crate::config::Realm::Relay).key.map(|k| {
         let id = airhand_link::secure::Identity::from_private(k);
         airhand_link::secure::hex(id.public())
     });

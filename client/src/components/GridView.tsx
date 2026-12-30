@@ -1,8 +1,9 @@
+import { LAN } from "../lib/lan";
 import { closeTab, fmtCode } from "../lib/actions";
 import { useT } from "../lib/i18n";
 import { sessionStateText } from "../lib/messages";
 import type { RemoteSession } from "../lib/session";
-import { isDesktop, store, useSession, useSessionTitle, useStore } from "../lib/store";
+import { isDesktop, multiRelay, store, useSession, useSessionTitle, useStore } from "../lib/store";
 import { IconClose, IconPlus } from "./Icons";
 import { CanvasHost } from "./SessionView";
 
@@ -34,7 +35,10 @@ function Tile({ s }: { s: RemoteSession }) {
   const t = useT();
   useSession(s);
   const name = useSessionTitle(s);
-  const relay = useStore((st) => st.servers.length > 1 && (st.servers.find((r) => r.server === s.server)?.name || s.server));
+  const named = useStore((st) => multiRelay(st) && (st.servers.find((r) => r.server === s.server)?.name || s.server));
+  const lan = s.server === LAN;
+  const relay = lan ? t("lan.direct") : named;
+  const via = lan ? relay : s.server;
   return (
     <article className={`tile ${s.state}`}>
       <div className="tile-screen">
@@ -62,8 +66,8 @@ function Tile({ s }: { s: RemoteSession }) {
       <button
         type="button"
         className="tile-open"
-        aria-label={`${t("grid.open")} ${name} ${fmtCode(s.code)}${relay ? ` · ${s.server}` : ""}`}
-        title={relay ? `${t("grid.open")} · ${s.server}` : t("grid.open")}
+        aria-label={`${t("grid.open")} ${name} ${fmtCode(s.code)}${relay ? ` · ${via}` : ""}`}
+        title={relay ? `${t("grid.open")} · ${via}` : t("grid.open")}
         onClick={() => store.setView(s.id)}
       />
       <button

@@ -18,6 +18,7 @@ pub(crate) mod ending;
 pub(crate) mod gamepad;
 pub mod gate;
 mod input;
+pub(crate) mod lan;
 #[cfg(target_os = "macos")]
 pub(crate) mod macos;
 pub(crate) mod mic;
@@ -49,8 +50,9 @@ use tokio::sync::mpsc;
 use tracing::{info, warn};
 
 pub use airhand_link::host::HostCmd;
+pub(crate) use lan::LanCmd;
 
-use crate::config;
+use crate::config::{self, Realm};
 use crate::status::StatusHub;
 
 /// 在"每显示器 DPI 感知"上下文中执行（线程级）。
@@ -213,6 +215,7 @@ pub struct HostService {
     task: JoinHandle<()>,
     cmd: mpsc::UnboundedSender<HostCmd>,
     gate: Arc<DesktopGate>,
+    lan: mpsc::UnboundedSender<LanCmd>,
     /// 被控端运行期间按"不自动睡眠"不让电脑空闲睡眠（macOS，见 [`power`]）
     _hosting: power::Hosting,
 }
@@ -254,19 +257,34 @@ impl HostService {
             s.host.privacy_settings = privacy_settings;
             changed
         });
-        let gate = DesktopGate::load(hub.clone());
+        let gate = DesktopGate::load(hub.clone(), Realm::Relay);
         let (cmd, rx) = mpsc::unbounded_channel();
-        let task = tauri::async_runtime::spawn(run(hub, gate.clone(), code, rx));
+        let (lan, lan_rx) = mpsc::unbounded_channel();
+        let relay_gate = gate.clone();
+        let task = tauri::async_runtime::spawn(async move {
+            // 上次意外退出时虚拟显示器还启用着、防窥撤下的本机显示器还没放回来：先恢复，再接会话
+            let _ = tokio::task::spawn_blocking(virtual_display::recover).await;
+            // 局域网共享不依赖服务器：服务器断线、换服务器都不影响它
+            tokio::join!(run(hub.clone(), relay_gate, code, rx), lan::run(hub, lan_rx));
+        });
         Self {
             task,
             cmd,
             gate,
+            lan,
             _hosting: power::hosting(),
         }
     }
 
     pub fn send(&self, c: HostCmd) {
+        if c == HostCmd::KickAll {
+            let _ = self.lan.send(LanCmd::KickAll);
+        }
         let _ = self.cmd.send(c);
+    }
+
+    pub(crate) fn lan(&self) -> &mpsc::UnboundedSender<LanCmd> {
+        &self.lan
     }
 
     /// 本机的身份、配对码、配对过的控制端（托盘菜单里换配对码、忘掉配对过的控制端）
@@ -295,8 +313,6 @@ async fn run(
     code: HostCode,
     mut cmds: mpsc::UnboundedReceiver<HostCmd>,
 ) {
-    // 上次意外退出时虚拟显示器还启用着、防窥撤下的本机显示器还没放回来：先恢复，再接会话
-    let _ = tokio::task::spawn_blocking(virtual_display::recover).await;
     let events = Arc::new(TrayStatus {
         hub,
         gate: gate.clone(),
@@ -404,13 +420,13 @@ impl HostEvents for TrayStatus {
     fn offline(&self) {
         self.hub.send_modify(|s| {
             s.host.code = None;
-            s.host.controllers.clear();
+            s.host.controllers.retain(|c| c.lan);
         });
     }
 
     fn kicked(&self, cmd: HostCmd) {
         // 包括已经断开的终端
-        terminal::kill_all();
+        terminal::kill_from(false);
         // 更换控制码：配对码也换一个，配对过的控制端全部忘掉（被断开的人不能拿着旧的配对连回来）
         if cmd == HostCmd::NewCode {
             self.gate.reset();
@@ -431,7 +447,7 @@ mod tests {
         let hub = crate::status::new_hub();
         let events = TrayStatus {
             hub: hub.clone(),
-            gate: DesktopGate::load(hub.clone()),
+            gate: DesktopGate::load(hub.clone(), Realm::Relay),
             code: code.clone(),
         };
         // 托盘里只有一份，被控端每次启动拿的是它的克隆

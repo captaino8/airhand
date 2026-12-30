@@ -1,10 +1,10 @@
 // 桌面端把本机和连接表单并列；控制端没有被控服务，用相同位置展示最近连接。
 import { lazy, Suspense, useEffect, useState } from "react";
-import { api, type HostState } from "../lib/api";
+import { api, type HostState, type LanSharing } from "../lib/api";
 import { fmtCode, hostAction } from "../lib/actions";
 import { useT, type MsgKey } from "../lib/i18n";
 import { problemText } from "../lib/messages";
-import { store, useStore } from "../lib/store";
+import { multiRelay, store, useStore } from "../lib/store";
 import { ConnectCard } from "./ConnectCard";
 import { DeviceList } from "./DeviceList";
 import { AccountHomeShell } from "../custom/AccountHomeShell";
@@ -92,6 +92,7 @@ function ThisDevice({ host }: { host: HostState | null }) {
       )}
       {host && <HostAlerts host={host} />}
       {running && <Codes host={host} />}
+      {running && host.lan?.enabled && <LanCodes lan={host.lan} />}
       {running && host.controllers.length === 0 && (
         <p className="card-foot"><IconShieldCheck size={17} />{t("host.share")}</p>
       )}
@@ -161,7 +162,7 @@ function HostAlerts({ host }: { host: HostState }) {
 
 function Codes({ host }: { host: HostState }) {
   const t = useT();
-  const primary = useStore((st) => st.servers.length > 1 ? st.servers[0].server : null);
+  const primary = useStore((st) => multiRelay(st) ? st.servers[0].server : null);
   const { code, pairing } = host;
   const [copied, setCopied] = useState<"code" | "pairing" | "failed" | null>(null);
   useEffect(() => {
@@ -227,6 +228,53 @@ function Codes({ host }: { host: HostState }) {
   );
 }
 
+/** 局域网共享打开时：同一局域网里的设备用哪个地址、哪个配对码连接本机 */
+function LanCodes({ lan }: { lan: LanSharing }) {
+  const t = useT();
+  const [copied, setCopied] = useState<string | null>(null);
+  useEffect(() => {
+    if (!copied) return;
+    const timer = window.setTimeout(() => setCopied(null), 1800);
+    return () => clearTimeout(timer);
+  }, [copied]);
+  return (
+    <div className="pairing-row">
+      <div className="code-label">
+        <span>{t("lan.direct")}</span>
+        <button className="text-btn" onClick={() => store.openSettings("host")}>{t("lan.manage")}</button>
+      </div>
+      {lan.state?.state === "disconnected" && <p className="field-error">{t("lan.notListening", { port: lan.port })}</p>}
+      {lan.addresses.map((address) => (
+        <div className="lan-address" key={address}>
+          <span className="mono">{address}</span>
+          <button className="icon-btn" title={t("lan.copyAddress")} aria-label={`${t("lan.copyAddress")} ${address}`}
+            onClick={() => void navigator.clipboard.writeText(address).then(() => setCopied(address), () => {})}>
+            {copied === address ? <IconCheck size={17} /> : <IconCopy size={17} />}
+          </button>
+        </div>
+      ))}
+      {lan.pairingLocked ? (
+        <div className="alert warn" role="alert">
+          <IconWarn size={16} />
+          <span className="alert-text">{t("host.pairingLocked")}</span>
+          <button className="ghost-btn small" onClick={() => hostAction({ cmd: "newLanPairing" })}>
+            {t("host.pairingLockedAction")}
+          </button>
+        </div>
+      ) : lan.pairing && (
+        <>
+          <span className="field-hint">{t("lan.pairing")}</span>
+          <div className="pairing-actions">
+            <PairingCode value={lan.pairing} />
+            <button className="icon-btn" title={t("host.newPairing")} aria-label={t("host.newPairing")}
+              onClick={() => hostAction({ cmd: "newLanPairing" })}><IconRefresh size={16} /></button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 /** 控制者和断开操作始终放在本机控制码上方，避免被长权限提示挤到屏幕外。 */
 function Controllers({ host }: { host: HostState }) {
   const t = useT();
@@ -247,6 +295,7 @@ function Controllers({ host }: { host: HostState }) {
             <span className="controller-meta">
               <span className="controller-name">
                 <span className="ellipsis">{c.name || t("host.unknownDevice")}</span>
+                {c.lan && <span className="badge">{t("lan.direct")}</span>}
                 {c.terminal && <span className="badge">{t("host.viaTerminal")}</span>}
                 {c.application && <span className="badge">{t("connect.application")}</span>}
                 {c.extension && <span className="badge">{t("connect.extension")}</span>}

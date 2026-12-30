@@ -1,6 +1,7 @@
 // 弹出窗口里的界面（对方的一个显示器放在单独的窗口里，见 lib/popout.ts）：主窗口的 React 用 portal 渲染进那个窗口，
 // 事件、状态都和主窗口共用。桌面版应用只显示应用本身，管理操作留在主窗口。
 // 画质、声音、键盘这些还在主窗口的工具栏里。
+import { LAN } from "../lib/lan";
 import { useEffect } from "react";
 import { createPortal } from "react-dom";
 import { api } from "../lib/api";
@@ -66,7 +67,7 @@ function PopoutView({ s, p, display, gamePaused }: { s: RemoteSession; p: Popout
           {live ? `${Math.round(st.fps)} fps · ${rtt != null ? rtt : "—"} ms` : sessionStateText(s)}
         </span>
         <div className="tb-right">
-          {live && st.direct !== null && <RouteIndicator direct={st.direct} route={st.route} target={p} popout />}
+          {live && st.direct !== null && <RouteIndicator direct={st.direct} route={st.route} target={p} popout lan={s.server === LAN} />}
           <SystemShortcuts s={s} screen={p.screen} fullscreen={fullscreen} />
           <AnnotationToggle s={s} screen={p.screen} />
         </div>

@@ -43,6 +43,7 @@ use tracing::{error, info, warn};
 
 use crate::i18n::Lang;
 
+pub mod lan;
 pub mod relays;
 
 // 令牌和模式的规则与平台无关：其他系统上只编译进单元测试
@@ -542,7 +543,7 @@ impl ServerChoice {
             server: link.server.clone(),
             fingerprint: match &link.trust {
                 Trust::Pinned(fp) => format_fingerprint(fp),
-                Trust::FirstUse(_) => String::new(),
+                Trust::FirstUse(_) | Trust::Lan { .. } => String::new(),
             },
         }
     }
@@ -593,7 +594,7 @@ pub fn server_config() -> ServerConfig {
     let now = ServerChoice::of(&link);
     let remembered = match &link.trust {
         Trust::FirstUse(store) => store.load(&link.server).map(|fp| format_fingerprint(&fp)),
-        Trust::Pinned(_) => None,
+        Trust::Pinned(_) | Trust::Lan { .. } => None,
     };
     ServerConfig {
         relays: relays::current(),
@@ -1045,12 +1046,12 @@ fn regenerate(before: Option<&str>) -> Result<DocumentMut> {
         put_trust(&mut doc, &server, &fp);
     }
     // 端到端加密的身份、配对码、配对过的控制端：丢了的话控制端会认为本机"身份变了"，配对过的也要重新配对
-    for key in ["host", "controller"] {
+    for key in ["host", "controller", "lan"] {
         if let Some(item) = old.get(key).filter(|i| i.is_table()) {
             doc[key] = item.clone();
         }
     }
-    for key in ["paired", "relay", "device"] {
+    for key in ["paired", "relay", "device", "lan_paired"] {
         if let Some(item) = old.get(key).filter(|i| i.is_array_of_tables()) {
             doc[key] = item.clone();
         }
@@ -1759,23 +1760,47 @@ fn paired_comment() -> String {
     )
 }
 
+/// 被控端的身份和配对有两份，互不相通：经中转的（`[host]`、`[[paired]]`）、局域网直连的
+/// （`[lan]`、`[[lan_paired]]`，见 [`lan`]）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Realm {
+    Relay,
+    Lan,
+}
+
+impl Realm {
+    fn table(self) -> &'static str {
+        match self {
+            Self::Relay => "host",
+            Self::Lan => "lan",
+        }
+    }
+
+    fn paired(self) -> &'static str {
+        match self {
+            Self::Relay => "paired",
+            Self::Lan => "lan_paired",
+        }
+    }
+}
+
 /// 本机作为被控端的端到端状态（每次重新读文件）。密钥解不开（例如配置文件是从别的电脑拷来的）当作没有
-pub fn host_security() -> HostSecurity {
+pub fn host_security(realm: Realm) -> HostSecurity {
     let Some(doc) = read_text().and_then(|t| t.parse::<DocumentMut>().ok()) else {
         return HostSecurity::default();
     };
-    host_security_in(&doc)
+    host_security_in(&doc, realm)
 }
 
-fn host_security_in(doc: &DocumentMut) -> HostSecurity {
+fn host_security_in(doc: &DocumentMut, realm: Realm) -> HostSecurity {
     let mut s = HostSecurity::default();
-    if let Some(t) = doc.get("host").and_then(Item::as_table_like) {
+    if let Some(t) = doc.get(realm.table()).and_then(Item::as_table_like) {
         let open = |k: &str, kind| {
             let text = t.get(k)?.as_str()?;
             match secret::open_bytes(text, kind) {
                 Ok(b) => Some(b),
                 Err(e) => {
-                    warn!("config.toml: can't read [host] {k} ({e:#})");
+                    warn!("config.toml: can't read [{}] {k} ({e:#})", realm.table());
                     None
                 }
             }
@@ -1790,7 +1815,7 @@ fn host_security_in(doc: &DocumentMut) -> HostSecurity {
             .and_then(Item::as_bool)
             .unwrap_or(false);
     }
-    if let Some(arr) = doc.get("paired").and_then(Item::as_array_of_tables) {
+    if let Some(arr) = doc.get(realm.paired()).and_then(Item::as_array_of_tables) {
         s.pairing.paired = arr
             .iter()
             .filter_map(|t| {
@@ -1819,27 +1844,27 @@ fn host_security_in(doc: &DocumentMut) -> HostSecurity {
 }
 
 /// 保存本机作为被控端的身份密钥
-pub fn save_host_key(key: &[u8; 32]) -> Result<()> {
+pub fn save_host_key(realm: Realm, key: &[u8; 32]) -> Result<()> {
     let sealed = secret::seal_bytes(key, secret::Kind::HostKey)?;
     edit(|doc| {
-        host_table(doc)?["key"] = toml_edit::value(sealed);
+        host_table(doc, realm)?["key"] = toml_edit::value(sealed);
         Ok(())
     })
 }
 
 /// 保存配对状态：配对码和它有没有暂停（`[host]`），配对过的控制端（`[[paired]]`，整个换掉）
-pub fn save_pairing_state(s: &PairingState) -> Result<()> {
+pub fn save_pairing_state(realm: Realm, s: &PairingState) -> Result<()> {
     let sealed = secret::seal_bytes(s.code.as_bytes(), secret::Kind::Pairing)?;
     edit(|doc| {
-        let t = host_table(doc)?;
+        let t = host_table(doc, realm)?;
         t["pairing"] = toml_edit::value(sealed);
         t["pairing_locked"] = toml_edit::value(s.locked);
-        put_paired(doc, &s.paired);
+        put_paired(doc, realm, &s.paired);
         Ok(())
     })
 }
 
-fn put_paired(doc: &mut DocumentMut, list: &[Paired]) {
+fn put_paired(doc: &mut DocumentMut, realm: Realm, list: &[Paired]) {
     let mut arr = toml_edit::ArrayOfTables::new();
     for p in list.iter().take(airhand_link::host::pairing::MAX_PAIRED) {
         let mut t = toml_edit::Table::new();
@@ -1855,22 +1880,29 @@ fn put_paired(doc: &mut DocumentMut, list: &[Paired]) {
             .decor_mut()
             .set_prefix(format!("\n{}", paired_comment()));
     }
+    // 门户授权只记在经中转的配对记录里
     #[cfg(any(target_os = "linux", test))]
-    wayland::keep_grants(doc, &mut arr);
-    doc.remove("paired");
+    if realm == Realm::Relay {
+        wayland::keep_grants(doc, &mut arr);
+    }
+    doc.remove(realm.paired());
     if !arr.is_empty() {
-        doc.insert("paired", Item::ArrayOfTables(arr));
+        doc.insert(realm.paired(), Item::ArrayOfTables(arr));
     }
 }
 
-fn host_table(doc: &mut DocumentMut) -> Result<&mut toml_edit::Table> {
-    let item = doc.entry("host").or_insert_with(|| {
+fn host_table(doc: &mut DocumentMut, realm: Realm) -> Result<&mut toml_edit::Table> {
+    let item = doc.entry(realm.table()).or_insert_with(|| {
         let mut t = toml_edit::Table::new();
-        t.decor_mut().set_prefix(format!("\n{}", host_comment()));
+        let note = match realm {
+            Realm::Relay => host_comment(),
+            Realm::Lan => lan::comment(),
+        };
+        t.decor_mut().set_prefix(format!("\n{note}"));
         Item::Table(t)
     });
     item.as_table_mut()
-        .ok_or_else(|| anyhow::anyhow!("`host` in config.toml must be a table"))
+        .ok_or_else(|| anyhow::anyhow!("`{}` in config.toml must be a table", realm.table()))
 }
 
 /// 控制台的身份（端到端握手里的静态密钥）：`[controller]` 里这个账户解得开的那一把。
@@ -2507,9 +2539,9 @@ mod tests {
     fn security_state_roundtrip_and_survives_regeneration() {
         let mut doc: DocumentMut = template().parse().unwrap();
         let key = [9u8; 32];
-        host_table(&mut doc).unwrap()["key"] =
+        host_table(&mut doc, Realm::Relay).unwrap()["key"] =
             toml_edit::value(secret::seal_bytes(&key, secret::Kind::HostKey).unwrap());
-        let t = host_table(&mut doc).unwrap();
+        let t = host_table(&mut doc, Realm::Relay).unwrap();
         t["pairing"] =
             toml_edit::value(secret::seal_bytes(b"482913", secret::Kind::Pairing).unwrap());
         t["pairing_locked"] = toml_edit::value(true);
@@ -2518,11 +2550,11 @@ mod tests {
             name: "DESIGN-PC".into(),
             since: 1_762_597_230_000,
         }];
-        put_paired(&mut doc, &paired);
+        put_paired(&mut doc, Realm::Relay, &paired);
         let text = doc.to_string();
         assert!(text.contains(&host_comment()));
         assert!(text.contains(&paired_comment()));
-        let s = host_security_in(&text.parse().unwrap());
+        let s = host_security_in(&text.parse().unwrap(), Realm::Relay);
         assert_eq!(s.key, Some(key));
         let state = PairingState {
             code: "482913".into(),
@@ -2534,7 +2566,7 @@ mod tests {
         assert_eq!(parse(&text).unwrap(), Settings::default());
         // 文件被删掉之后重新生成：身份和配对都还在
         let again = regenerate(Some(&text)).unwrap();
-        let s = host_security_in(&again);
+        let s = host_security_in(&again, Realm::Relay);
         assert_eq!(s.key, Some(key));
         assert_eq!(s.pairing, state);
 
@@ -2546,13 +2578,13 @@ mod tests {
             paired: Vec::new(),
         };
         let sealed = secret::seal_bytes(next.code.as_bytes(), secret::Kind::Pairing).unwrap();
-        let t = host_table(&mut doc).unwrap();
+        let t = host_table(&mut doc, Realm::Relay).unwrap();
         t["pairing"] = toml_edit::value(sealed);
         t["pairing_locked"] = toml_edit::value(next.locked);
-        put_paired(&mut doc, &next.paired);
+        put_paired(&mut doc, Realm::Relay, &next.paired);
         let text = doc.to_string();
         assert!(!text.contains("[[paired]]"));
-        let s = host_security_in(&text.parse().unwrap());
+        let s = host_security_in(&text.parse().unwrap(), Realm::Relay);
         assert_eq!((s.key, s.pairing), (Some(key), next));
     }
 

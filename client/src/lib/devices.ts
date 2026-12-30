@@ -1,5 +1,6 @@
 // "我的设备"的列表操作（纯函数）。保存在 config.toml 的 [[device]] 里（见 Rust 端 devices.rs），
 // 每次变化都把整个列表交给 api.saveDevices（见 actions.ts）。
+import { LAN } from "./lan.ts";
 import type { MouseMode, QualitySettings, ResumeToken, SavedDevice } from "./api";
 
 /** 最多保存多少台（与 Rust 端 devices::MAX 相同） */
@@ -81,7 +82,7 @@ export const forgetDevice = (list: SavedDevice[], id: DeviceId) => list.filter((
 export const restoreDevice = (list: SavedDevice[], d: SavedDevice) =>
   sortDevices([d, ...forgetDevice(list, d)]).slice(0, MAX_DEVICES);
 
-/** 搜索：名字（不分大小写）或控制码（可以带空格） */
+/** 搜索：名字（不分大小写）、控制码（可以带空格）或局域网地址 */
 export function matchDevice(d: SavedDevice, query: string): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return true;
@@ -89,7 +90,7 @@ export function matchDevice(d: SavedDevice, query: string): boolean {
   return (
     deviceTitle(d).toLowerCase().includes(q) ||
     d.name.toLowerCase().includes(q) ||
-    (/^\d+$/.test(digits) && d.code.includes(digits))
+    (d.server === LAN ? d.code.includes(q) : /^\d+$/.test(digits) && d.code.includes(digits))
   );
 }
 

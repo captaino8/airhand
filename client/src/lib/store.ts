@@ -8,6 +8,7 @@ import type { AppInfo, Codec, HostState, Problem, QualitySettings, Relay, RouteP
 import { CODEC_CHOICES, bestCodec } from "./codec";
 import type { ExtensionChoice, ResolutionDraft } from "./connection-form";
 import { fmtCode, sameDevice } from "./devices";
+import { LAN } from "./lan";
 import { ENHANCE_LEVELS, type EnhanceLevel } from "./enhance";
 import { OS } from "./platform";
 import { SCROLL_STYLES, type ScrollStyle } from "./scroll-style";
@@ -68,8 +69,8 @@ export function setPrefPersistHook(hook: PrefPersistHook | null) {
 function normalizeDevicePrefKey(hostKey?: string | null, code?: string | null): string | null {
   const hk = hostKey?.trim().toLowerCase();
   if (hk && hk.length === 64) return `hk:${hk}`;
-  const c = code?.replace(/\D/g, "");
-  if (c && c.length === 6) return `code:${c}`;
+  const c = code?.replace(/\s/g, "");
+  if (c && /^\d{6}$/.test(c)) return `code:${c}`;
   return null;
 }
 
@@ -120,7 +121,9 @@ export type Confirm =
   | null
   | { kind: "close"; sessions: number }
   | { kind: "newCode" }
-  | { kind: "forgetPaired"; n: number }
+  | { kind: "forgetPaired"; n: number; lan?: boolean }
+  /** 局域网共享（n 是端口）：打开；关掉、换端口会断开正在用的连接 */
+  | { kind: "lanOn" | "lanOff" | "lanPort"; n: number; apply: () => void }
   | { kind: "endTerminal"; n: number; session?: TerminalSession }
   | { kind: "quit" };
 
@@ -155,7 +158,7 @@ interface State {
   /** 我的设备能不能保存（桌面版：config.toml）；网页版只在本页面的内存里 */
   devicesSaved: boolean;
   confirm: Confirm;
-  /** 第一项是主服务器。选择只影响主页，不改变任何已打开的会话。 */
+  /** 第一项是主服务器；桌面版的最后一项是局域网直连（LAN）。选择只影响主页，不改变任何已打开的会话。 */
   servers: RelayState[];
   selectedServer: string;
   savingServers: boolean;
@@ -306,8 +309,8 @@ export function lookupDevicePref(
   if (hk && hk.length === 64 && state.devicePrefs[`hk:${hk}`]) {
     return state.devicePrefs[`hk:${hk}`];
   }
-  const c = code?.replace(/\D/g, "");
-  if (c && c.length === 6 && state.devicePrefs[`code:${c}`]) {
+  const c = code?.replace(/\s/g, "");
+  if (c && /^\d{6}$/.test(c) && state.devicePrefs[`code:${c}`]) {
     return state.devicePrefs[`code:${c}`];
   }
   return null;
@@ -478,6 +481,9 @@ export const serverStatus = (r: RelayState): ServerStatus =>
 
 export const selectedRelay = (st: State) => st.servers.find((r) => r.server === st.selectedServer)!;
 
+/** 配置了不止一台中转服务器：要写明是哪一台 */
+export const multiRelay = (st: State) => st.servers.filter((r) => r.server !== LAN).length > 1;
+
 /** 标签栏显示当前会话的服务器；主页显示下一次连接选择的服务器。 */
 export function visibleRelay(st: State) {
   const server = st.sessions.find((s) => s.id === st.view)?.server;
@@ -544,6 +550,10 @@ function configureServers(app: AppInfo, cfg?: ServerConfig, select?: string) {
     const old = previous.find((x) => x.server === r.server && x.fingerprint === r.fingerprint);
     return old ? { ...old, ...r } : idleRelay(r);
   });
+  // 局域网直连不是服务器，不在设置里，也不随服务器设置重连
+  if (api.kind === "desktop") {
+    extras.push(previous.find((x) => x.server === LAN) ?? idleRelay({ server: LAN, name: "", fingerprint: "" }));
+  }
   for (const old of previous) {
     if (old.link && !extras.some((x) => x.link === old.link)) old.dispose?.();
   }
@@ -652,8 +662,8 @@ export const store = {
     const next = { ...state.devicePrefs };
     const k = normalizeDevicePrefKey(hostKey, code);
     if (k) next[k] = { ...next[k], ...patch };
-    const c = code?.replace(/\D/g, "");
-    if (c && c.length === 6) next[`code:${c}`] = { ...next[`code:${c}`], ...patch };
+    const c = code?.replace(/\s/g, "");
+    if (c && /^\d{6}$/.test(c)) next[`code:${c}`] = { ...next[`code:${c}`], ...patch };
     set({ devicePrefs: next });
   },
   applyHydratedAccountPrefs: (data: HydratedAccountPrefs) => {

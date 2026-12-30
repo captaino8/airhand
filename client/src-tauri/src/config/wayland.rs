@@ -254,7 +254,7 @@ fn entry<'a>(doc: &'a mut DocumentMut, key: &str) -> Option<&'a mut Table> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{Paired, parse, put_paired, regenerate};
+    use crate::config::{Paired, Realm, parse, put_paired, regenerate};
 
     #[test]
     fn wayland_mode_defaults_to_local_approval() {
@@ -286,14 +286,14 @@ mod tests {
             name: "same name".into(),
             since: 1234567890000,
         });
-        put_paired(&mut doc, &paired);
+        put_paired(&mut doc, Realm::Relay, &paired);
         let take = |doc: &mut DocumentMut| Grant::take_from(doc, &[1; 32], false, true);
         assert!(take(&mut doc).is_none());
         Mode::Remember.write(&mut doc);
         assert!(Grant::take_from(&mut doc, &[3; 32], false, true).is_none());
         let first = take(&mut doc).unwrap();
         first.replace_in(&mut doc, Some("one"));
-        put_paired(&mut doc, &paired);
+        put_paired(&mut doc, Realm::Relay, &paired);
         let mut doc = regenerate(Some(&doc.to_string())).unwrap();
         for (key, view, desktop) in [(2, false, true), (1, true, false), (1, false, false)] {
             let other = Grant::take_from(&mut doc, &[key; 32], view, desktop).unwrap();
@@ -312,8 +312,8 @@ mod tests {
         latest.replace_in(&mut doc, None);
         let pending = take(&mut doc).unwrap();
         assert!(pending.token.is_none());
-        put_paired(&mut doc, &[]);
-        put_paired(&mut doc, &paired);
+        put_paired(&mut doc, Realm::Relay, &[]);
+        put_paired(&mut doc, Realm::Relay, &paired);
         pending.replace_in(&mut doc, Some("forgotten"));
         let fresh = take(&mut doc).unwrap();
         assert!(fresh.token.is_none());
@@ -330,7 +330,7 @@ mod tests {
         assert!(virtual_grant.token.is_none());
         assert!(!physical.replace_in(&mut doc, Some("wrong-source")));
         assert!(virtual_grant.replace_in(&mut doc, Some("virtual")));
-        put_paired(&mut doc, &paired);
+        put_paired(&mut doc, Realm::Relay, &paired);
         Mode::Remember.write(&mut doc);
         assert_eq!(take(&mut doc).unwrap().token.as_deref(), Some("physical"));
         Mode::VirtualRemember.write(&mut doc);

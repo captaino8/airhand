@@ -67,7 +67,7 @@ fn now_secs() -> u64 {
 /// Start background LAN discovery broadcaster and listener threads.
 pub fn start(hub: StatusHub) {
     let local_host_key = || -> Option<String> {
-        let key = crate::config::host_security().key?;
+        let key = crate::config::host_security(crate::config::Realm::Relay).key?;
         let id = airhand_link::secure::Identity::from_private(key);
         Some(airhand_link::secure::hex(id.public()))
     };

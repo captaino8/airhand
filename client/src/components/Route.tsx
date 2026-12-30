@@ -39,11 +39,13 @@ function latency(ms: number | null) {
 }
 
 /** 当前媒体路径和选路偏好分开显示。单独窗口里只读诊断，不把用户切回主窗口。 */
-export function RouteIndicator({ route, direct, target, popout = false }: {
+export function RouteIndicator({ route, direct, target, popout = false, lan = false }: {
   route?: RouteStats;
   direct: boolean;
   target: { focus(): void };
   popout?: boolean;
+  /** 局域网直连：没有中转可比、可切 */
+  lan?: boolean;
 }) {
   const t = useT();
   const id = useId();
@@ -53,7 +55,7 @@ export function RouteIndicator({ route, direct, target, popout = false }: {
     target.focus();
   }, [target]);
   const Icon = direct ? IconLink : IconServer;
-  const label = t(direct ? "session.direct" : "session.relayed");
+  const label = t(lan ? "lan.direct" : direct ? "session.direct" : "session.relayed");
   return (
     <div className="menu-anchor route-anchor">
       <button type="button" className={`route-button ${direct ? "direct" : ""}`} aria-expanded={open}
@@ -66,10 +68,10 @@ export function RouteIndicator({ route, direct, target, popout = false }: {
           <section id={id} aria-labelledby={`${id}-title`}>
             <div className="route-head">
               <h2 className="pop-title" id={`${id}-title`}>{t("route.title")}</h2>
-              {route && <span>{t(`route.${route.policy}`)}</span>}
+              {route && !lan && <span>{t(`route.${route.policy}`)}</span>}
             </div>
-            <p role="status">{route ? t(`route.state.${route.state}`) : label}</p>
-            {route && route.policy !== "relayOnly" && (
+            <p role="status">{lan ? t("lan.route") : route ? t(`route.state.${route.state}`) : label}</p>
+            {route && !lan && route.policy !== "relayOnly" && (
               <>
                 <dl className="route-times">
                   {([true, false] as const).map((peer) => (
@@ -90,7 +92,7 @@ export function RouteIndicator({ route, direct, target, popout = false }: {
                 <p className="route-note">{t("session.pathTitle")}</p>
               </>
             )}
-            {!popout && (
+            {!popout && !lan && (
               <button type="button" className="route-settings" onClick={() => {
                 setOpen(false);
                 store.openSettings("server");

@@ -1,5 +1,6 @@
 // Modern Account-First Home Shell (left sidebar + workspace) for desktop Airhand.
 // Keeps upstream ConnectCard / DeviceList / ThisDevice intact to minimize rebase conflicts.
+import { LAN } from "../lib/lan";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { api, type HostState } from "../lib/api";
 import { cancelConnect, fmtCode, hostAction, openSession, openTerminal, setSessionOverrides } from "../lib/actions";
@@ -67,9 +68,10 @@ function isAuthExpiredError(err: unknown): boolean {
 }
 
 function resolveKnownRelay(relayServer?: string | null): string | undefined {
-  if (!relayServer) return undefined;
-  const hit = store.get().servers.find((s) => s.server === relayServer);
-  return hit?.server;
+  const { servers, selectedServer } = store.get();
+  const hit = servers.find((s) => s.server === relayServer && s.server !== LAN);
+  // 主页选着局域网直连时，云设备、访客码的控制码不能交给它：用主服务器
+  return hit?.server ?? (selectedServer === LAN ? servers[0]?.server : undefined);
 }
 
 export function AccountHomeShell({
@@ -181,6 +183,11 @@ export function AccountHomeShell({
     if (nav === "code") return;
 
     const attempt = lastAttemptRef.current;
+    // 局域网直连的配对码、地址和这里记着的上一台设备无关：到连接表单里输入
+    if (requestsPairing(draftError.kind) && store.get().selectedServer === LAN) {
+      setNav("code");
+      return;
+    }
     if (requestsPairing(draftError.kind)) {
       if (
         draftError.kind === "pairingRequired" &&

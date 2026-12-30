@@ -209,6 +209,19 @@ export interface HostController {
   application: boolean;
   extension?: boolean;
   viewOnly: boolean;
+  /** 局域网直连的，没有经过服务器 */
+  lan?: boolean;
+}
+
+export interface LanSettings { enabled: boolean; port: number }
+
+/** 局域网共享（见 Rust 的 host::lan）。身份、配对都和经中转的分开；没打开时 state 为 null，其余是空的 */
+export interface LanSharing extends LanSettings {
+  state: ServerState | null;
+  addresses: string[];
+  pairing: string | null;
+  pairingLocked: boolean;
+  paired: number;
 }
 
 export type PrivacyPolicy = "disabled" | "manual" | "automatic";
@@ -303,6 +316,8 @@ export interface HostState {
   userInstall: boolean;
   /** macOS：可以在设置里卸载 */
   canUninstall: boolean;
+  /** 旧版服务没有 */
+  lan: LanSharing | null;
 }
 
 /** 主窗口里对本机和 Airhand 本身的操作（与 Rust 的 Action 对应，以 cmd 区分） */
@@ -311,6 +326,8 @@ export type HostAction =
   | { cmd: "newCode" }
   | { cmd: "newPairing" }
   | { cmd: "forgetPaired" }
+  | { cmd: "newLanPairing" }
+  | { cmd: "forgetLanPaired" }
   | { cmd: "setLockOnEnd"; on: boolean }
   | { cmd: "setRemoteTerminal"; on: boolean }
   | { cmd: "setViewOnly"; on: boolean }
@@ -337,6 +354,8 @@ export interface LocalHost {
   /** 变了（包括在托盘菜单里操作的）。返回取消订阅的函数 */
   onChanged(cb: (s: HostState) => void): () => void;
   run(action: HostAction): Promise<void>;
+  /** 打开、关掉局域网共享，换端口。expected 是改之前看到的，已经变了就不改。存好了才返回 */
+  setLan(expected: LanSettings, replacement: LanSettings): Promise<void>;
 }
 
 /** 桌面版：在控制台里改中转服务器的设置（网页版的服务器由部署时的环境变量决定，不能在页面里改） */
@@ -454,7 +473,8 @@ export interface SessionInfo {
   code: string;
   hostName: string;
   hostOs: string;
-  resume: ResumeToken;
+  /** 局域网直连没有 */
+  resume: ResumeToken | null;
   /** 对方的端到端加密公钥：记进我的设备，下次连时带上（ConnectOptions.hostKey） */
   hostKey: string;
   /** 安全码：对方托盘里显示的是同一个 */

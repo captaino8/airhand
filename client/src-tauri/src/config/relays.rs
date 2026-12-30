@@ -281,6 +281,8 @@ server = "extra:4433"
         let again = super::super::regenerate(Some(&doc.to_string())).unwrap();
         assert_eq!(read(&again), list);
         assert!(link(&list, "unknown:4433", |_, _| {}).is_none());
+        // `lan` 是局域网直连用的名字，不能当中转服务器
+        assert!(ServerChoice::new(airhand_link::lan::NAMESPACE, "").is_err());
         assert!(link(&list, "a:4433", |_, _| {}).unwrap().pinned());
         let b = link(&list, "b:4433", |_, _| {}).unwrap();
         let airhand_link::net::Trust::FirstUse(store) = &b.trust else {

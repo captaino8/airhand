@@ -2,6 +2,7 @@
 //!
 //! 被控端和控制端不互斥：被控端一直运行（本进程里，或者 Windows 安装版的系统服务里），打开主窗口时本机照样能被控制。
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use airhand_link::ServerState;
@@ -9,6 +10,8 @@ use airhand_link::host::terminal::LocalTerm;
 use airhand_proto::signal::Peer;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
+
+use crate::config::lan::LanSettings;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AppStatus {
@@ -81,6 +84,34 @@ pub struct HostStatus {
     /// Windows、macOS：被控端的防窥策略，Windows 还可选择防窥方式。
     #[serde(default)]
     pub privacy_settings: Option<PrivacySettings>,
+    /// 局域网共享（见 `host::lan`）。`None`：被控端还没启动、服务里的被控端是旧版本
+    #[serde(default)]
+    pub lan: Option<LanStatus>,
+}
+
+/// 局域网共享的设置和现在的状态。配对和经中转的分开
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LanStatus {
+    pub settings: LanSettings,
+    /// 有没有在监听（打开着时才有意义）
+    pub state: ServerState,
+    pub addresses: Vec<SocketAddr>,
+    pub pairing: Option<String>,
+    pub pairing_locked: bool,
+    pub paired: usize,
+}
+
+impl Default for LanStatus {
+    fn default() -> Self {
+        Self {
+            settings: LanSettings::default(),
+            state: ServerState::Connecting,
+            addresses: Vec::new(),
+            pairing: None,
+            pairing_locked: false,
+            paired: 0,
+        }
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,6 +147,7 @@ impl Default for HostStatus {
             usb_keyboard_mouse: None,
             virtual_display_gpu: None,
             privacy_settings: None,
+            lan: None,
         }
     }
 }
@@ -149,6 +181,9 @@ pub struct Controller {
     pub extension: bool,
     #[serde(default)]
     pub view_only: bool,
+    /// 局域网直连的，没有经过服务器
+    #[serde(default)]
+    pub lan: bool,
 }
 
 pub type StatusHub = Arc<watch::Sender<AppStatus>>;
@@ -201,6 +236,41 @@ pub struct HostView {
     pub user_install: bool,
     /// macOS：可以在设置或托盘菜单里卸载（是从 App 运行的）
     pub can_uninstall: bool,
+    /// 局域网共享。`None`：被控端不支持或者还不知道
+    pub lan: Option<LanView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LanView {
+    pub enabled: bool,
+    pub port: u16,
+    /// 下面这些没打开时都是空的
+    pub state: Option<ServerState>,
+    pub addresses: Vec<String>,
+    pub pairing: Option<String>,
+    pub pairing_locked: bool,
+    pub paired: usize,
+}
+
+impl LanView {
+    fn of(lan: &LanStatus) -> Self {
+        let on = lan.settings.enabled;
+        Self {
+            enabled: on,
+            port: lan.settings.port,
+            state: on.then(|| lan.state.clone()),
+            addresses: lan
+                .addresses
+                .iter()
+                .filter(|_| on)
+                .map(ToString::to_string)
+                .collect(),
+            pairing: lan.pairing.clone().filter(|_| on),
+            pairing_locked: on && lan.pairing_locked,
+            paired: if on { lan.paired } else { 0 },
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -214,6 +284,7 @@ pub struct ControllerView {
     pub application: bool,
     pub extension: bool,
     pub view_only: bool,
+    pub lan: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -320,6 +391,7 @@ impl HostView {
                     application: c.application,
                     extension: c.extension,
                     view_only: c.view_only,
+                    lan: c.lan,
                 })
                 .collect(),
             autostart: autostart(st),
@@ -345,6 +417,7 @@ impl HostView {
             windows_to_go: windows_to_go(),
             user_install: user_install(st),
             can_uninstall: can_uninstall(),
+            lan: h.lan.as_ref().map(LanView::of),
         }
     }
 }

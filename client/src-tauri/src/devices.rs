@@ -26,6 +26,7 @@
 //!
 //! 手动添加时 `code` 写 6 位数字在所有平台上都可以。
 
+use airhand_link::lan::{NAMESPACE, parse_address};
 use airhand_proto::handshake::ExtensionPosition;
 use airhand_proto::session::{
     Codec, QualitySettings, VirtualDisplaySettings, VirtualMonitor, valid_virtual_layout,
@@ -132,18 +133,29 @@ pub fn valid_code(code: &str) -> bool {
     code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit()) && !code.starts_with('0')
 }
 
+/// 这一项连的是什么：局域网直连（`server` 是 `lan`）的 `code` 是写成标准形式的私网地址，其余的是控制码
+fn valid_target(server: &str, code: &str) -> bool {
+    if server == NAMESPACE {
+        return parse_address(code).is_ok_and(|a| a.to_string() == code);
+    }
+    valid_code(code)
+}
+
 fn clip(s: &str) -> String {
     s.trim().chars().take(MAX_TEXT).collect()
 }
 
 /// 整理控制台发来的列表：去掉无效的、重复的，按最后连接时间排序，最多 [`MAX`] 台
 pub fn normalize(mut list: Vec<Device>) -> Vec<Device> {
-    list.retain(|d| valid_code(&d.code));
+    list.retain(|d| valid_target(&d.server, &d.code));
     list.sort_by_key(|d| std::cmp::Reverse(d.last_used));
     let mut seen = std::collections::HashSet::new();
     list.retain(|d| seen.insert((d.server.clone(), d.code.clone())));
     list.truncate(MAX);
     for d in &mut list {
+        if d.server == NAMESPACE {
+            d.resume = None;
+        }
         d.name = clip(&d.name);
         d.os = clip(&d.os);
         d.alias = d.alias.as_deref().map(clip).filter(|a| !a.is_empty());
@@ -320,9 +332,9 @@ fn quality_from(item: &Item) -> Option<QualitySettings> {
 /// 解开 `code`：6 位数字原样使用（macOS / Linux，或者手动添加的）；Windows 上其余的按 DPAPI 解密。
 /// 解不开（别的账户保存的、坏了的）返回 `None`
 fn open(mut d: Device) -> Option<Device> {
-    if !valid_code(&d.code) {
+    if !valid_target(&d.server, &d.code) {
         d.code = crate::config::secret::open_device_code(&d.code).ok()?;
-        if !valid_code(&d.code) {
+        if !valid_target(&d.server, &d.code) {
             return None;
         }
     }
@@ -552,6 +564,27 @@ mod tests {
             }),
             host_key: Some("ab".repeat(32)),
         }
+    }
+
+    #[test]
+    fn lan_devices_are_kept_by_canonical_private_address() {
+        let lan = |code: &str| Device {
+            server: NAMESPACE.into(),
+            ..device(code, 1_762_597_230_000)
+        };
+        for good in ["192.168.1.20:4434", "[fd00::20]:4434"] {
+            let d = normalize(vec![lan(good)]).remove(0);
+            assert_eq!((d.code.as_str(), d.resume), (good, None));
+            let sealed = seal(d.clone()).unwrap();
+            let text = to_table(&sealed).unwrap().to_string();
+            let doc = text.parse::<toml_edit::DocumentMut>().unwrap();
+            assert_eq!(open(from_table(doc.as_table()).unwrap()), Some(d));
+        }
+        // 没写端口、不标准的写法、公网地址、域名、控制码都不是；地址也不能当中转服务器上的控制码
+        for bad in ["192.168.1.20", "[FD00::20]:4434", "8.8.8.8:4434", "pc.lan:4434", "482913"] {
+            assert!(normalize(vec![lan(bad)]).is_empty(), "{bad}");
+        }
+        assert!(normalize(vec![device("192.168.1.20:4434", 1)]).is_empty());
     }
 
     #[test]

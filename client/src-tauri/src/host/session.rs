@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use airhand_link::host::{
-    Acks, Either, Flows, Incoming, MicSink, Outbox, Platform, Request, Senders, Start,
+    Acks, Either, Flows, Incoming, MicSink, Origin, Outbox, Platform, Request, Senders, Start,
     resolve_view, serve,
 };
 use airhand_proto::MAX_STREAMS;
@@ -246,8 +246,21 @@ async fn wait_for_displays(wait: Duration, screens: &Lease) -> Vec<DisplayInfo> 
     Vec::new()
 }
 
+/// 会话结束、任务被中止时从托盘的列表里去掉。经中转的由 `HostEvents::ended` / `offline` 去掉
+struct Listed(Arc<DesktopGate>, u64);
+
+impl Drop for Listed {
+    fn drop(&mut self) {
+        self.0.ended(self.1);
+    }
+}
+
 pub async fn run(inc: Incoming, gate: Arc<DesktopGate>) -> Result<()> {
-    let session_id = inc.session_id;
+    // 本机的资源（锁屏、手柄、虚拟显示器、托盘的列表）按编号区分会话。局域网直连的编号是两边从 TLS 导出的，
+    // 和服务器分配的互不知道，这里另取一个
+    let lan = matches!(inc.origin, Origin::Lan { .. });
+    let session_id = if lan { rand::random() } else { inc.session_id };
+    let _listed = lan.then(|| Listed(gate.clone(), session_id));
     let ip = inc.peer.ip;
     let presence = ending::Slot::default();
     let slot = presence.clone();

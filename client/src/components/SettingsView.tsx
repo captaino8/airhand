@@ -6,8 +6,9 @@
 // * 服务器：连接状态、地址和证书指纹（桌面版可以改）；
 // * 更新（桌面版，有更新源的构建才有）；
 // * 关于：版本、配置文件、快捷键、卸载（macOS）、退出 Airhand。
+import { LAN } from "../lib/lan";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { api, toProblem, type HostState, type PrivacyChange, type Problem, type Relay, type ServerConfig, type UpdateChannel, type UpdateStatus } from "../lib/api";
+import { api, toProblem, type HostState, type LanSettings, type LanSharing, type PrivacyChange, type Problem, type Relay, type ServerConfig, type UpdateChannel, type UpdateStatus } from "../lib/api";
 import { hostAction } from "../lib/actions";
 import { setLang, t, useLang, useT, type Lang, type MsgKey } from "../lib/i18n";
 import { problemText, updateProblemText } from "../lib/messages";
@@ -496,8 +497,110 @@ function HostPage({ host }: { host: HostState }) {
           </Row>
         </Group>
       )}
+      {running && host.lan && <LanGroup lan={host.lan} busy={host.controllers.some((c) => c.lan) || host.terminals.length > 0} />}
       <HostReadinessCard />
     </>
+  );
+}
+
+/** 局域网共享。`busy`：有局域网直连的控制端、可能是它们留下的终端，关掉、换端口之前先问 */
+function LanGroup({ lan, busy }: { lan: LanSharing; busy: boolean }) {
+  const t = useT();
+  const id = useId();
+  const [port, setPort] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<Problem | null>(null);
+  const current: LanSettings = { enabled: lan.enabled, port: lan.port };
+  const next = port !== null && /^\d{1,5}$/.test(port) ? Number(port) : 0;
+  const validPort = next >= 1 && next <= 65535;
+
+  const apply = async (replacement: LanSettings) => {
+    setSaving(true);
+    setError(null);
+    try {
+      await api.host?.setLan(current, replacement);
+      setPort(null);
+    } catch (e) {
+      setError(toProblem(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+  const toggle = () => {
+    const replacement = { ...current, enabled: !lan.enabled };
+    const run = () => void apply(replacement);
+    if (!lan.enabled) store.setConfirm({ kind: "lanOn", n: lan.port, apply: run });
+    else if (busy) store.setConfirm({ kind: "lanOff", n: lan.port, apply: run });
+    else run();
+  };
+  const savePort = () => {
+    if (!validPort || saving) return;
+    if (next === lan.port) return setPort(null);
+    const run = () => void apply({ ...current, port: next });
+    if (busy) store.setConfirm({ kind: "lanPort", n: next, apply: run });
+    else run();
+  };
+
+  return (
+    <Group title={t("lan.direct")} foot={OS === "mac" && lan.enabled ? t("lan.macHint") : undefined}>
+      <div className="row">
+        <div className="row-text">
+          <label className="row-title" htmlFor={id}>{t("lan.share")}</label>
+          <div className="row-desc" id={`${id}-hint`}>{t("lan.shareHint")}</div>
+          {error && <div className="field-error" role="alert">{problemText(error)}</div>}
+        </div>
+        <div className="row-control">
+          {saving && <span className="spinner tiny" />}
+          <input id={id} type="checkbox" {...{ switch: "" }} role="switch" className="switch" aria-describedby={`${id}-hint`}
+            checked={lan.enabled} disabled={saving} onChange={toggle} />
+        </div>
+      </div>
+      <Row title={<label htmlFor={`${id}-port`}>{t("lan.port")}</label>}
+        desc={port !== null && !validPort ? <span className="field-error">{t("lan.portInvalid")}</span> : t("lan.portHint")}>
+        <input id={`${id}-port`} className="text-input mono lan-port" inputMode="numeric" autoComplete="off" maxLength={5}
+          value={port ?? String(lan.port)} disabled={saving} aria-invalid={port !== null && !validPort}
+          onChange={(e) => setPort(e.currentTarget.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.nativeEvent.isComposing) savePort();
+          }} />
+        {port !== null && port !== String(lan.port) && (
+          <button className="ghost-btn small" disabled={!validPort || saving} onClick={savePort}>{t("server.save")}</button>
+        )}
+      </Row>
+      {lan.enabled && (
+        <>
+          <Row title={t("lan.addresses")} stack
+            desc={lan.state?.state === "disconnected"
+              ? <span className="field-error">{t("lan.notListening", { port: lan.port })} {problemText(lan.state.reason)}</span>
+              : t(lan.addresses.length ? "lan.addressesHint" : "lan.starting")}>
+            {lan.addresses.length > 0 && (
+              <div className="lan-addresses">
+                {lan.addresses.map((address) => (
+                  <div className="lan-address" key={address}>
+                    <span className="mono">{address}</span>
+                    <CopyButton text={address} />
+                  </div>
+                ))}
+              </div>
+            )}
+          </Row>
+          <Row title={t("lan.pairing")} desc={t(lan.pairingLocked ? "host.pairingLocked" : "lan.pairingDesc")}>
+            {lan.pairing && !lan.pairingLocked && <PairingCode value={lan.pairing} />}
+            <button className="ghost-btn small" onClick={() => hostAction({ cmd: "newLanPairing" })}>
+              <IconRefresh size={14} />
+              {t("common.change")}
+            </button>
+          </Row>
+          <Row title={t("lan.paired")}
+            desc={lan.paired > 0 ? t("security.pairedCount", { n: lan.paired }) : t("security.pairedNone")}>
+            <button className="danger-ghost small" disabled={lan.paired === 0}
+              onClick={() => store.setConfirm({ kind: "forgetPaired", n: lan.paired, lan: true })}>
+              {t("security.forget")}
+            </button>
+          </Row>
+        </>
+      )}
+    </Group>
   );
 }
 
@@ -771,7 +874,8 @@ function VirtualDisplayGpuRow({ value }: { value: string }) {
 
 function ServerPage() {
   const t = useT();
-  const servers = useStore((s) => s.servers);
+  const all = useStore((s) => s.servers);
+  const servers = all.filter((r) => r.server !== LAN);
   const selected = useStore((s) => s.selectedServer);
   const sessions = useStore((s) => s.sessions);
   const busy = useStore((s) => s.draft.busy || s.savingServers);

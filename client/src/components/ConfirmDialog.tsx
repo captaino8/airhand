@@ -6,9 +6,12 @@ import { useEffect, useRef } from "react";
 import { closeTab, closeWindow, hostAction, quitApp } from "../lib/actions";
 import { useT } from "../lib/i18n";
 import { store, useStore, type Confirm } from "../lib/store";
-import { IconKey, IconLogOut, IconPower, IconRefresh, IconTrash } from "./Icons";
+import { IconKey, IconLink, IconLogOut, IconPower, IconRefresh, IconTrash } from "./Icons";
 
-const ICONS = { close: IconPower, newCode: IconRefresh, forgetPaired: IconKey, quit: IconLogOut, endTerminal: IconTrash };
+const ICONS = { close: IconPower, newCode: IconRefresh, forgetPaired: IconKey, quit: IconLogOut, endTerminal: IconTrash,
+  lanOn: IconLink, lanOff: IconPower, lanPort: IconRefresh };
+
+const MILD = new Set<NonNullable<Confirm>["kind"]>(["newCode", "lanOn", "lanPort"]);
 
 function run(c: NonNullable<Confirm>) {
   switch (c.kind) {
@@ -21,7 +24,12 @@ function run(c: NonNullable<Confirm>) {
       return hostAction({ cmd: "newCode" });
     case "forgetPaired":
       store.setConfirm(null);
-      return hostAction({ cmd: "forgetPaired" });
+      return hostAction({ cmd: c.lan ? "forgetLanPaired" : "forgetPaired" });
+    case "lanOn":
+    case "lanOff":
+    case "lanPort":
+      store.setConfirm(null);
+      return c.apply();
     case "endTerminal":
       store.setConfirm(null);
       if (!c.session) return hostAction({ cmd: "endTerminal", number: c.n });
@@ -63,7 +71,7 @@ export function ConfirmDialog() {
     >
       {c && (
         <>
-          <div className={`dialog-icon ${c.kind === "newCode" ? "" : "danger"}`}>
+          <div className={`dialog-icon ${MILD.has(c.kind) ? "" : "danger"}`}>
             <Icon size={20} />
           </div>
           <h1 id="confirm-title" className="dialog-title">
@@ -76,7 +84,7 @@ export function ConfirmDialog() {
             <button className="ghost-btn" autoFocus onClick={() => store.setConfirm(null)}>
               {t("confirm.cancel")}
             </button>
-            <button className={c.kind === "newCode" ? "primary-btn" : "danger-btn"} onClick={() => run(c)}>
+            <button className={MILD.has(c.kind) ? "primary-btn" : "danger-btn"} onClick={() => run(c)}>
               {t(`confirm.${c.kind}.ok`)}
             </button>
           </div>

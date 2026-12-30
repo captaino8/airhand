@@ -101,6 +101,7 @@ const host: LocalHost = {
   virtualDisplayGpus: () => invoke<string[]>("virtual_display_gpus"),
   onChanged: (cb) => unlistenLater(listen<HostState>("host-changed", (e) => cb(e.payload))),
   run: (action) => invoke<void>("app_action", { action }),
+  setLan: (expected, replacement) => invoke<void>("set_lan", { change: { expected, replacement } }),
 };
 
 class DesktopConsole extends ConsoleLink implements Backend {

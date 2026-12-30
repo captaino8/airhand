@@ -172,7 +172,9 @@ fn needs_attention(st: &AppStatus) -> bool {
     if st.service.is_some_and(|s| !s.connected && !s.running) {
         return true;
     }
-    (host_known(st) && st.host.pairing_locked) || st.missing_permissions.is_some()
+    (host_known(st)
+        && (st.host.pairing_locked
+            || st.host.lan.as_ref().is_some_and(|l| l.settings.enabled && l.pairing_locked))) || st.missing_permissions.is_some()
 }
 
 fn build_menu(app: &AppHandle, st: &AppStatus) -> tauri::Result<Menu<Wry>> {

@@ -1848,6 +1848,26 @@ label.row-title {
   white-space: nowrap;
   user-select: text;
 }
+.lan-address {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.lan-addresses {
+  display: grid;
+  gap: 8px;
+  width: 100%;
+}
+.lan-address .mono {
+  min-width: 0;
+  font-family: var(--mono);
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+.lan-port {
+  width: 84px;
+}
 .row-value.mono {
   font-size: 13.5px;
   letter-spacing: 0;

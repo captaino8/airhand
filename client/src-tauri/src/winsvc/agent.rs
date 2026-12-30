@@ -97,6 +97,7 @@ async fn hosting() -> i32 {
     let host = HostService::start(hub.clone(), HostCode::default());
     let agent = super::ipc::Agent {
         cmds: host.commands(),
+        lan: host.lan().clone(),
         autostart: Arc::new(watch::Sender::new(autostart)),
         gate: host.gate().clone(),
     };

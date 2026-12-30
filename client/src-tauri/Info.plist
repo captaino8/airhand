@@ -6,6 +6,8 @@
 	<!-- 启动时只有菜单栏图标、程序坞里没有图标（打开控制台时程序自己切换成普通程序） -->
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Airhand connects directly to devices on your local network, and accepts them when LAN sharing is on. Airhand 在局域网内直接连接设备；打开局域网共享时，也接受它们的连接。</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Airhand asks System Events to restart or shut down this Mac when requested by a paired controller. 已配对的控制端请求重启或关机时，Airhand 会交给“系统事件”处理。</string>
 	<!-- 被控端：用 ScreenCaptureKit 共享本机画面和系统声音。 -->

@@ -410,6 +410,7 @@ where
 {
     let session_id = inc.session_id;
     let mut kick = inc.kick.clone();
+    let lan = matches!(inc.origin, super::Origin::Lan { .. });
     let (mut io, mut admitted) = match HostStreams::open(&inc, video_queue, audio_queue, gate).await
     {
         Ok(r) => r,
@@ -467,7 +468,7 @@ where
     let mut terms = (admitted.mode == SessionMode::Terminal)
         .then(|| platform.terminals())
         .flatten()
-        .map(|host| host.session(admitted.key, session_id, out.clone()));
+        .map(|host| host.session_from(lan, admitted.key, session_id, out.clone()));
     let result = drive(
         session_id,
         &admitted,

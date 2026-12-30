@@ -839,7 +839,7 @@ pub fn start_background_sync(
                     continue;
                 };
                 let controller_key = local_controller_public_key_hex();
-                let Some(host_priv) = crate::config::host_security().key else {
+                let Some(host_priv) = crate::config::host_security(crate::config::Realm::Relay).key else {
                     // Even on controller-only setups without a host key, register our controller key.
                     register_controller_with_server(&sess);
                     continue;

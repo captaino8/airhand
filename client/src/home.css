@@ -216,6 +216,7 @@
   font-variant-numeric: tabular-nums;
   caret-color: var(--primary);
 }
+.code-entry.address input { font-size: 1.3rem; }
 .code-entry input:placeholder-shown {
   font-size: 1.06rem;
   font-weight: 400;
