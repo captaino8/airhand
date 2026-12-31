@@ -2125,7 +2125,10 @@ struct LandscapeBlackBarLayout: Equatable {
         let rightMaxX = bounds.maxX - (cutoutOnRight ? cutoutClearance : flatClearance)
         let innerGap: CGFloat = 4
 
-        if wingsActive && !wingsCollapsed && !zoomed {
+        let leftX = wingsCollapsed ? (cutoutOnLeft ? leftMinX : bounds.minX + 4) : leftMinX
+        let rightX = (wingsCollapsed ? (cutoutOnRight ? rightMaxX : bounds.maxX - 4) : rightMaxX) - rightWingWidth
+
+        if wingsActive && !wingsCollapsed {
             let leftEdge = leftMinX + (showLeftWing ? leftWingWidth + innerGap : 0)
             let rightEdge = rightMaxX - rightWingWidth - innerGap
             let innerWidth = max(1, rightEdge - leftEdge)
@@ -2139,23 +2142,16 @@ struct LandscapeBlackBarLayout: Equatable {
             let videoX = leftEdge + (innerWidth - fittedSize.width) / 2
             let videoY = bounds.midY - fittedSize.height / 2
             let videoRect = CGRect(x: videoX, y: videoY, width: fittedSize.width, height: fittedSize.height)
-            let leftUsable = max(leftWingWidth, videoRect.minX - innerGap - leftMinX)
-            let leftX = leftMinX + (leftUsable - leftWingWidth) / 2
-            let rightBarStart = videoRect.maxX + innerGap
-            let rightUsable = max(rightWingWidth, rightMaxX - rightBarStart)
-            let rightX = rightBarStart + (rightUsable - rightWingWidth) / 2
             return Self(videoRect: videoRect, leftWingX: leftX, rightWingX: rightX)
         }
 
-        // 收起态或放大态：画面全屏居中，双翼贴物理边缘（灵动岛侧避开开孔，纯平侧贴边）
+        // 收起态：画面全屏居中，细把手贴物理边缘（灵动岛侧避开开孔，纯平侧贴边）
         let videoRect = CGRect(
             x: bounds.midX - fullFitted.width / 2,
             y: bounds.midY - fullFitted.height / 2,
             width: fullFitted.width,
             height: fullFitted.height
         )
-        let leftX = wingsCollapsed ? (cutoutOnLeft ? leftMinX : bounds.minX + 4) : leftMinX
-        let rightX = (wingsCollapsed ? (cutoutOnRight ? rightMaxX : bounds.maxX - 4) : rightMaxX) - rightWingWidth
         return Self(videoRect: videoRect, leftWingX: leftX, rightWingX: rightX)
     }
 }

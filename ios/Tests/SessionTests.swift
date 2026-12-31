@@ -172,6 +172,23 @@ final class SessionTests: XCTestCase {
         XCTAssertGreaterThan(ultraWide.rightWingX, ultraWide.videoRect.maxX)
         XCTAssertLessThanOrEqual(ultraWide.rightWingX + 40, 932 - 6)
 
+        // 缩放时两侧操作栏坐标与基准框必须完全稳定，不能发生跳动
+        let zoomed16x9 = LandscapeBlackBarLayout.compute(
+            bounds: iphone16Pro,
+            videoSize: CGSize(width: 1920, height: 1080),
+            safeArea: dynamicIslandSafe,
+            orientation: .landscapeRight,
+            wingsActive: true,
+            wingsCollapsed: false,
+            showLeftWing: true,
+            leftWingWidth: 40,
+            rightWingWidth: 40,
+            zoomed: true
+        )
+        XCTAssertEqual(zoomed16x9.leftWingX, r16x9.leftWingX, accuracy: 0.01)
+        XCTAssertEqual(zoomed16x9.rightWingX, r16x9.rightWingX, accuracy: 0.01)
+        XCTAssertEqual(zoomed16x9.videoRect, r16x9.videoRect)
+
         // 收起双翼后画面重新居中
         let collapsed = LandscapeBlackBarLayout.compute(
             bounds: iphone16Pro,
