@@ -134,6 +134,7 @@ const manifest = {
       appPermissions: {
         entitlements: ["com.apple.security.application-groups"],
         privacy: {
+          NSCameraUsageDescription: "仅在你扫码填写局域网地址时使用相机。",
           NSLocalNetworkUsageDescription:
             "Airhand 会尝试在局域网里和对方设备直连，画面和声音不再绕道服务器，延迟更低。",
           NSMicrophoneUsageDescription:
