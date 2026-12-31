@@ -154,6 +154,24 @@ final class SessionTests: XCTestCase {
         XCTAssertLessThan(mac16x10.leftWingX + 40, mac16x10.videoRect.minX)
         XCTAssertGreaterThan(mac16x10.rightWingX, mac16x10.videoRect.maxX)
 
+        // 21:9 超宽带鱼屏：黑边原本不足时，画面自动微缩适配两翼净空区，左右翼依然 100% 落在黑边里（0 像素重叠）
+        let ultraWide = LandscapeBlackBarLayout.compute(
+            bounds: CGRect(x: 0, y: 0, width: 932, height: 430),
+            videoSize: CGSize(width: 3440, height: 1440),
+            safeArea: dynamicIslandSafe,
+            orientation: .landscapeRight,
+            wingsActive: true,
+            wingsCollapsed: false,
+            showLeftWing: true,
+            leftWingWidth: 40,
+            rightWingWidth: 40,
+            zoomed: false
+        )
+        XCTAssertGreaterThanOrEqual(ultraWide.leftWingX, 52)
+        XCTAssertLessThan(ultraWide.leftWingX + 40, ultraWide.videoRect.minX)
+        XCTAssertGreaterThan(ultraWide.rightWingX, ultraWide.videoRect.maxX)
+        XCTAssertLessThanOrEqual(ultraWide.rightWingX + 40, 932 - 6)
+
         // 收起双翼后画面重新居中
         let collapsed = LandscapeBlackBarLayout.compute(
             bounds: iphone16Pro,
@@ -168,6 +186,22 @@ final class SessionTests: XCTestCase {
             zoomed: false
         )
         XCTAssertEqual(collapsed.videoRect.midX, iphone16Pro.midX, accuracy: 0.5)
+    }
+
+    @MainActor
+    func testZoomBadgeUpdatesInPlaceWithoutDuplicates() {
+        let badge = ZoomBadgeView()
+        XCTAssertTrue(badge.isHidden)
+        for i in 1...60 {
+            badge.update(scale: 1.0 + CGFloat(i) * 0.02)
+        }
+        XCTAssertFalse(badge.isHidden)
+        XCTAssertEqual(badge.displayedScaleText, "2.2×")
+        let s = badge.sizeThatFits(CGSize(width: 240, height: 40))
+        XCTAssertGreaterThanOrEqual(s.width, 124)
+        XCTAssertGreaterThanOrEqual(s.height, 32)
+        badge.update(scale: 1.0)
+        XCTAssertTrue(badge.isHidden)
     }
 
     @MainActor

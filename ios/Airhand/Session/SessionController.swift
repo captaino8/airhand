@@ -218,7 +218,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     private var rightWingHost: UIHostingController<LandscapeRightWing>?
     private var wingLeftButtonHeld = false
     private var virtualMouseHolding = false
-    private var zoomBadgeHost: UIHostingController<ZoomBadgePill>!
+    private let zoomBadge = ZoomBadgeView()
     private var accessory: UIHostingController<KeyBar>!
     private var accessoryContainer: AccessoryHostView!
     private var shortcutsInput: UIHostingController<ShortcutInputPanel>!
@@ -415,22 +415,14 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
                 DispatchQueue.main.async { self?.view.setNeedsLayout() }
             }
         ))
+        bannerHost.safeAreaRegions = []
         bannerHost.view.backgroundColor = .clear
         addChild(bannerHost)
         view.addSubview(bannerHost.view)
         bannerHost.didMove(toParent: self)
 
-        zoomBadgeHost = UIHostingController(rootView: ZoomBadgePill(
-            ui: ui,
-            onReset: { [weak self] in self?.fitScreen() },
-            onLayoutChange: { [weak self] in
-                DispatchQueue.main.async { self?.view.setNeedsLayout() }
-            }
-        ))
-        zoomBadgeHost.view.backgroundColor = .clear
-        addChild(zoomBadgeHost)
-        view.addSubview(zoomBadgeHost.view)
-        zoomBadgeHost.didMove(toParent: self)
+        zoomBadge.onReset = { [weak self] in self?.fitScreen() }
+        view.addSubview(zoomBadge)
 
         overlayHost = UIHostingController(rootView: SessionOverlay(
             session: session,
@@ -834,6 +826,20 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             && keyboardHeight == 0
     }
 
+    override func viewSafeAreaInsetsDidChange() {
+        super.viewSafeAreaInsetsDidChange()
+        view.setNeedsLayout()
+    }
+
+    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
+        super.viewWillTransition(to: size, with: coordinator)
+        coordinator.animate(alongsideTransition: { [weak self] _ in
+            self?.view.setNeedsLayout()
+        }) { [weak self] _ in
+            self?.view.setNeedsLayout()
+        }
+    }
+
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         followDisplayOrientation()
@@ -872,16 +878,8 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
             bannerHost.view.frame = CGRect(x: (b.width - w) / 2, y: view.safeAreaInsets.top + 8, width: w, height: bannerSize.height)
         }
         let zoomBadgeY = bannerHost.view.isHidden ? view.safeAreaInsets.top + 10 : bannerHost.view.frame.maxY + 8
-        let zoomSize = zoomBadgeHost.sizeThatFits(in: CGSize(width: 240, height: 40))
-        if ui.zoomScale > 1.05 && ui.zoomBadgeVisible && zoomSize.width > 1 && zoomSize.height > 1 {
-            zoomBadgeHost.view.isHidden = false
-            let zw = max(zoomSize.width, 120)
-            let zh = max(zoomSize.height, 34)
-            zoomBadgeHost.view.frame = CGRect(x: (b.width - zw) / 2, y: zoomBadgeY, width: zw, height: zh)
-        } else {
-            zoomBadgeHost.view.isHidden = true
-            zoomBadgeHost.view.frame = .zero
-        }
+        let zoomSize = zoomBadge.sizeThatFits(CGSize(width: 240, height: 40))
+        zoomBadge.frame = CGRect(x: (b.width - zoomSize.width) / 2, y: zoomBadgeY, width: zoomSize.width, height: zoomSize.height)
         if let nav = navHost {
             let h: CGFloat = 52 + view.safeAreaInsets.bottom
             nav.view.frame = CGRect(x: 0, y: b.height - h - keyboardHeight, width: b.width, height: h)
@@ -897,26 +895,18 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         let safeTop = view.safeAreaInsets.top + 8
         let safeBottom = view.safeAreaInsets.bottom + 8
         let wingMaxH = max(84, b.height - safeTop - safeBottom)
-        let leftWingW: CGFloat = {
-            guard let lw = leftWingHost else { return ui.wingsCollapsed ? 34 : 40 }
-            let s = lw.sizeThatFits(in: CGSize(width: 60, height: wingMaxH))
-            return ui.wingsCollapsed ? max(34, s.width) : max(40, s.width)
-        }()
-        let rightWingW: CGFloat = {
-            guard let rw = rightWingHost else { return ui.wingsCollapsed ? 34 : 40 }
-            let s = rw.sizeThatFits(in: CGSize(width: 60, height: wingMaxH))
-            return ui.wingsCollapsed ? max(34, s.width) : max(40, s.width)
-        }()
+        let leftWingW: CGFloat = ui.wingsCollapsed ? 34 : 40
+        let rightWingW: CGFloat = ui.wingsCollapsed ? 34 : 40
         let wingLayout = landscapeBlackBarLayout(leftWingWidth: leftWingW, rightWingWidth: rightWingW)
         if let lw = leftWingHost {
-            let s = lw.sizeThatFits(in: CGSize(width: 60, height: wingMaxH))
+            let s = lw.sizeThatFits(in: CGSize(width: leftWingW, height: wingMaxH))
             let h = min(wingMaxH, max(s.height, ui.wingsCollapsed ? 84 : 68))
             let y = min(max(safeTop, (b.height - h) / 2), max(safeTop, b.height - safeBottom - h))
             lw.view.frame = CGRect(x: wingLayout.leftWingX, y: y, width: leftWingW, height: h)
             lw.view.isHidden = !showsLandscapeWings || session.viewOnly
         }
         if let rw = rightWingHost {
-            let s = rw.sizeThatFits(in: CGSize(width: 60, height: wingMaxH))
+            let s = rw.sizeThatFits(in: CGSize(width: rightWingW, height: wingMaxH))
             let h = min(wingMaxH, max(s.height, ui.wingsCollapsed ? 84 : 68))
             let y = min(max(safeTop, (b.height - h) / 2), max(safeTop, b.height - safeBottom - h))
             rw.view.frame = CGRect(x: wingLayout.rightWingX, y: y, width: rightWingW, height: h)
@@ -951,28 +941,19 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
     }
 
     /// 画面整个按比例放进可用区域：
-    /// - 竖屏单手看宽屏电脑时靠上展示，把下半屏自然留作不挡画面的大面积拇指触控区；
-    /// - 横屏展开双翼且存在左右黑边时，自动利用两侧真实黑边（避开灵动岛侧、贴紧纯平侧）定位画面，实现双翼零遮挡且不缩小画面。
+    /// - 竖屏在可用区域（扣掉顶部状态栏与底部快捷栏/键盘）中自然垂直居中，上下留白对称；
+    /// - 横屏展开双翼且未放大时，把画面精确放在左右双翼之间的净空区，左右操作栏 100% 落在两侧黑边内（零遮挡）。
     private func fittedRect() -> CGRect {
         let avail = availableRect()
         guard let vs = session.videoSize, vs.width > 0, vs.height > 0 else { return avail }
-        let s = min(avail.width / vs.width, avail.height / vs.height)
-        let size = CGSize(width: vs.width * s, height: vs.height * s)
-        let isPortraitPhoneWideHost = UIDevice.current.userInterfaceIdiom == .phone
-            && avail.height > avail.width
-            && vs.width > vs.height
-            && keyboardHeight == 0
-            && (avail.height - size.height) > 120
-        if isPortraitPhoneWideHost {
-            let topY = avail.minY + max(view.safeAreaInsets.top + 10, 24)
-            return CGRect(x: avail.midX - size.width / 2, y: topY, width: size.width, height: size.height)
-        }
         if showsLandscapeWings && !ui.wingsCollapsed {
-            let leftW = leftWingHost.map { max(40, $0.view.bounds.width) } ?? 40
-            let rightW = rightWingHost.map { max(40, $0.view.bounds.width) } ?? 40
-            return landscapeBlackBarLayout(leftWingWidth: leftW, rightWingWidth: rightW).videoRect
+            return landscapeBlackBarLayout(leftWingWidth: 40, rightWingWidth: 40).videoRect
         }
-        return CGRect(x: avail.midX - size.width / 2, y: avail.midY - size.height / 2, width: size.width, height: size.height)
+        let topPad: CGFloat = avail.height > avail.width ? view.safeAreaInsets.top : 0
+        let contentAvail = CGRect(x: avail.minX, y: avail.minY + topPad, width: avail.width, height: max(1, avail.height - topPad))
+        let s = min(contentAvail.width / vs.width, contentAvail.height / vs.height)
+        let size = CGSize(width: vs.width * s, height: vs.height * s)
+        return CGRect(x: contentAvail.midX - size.width / 2, y: contentAvail.midY - size.height / 2, width: size.width, height: size.height)
     }
 
     /// 画面现在显示在哪里（放大、移动之后）
@@ -1159,6 +1140,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         )
         if shouldExist, portraitDockHost == nil {
             let h = UIHostingController(rootView: root)
+            h.safeAreaRegions = []
             h.view.backgroundColor = .clear
             addChild(h)
             view.insertSubview(h.view, belowSubview: unlockOverlayHost.view)
@@ -1210,9 +1192,9 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         )
         if shouldExist, leftWingHost == nil {
             let lh = UIHostingController(rootView: leftRoot)
+            lh.safeAreaRegions = []
             lh.view.backgroundColor = .clear
             lh.view.isExclusiveTouch = false
-            lh.sizingOptions = [.intrinsicContentSize]
             addChild(lh)
             view.insertSubview(lh.view, belowSubview: unlockOverlayHost.view)
             lh.didMove(toParent: self)
@@ -1222,9 +1204,9 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
         }
         if shouldExist, rightWingHost == nil {
             let rh = UIHostingController(rootView: rightRoot)
+            rh.safeAreaRegions = []
             rh.view.backgroundColor = .clear
             rh.view.isExclusiveTouch = false
-            rh.sizingOptions = [.intrinsicContentSize]
             addChild(rh)
             view.insertSubview(rh.view, belowSubview: unlockOverlayHost.view)
             rh.didMove(toParent: self)
@@ -1546,7 +1528,7 @@ final class SessionController: UIViewController, Gestures.Out, UIPointerInteract
 
     private func zoomChanged() {
         ui.zoomScale = zoom
-        ui.zoomPulse += 1
+        zoomBadge.update(scale: zoom)
         view.setNeedsLayout()
     }
 
@@ -2093,8 +2075,6 @@ final class SessionUIState {
     var wingsCollapsed = false
     var wingsIdleTick = 0
     var zoomScale: CGFloat = 1
-    var zoomPulse: Int = 0
-    var zoomBadgeVisible = false
 }
 
 private final class SheetHost<V: View>: UIHostingController<V> {
@@ -2107,7 +2087,9 @@ private final class SheetHost<V: View>: UIHostingController<V> {
 
 /// 横屏黑边几何布局器：
 /// 区分真机灵动岛/刘海所在侧与纯平侧，把左右操作栏精确放进左右黑边中；
-/// 当 16:9 / 16:10 画面左右黑边总宽足够容纳双翼与灵动岛时，微移画面偏向纯平侧，实现零遮挡且画面 0 像素缩小。
+/// - 展开双翼且未放大时，100% 保证左右操作栏位于两侧黑边内（与预览画面 0 像素重叠）：
+///   黑边够宽（如 16:9 / 16:10）时画面 0 像素缩小并微移偏向纯平侧；极宽屏黑边不足时按两翼间净空区微缩适配；
+/// - 收起双翼或双指放大时，画面恢复 100% 全屏居中铺满。
 struct LandscapeBlackBarLayout: Equatable {
     let videoRect: CGRect
     let leftWingX: CGFloat
@@ -2125,13 +2107,11 @@ struct LandscapeBlackBarLayout: Equatable {
         rightWingWidth: CGFloat,
         zoomed: Bool
     ) -> Self {
-        let videoSizeFitted: CGSize = {
+        let fullFitted: CGSize = {
             guard let vs = videoSize, vs.width > 0, vs.height > 0 else { return bounds.size }
             let s = min(bounds.width / vs.width, bounds.height / vs.height)
             return CGSize(width: vs.width * s, height: vs.height * s)
         }()
-        let videoY = bounds.midY - videoSizeFitted.height / 2
-        let centeredX = bounds.midX - videoSizeFitted.width / 2
 
         let rawCutout = max(safeArea.left, safeArea.right)
         let hasCutout = rawCutout > 20
@@ -2143,33 +2123,141 @@ struct LandscapeBlackBarLayout: Equatable {
         let cutoutOnRight = hasCutout && orientation == .landscapeLeft
         let leftMinX = bounds.minX + (cutoutOnLeft ? cutoutClearance : flatClearance)
         let rightMaxX = bounds.maxX - (cutoutOnRight ? cutoutClearance : flatClearance)
-
-        let totalHorizBlack = max(0, bounds.width - videoSizeFitted.width)
         let innerGap: CGFloat = 4
 
         if wingsActive && !wingsCollapsed && !zoomed {
-            let leftNeed = (leftMinX - bounds.minX) + (showLeftWing ? leftWingWidth + innerGap : 0)
-            let rightNeed = (bounds.maxX - rightMaxX) + rightWingWidth + innerGap
-
-            if totalHorizBlack >= leftNeed + rightNeed {
-                // 双侧黑边总宽足够：把画面居中在剩余可用区间内，双翼 100% 落在黑边中，0 遮挡 0 缩小
-                let spare = totalHorizBlack - leftNeed - rightNeed
-                let videoX = bounds.minX + leftNeed + spare / 2
-                let videoRect = CGRect(x: videoX, y: videoY, width: videoSizeFitted.width, height: videoSizeFitted.height)
-                let leftUsable = max(leftWingWidth, videoRect.minX - innerGap - leftMinX)
-                let leftX = leftMinX + (leftUsable - leftWingWidth) / 2
-                let rightBarStart = videoRect.maxX + innerGap
-                let rightUsable = max(rightWingWidth, rightMaxX - rightBarStart)
-                let rightX = rightBarStart + (rightUsable - rightWingWidth) / 2
-                return Self(videoRect: videoRect, leftWingX: leftX, rightWingX: rightX)
-            }
+            let leftEdge = leftMinX + (showLeftWing ? leftWingWidth + innerGap : 0)
+            let rightEdge = rightMaxX - rightWingWidth - innerGap
+            let innerWidth = max(1, rightEdge - leftEdge)
+            let fittedSize: CGSize = {
+                guard let vs = videoSize, vs.width > 0, vs.height > 0 else {
+                    return CGSize(width: innerWidth, height: bounds.height)
+                }
+                let s = min(innerWidth / vs.width, bounds.height / vs.height)
+                return CGSize(width: vs.width * s, height: vs.height * s)
+            }()
+            let videoX = leftEdge + (innerWidth - fittedSize.width) / 2
+            let videoY = bounds.midY - fittedSize.height / 2
+            let videoRect = CGRect(x: videoX, y: videoY, width: fittedSize.width, height: fittedSize.height)
+            let leftUsable = max(leftWingWidth, videoRect.minX - innerGap - leftMinX)
+            let leftX = leftMinX + (leftUsable - leftWingWidth) / 2
+            let rightBarStart = videoRect.maxX + innerGap
+            let rightUsable = max(rightWingWidth, rightMaxX - rightBarStart)
+            let rightX = rightBarStart + (rightUsable - rightWingWidth) / 2
+            return Self(videoRect: videoRect, leftWingX: leftX, rightWingX: rightX)
         }
 
-        // 收起态、缩放态或超宽屏黑边不足：画面居中，双翼贴物理边缘（灵动岛侧避开开孔，纯平侧贴边 6pt）
-        let videoRect = CGRect(x: centeredX, y: videoY, width: videoSizeFitted.width, height: videoSizeFitted.height)
+        // 收起态或放大态：画面全屏居中，双翼贴物理边缘（灵动岛侧避开开孔，纯平侧贴边）
+        let videoRect = CGRect(
+            x: bounds.midX - fullFitted.width / 2,
+            y: bounds.midY - fullFitted.height / 2,
+            width: fullFitted.width,
+            height: fullFitted.height
+        )
         let leftX = wingsCollapsed ? (cutoutOnLeft ? leftMinX : bounds.minX + 4) : leftMinX
         let rightX = (wingsCollapsed ? (cutoutOnRight ? rightMaxX : bounds.maxX - 4) : rightMaxX) - rightWingWidth
         return Self(videoRect: videoRect, leftWingX: leftX, rightWingX: rightX)
+    }
+}
+
+/// 纯 UIKit 单例缩放倍率提示胶囊：零 SwiftUI transition 叠影闪动，捏合时原地刷新倍率，停止 2.2 秒后自动平滑淡出，点一下 1:1 复原。
+final class ZoomBadgeView: UIControl {
+    private let iconView = UIImageView()
+    private let scaleLabel = UILabel()
+    private let hintLabel = UILabel()
+    private let stack = UIStackView()
+    private var hideWork: DispatchWorkItem?
+    var onReset: (() -> Void)?
+
+    var displayedScaleText: String { scaleLabel.text ?? "" }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isHidden = true
+        alpha = 0
+        backgroundColor = UIColor(Theme.card).withAlphaComponent(0.92)
+        layer.cornerCurve = .continuous
+        layer.borderWidth = 1
+        layer.borderColor = UIColor.white.withAlphaComponent(0.22).cgColor
+        layer.shadowColor = UIColor.black.cgColor
+        layer.shadowOpacity = 0.45
+        layer.shadowRadius = 10
+        layer.shadowOffset = CGSize(width: 0, height: 3)
+
+        let cfg = UIImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
+        iconView.image = UIImage(systemName: "magnifyingglass", withConfiguration: cfg)
+        iconView.tintColor = UIColor(Theme.c3)
+        iconView.isUserInteractionEnabled = false
+
+        scaleLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .bold)
+        scaleLabel.textColor = .white
+        scaleLabel.isUserInteractionEnabled = false
+
+        hintLabel.text = "点此复原"
+        hintLabel.font = .systemFont(ofSize: 11, weight: .medium)
+        hintLabel.textColor = UIColor.white.withAlphaComponent(0.78)
+        hintLabel.isUserInteractionEnabled = false
+
+        stack.axis = .horizontal
+        stack.alignment = .center
+        stack.spacing = 6
+        stack.isUserInteractionEnabled = false
+        stack.addArrangedSubview(iconView)
+        stack.addArrangedSubview(scaleLabel)
+        stack.addArrangedSubview(hintLabel)
+        addSubview(stack)
+
+        addTarget(self, action: #selector(tapped), for: .touchUpInside)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func sizeThatFits(_ size: CGSize) -> CGSize {
+        let s = stack.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+        return CGSize(width: max(124, ceil(s.width) + 24), height: max(32, ceil(s.height) + 14))
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        layer.cornerRadius = bounds.height / 2
+        stack.frame = bounds.insetBy(dx: 12, dy: 7)
+    }
+
+    func update(scale: CGFloat) {
+        hideWork?.cancel()
+        hideWork = nil
+        guard scale > 1.05 else {
+            layer.removeAllAnimations()
+            alpha = 0
+            isHidden = true
+            return
+        }
+        scaleLabel.text = String(format: "%.1f×", scale)
+        setNeedsLayout()
+        if isHidden || alpha < 0.99 {
+            isHidden = false
+            layer.removeAllAnimations()
+            UIView.animate(withDuration: 0.16, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction]) {
+                self.alpha = 1
+            }
+        }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            UIView.animate(withDuration: 0.22, delay: 0, options: [.beginFromCurrentState, .allowUserInteraction], animations: {
+                self.alpha = 0
+            }) { finished in
+                if finished && self.alpha < 0.05 {
+                    self.isHidden = true
+                }
+            }
+        }
+        hideWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.2, execute: work)
+    }
+
+    @objc private func tapped() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        onReset?()
     }
 }
 

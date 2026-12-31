@@ -436,6 +436,7 @@ struct LandscapeLeftWing: View {
             onLayoutChange?()
         }
         .onDisappear { cancelPendingExpand() }
+        .ignoresSafeArea()
         .preferredColorScheme(.dark)
     }
 
@@ -660,6 +661,7 @@ struct LandscapeRightWing: View {
             onLayoutChange?()
         }
         .onDisappear { cancelPendingExpand() }
+        .ignoresSafeArea()
         .preferredColorScheme(.dark)
     }
 
@@ -719,60 +721,6 @@ private struct WingScrollTrack: UIViewRepresentable {
         uiView.scrollSpeed = scrollSpeed
         uiView.onWheel = onWheel
         uiView.onActiveChange = onActiveChange
-    }
-}
-
-/// 捏合缩放时的实时倍率胶囊，点一下即可 1:1 复原画面
-struct ZoomBadgePill: View {
-    let ui: SessionUIState
-    let onReset: () -> Void
-    var onLayoutChange: (() -> Void)? = nil
-
-    var body: some View {
-        Group {
-            if ui.zoomScale > 1.05 && ui.zoomBadgeVisible {
-                Button {
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                    onReset()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "magnifyingglass")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(Theme.c3)
-                        Text(String(format: "%.1f×", ui.zoomScale))
-                            .font(.system(size: 12, weight: .bold, design: .monospaced))
-                            .foregroundStyle(.white)
-                        Text("点此复原")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.78))
-                    }
-                    .fixedSize(horizontal: true, vertical: false)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .background(Color(hex: 0x0F1320).opacity(0.92), in: Capsule())
-                    .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 1))
-                    .shadow(color: .black.opacity(0.45), radius: 10, y: 3)
-                }
-                .buttonStyle(.plain)
-                .transition(.scale(scale: 0.92).combined(with: .opacity))
-            }
-        }
-        .animation(.easeOut(duration: 0.2), value: ui.zoomBadgeVisible)
-        .task(id: ui.zoomPulse) {
-            guard ui.zoomScale > 1.05 else {
-                ui.zoomBadgeVisible = false
-                onLayoutChange?()
-                return
-            }
-            ui.zoomBadgeVisible = true
-            onLayoutChange?()
-            try? await Task.sleep(for: .seconds(2.4))
-            if !Task.isCancelled {
-                ui.zoomBadgeVisible = false
-                onLayoutChange?()
-            }
-        }
-        .preferredColorScheme(.dark)
     }
 }
 
